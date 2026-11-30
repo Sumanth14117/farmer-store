@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 224 225" role="img" aria-labelledby="spadeTitle">
+  <title id="spadeTitle">Illustration of a spade</title>
+  <rect width="224" height="225" fill="#eef2ee"/>
+  <ellipse cx="112" cy="212" rx="76" ry="8" fill="#dde4dd"/>
+  <g transform="rotate(-14 112 112)">
+    <rect x="106" y="18" width="13" height="112" rx="6" fill="#a0763f"/>
+    <rect x="106" y="18" width="6" height="112" rx="3" fill="#c29a60" opacity="0.7"/>
+    <path d="M96 24h33v12H96z" fill="#7f5a2e"/>
+    <path d="M87 128h51c2 34-10 66-25 78-16-12-28-44-26-78z" fill="#8d99a1"/>
+    <path d="M87 128h51c0 10-1 18-3 26H90c-2-8-3-16-3-26z" fill="#a9b4bb"/>
+    <path d="M112 132v66" stroke="#737f87" stroke-width="3"/>
+  </g>
+</svg>

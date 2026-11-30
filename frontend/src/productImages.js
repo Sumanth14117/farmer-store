@@ -1,11 +1,38 @@
+import { API_BASE } from "./api.js";
+
+// Legacy product rows and orders may still store the removed third-party filenames
+// ("axe.jpg" or "/images/axe.jpg"). They resolve to the project-created SVG replacements
+// so no historical record is rewritten and no broken image is rendered.
+const legacyImageNames = {
+  "tomatoes-320860_1280.jpg": "tomatoes.svg",
+  "potato.jpg": "potato.svg",
+  "onion.jpg": "onion.svg",
+  "banana.jpg": "banana.svg",
+  "mango.jpg": "mango.svg",
+  "chilli.jpg": "chilli.svg",
+  "brown_rice.jpg": "brown_rice.svg",
+  "rice.jpg": "rice.svg",
+  "organicfertilizer.jpg": "organicfertilizer.svg",
+  "npk_fertilizer.jpg": "npk_fertilizer.svg",
+  "hoe.jpg": "hoe.svg",
+  "axe.jpg": "axe.svg",
+  "spade.jpg": "spade.svg",
+};
+
 const imageByName = [
-  [/tomato/, "tomatoes-320860_1280.jpg"], [/potato/, "potato.jpg"], [/onion/, "onion.jpg"],
-  [/banana/, "banana.jpg"], [/mango/, "mango.jpg"], [/chilli|chili/, "chilli.jpg"],
-  [/brown\s*rice/, "brown_rice.jpg"], [/(^|\s)rice/, "rice.jpg"], [/fertilizer.*organic|organic.*fertilizer/, "organicfertilizer.jpg"],
-  [/npk|fertilizer/, "npk_fertilizer.jpg"], [/hoe/, "hoe.jpg"], [/axe/, "axe.jpg"], [/spade|shovel/, "spade.jpg"],
+  [/tomato/, "tomatoes.svg"], [/potato/, "potato.svg"], [/onion/, "onion.svg"],
+  [/banana/, "banana.svg"], [/mango/, "mango.svg"], [/chilli|chili/, "chilli.svg"],
+  [/brown\s*rice/, "brown_rice.svg"], [/(^|\s)rice/, "rice.svg"], [/fertilizer.*organic|organic.*fertilizer/, "organicfertilizer.svg"],
+  [/npk|fertilizer/, "npk_fertilizer.svg"], [/hoe/, "hoe.svg"], [/axe/, "axe.svg"], [/spade|shovel/, "spade.svg"],
 ];
+
 export function localProductImage(product) {
-  if (product?.image && /^[A-Za-z0-9._-]+$/.test(product.image)) return `/images/${product.image}`;
+  if (typeof product?.image === "string" && product.image.startsWith("/api/product-images/")) {
+    const base = API_BASE.startsWith("http") ? API_BASE : typeof window !== "undefined" ? window.location.origin : "http://localhost";
+    return new URL(product.image, base).toString();
+  }
+  const storedName = /^(?:\/images\/)?([A-Za-z0-9._-]+)$/.exec(typeof product?.image === "string" ? product.image : "");
+  if (storedName) return `/images/${legacyImageNames[storedName[1]] || storedName[1]}`;
   const match = imageByName.find(([pattern]) => pattern.test(String(product?.name || "").toLowerCase()));
   return `/images/${match?.[1] || "fallback.svg"}`;
 }

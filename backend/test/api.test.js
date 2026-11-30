@@ -69,9 +69,13 @@ test("auth, authorization, product, checkout, ownership, and review API integrat
   const adminInsert = await run(db, "INSERT INTO users(name,email,password,password_hash,is_admin,role,status) VALUES(?,?,?,?,1,'admin','active')", ["Test Admin", "admin@example.test", adminHash, adminHash]);
   adminId = adminInsert.lastID;
   adminToken = (await request("/auth/login", { method: "POST", body: { email: "admin@example.test", password: "test-admin-password" } })).data.accessToken;
-  const adminProduct = await request("/products", { method: "POST", token: adminToken, body: { name: "Test Apples", description: "Integration fixture", price: 55.5, location: "Test farm", image: "apple.jpg" } });
-  assert.equal(adminProduct.response.status, 201);
-  productId = adminProduct.data.product.id;
+  const retired = await request("/products", { method: "POST", token: adminToken, body: { name: "Retired Product", price: 10 } });
+  assert.equal(retired.response.status, 410);
+  assert.equal((await get(db, "SELECT COUNT(*) AS n FROM products WHERE name = 'Retired Product'")).n, 0);
+  // Positive stock is required for a listing to be purchasable (the marketplace excludes
+  // zero-stock products); the fixture needs enough units for the ordered quantities below.
+  const fixture = await run(db, "INSERT INTO products(name,description,price,price_minor,image,location,quantity,available,approval_status,updated_at) VALUES('Test Apples','Integration fixture',55.5,5550,'apple.jpg','Test farm',3,1,'approved',CURRENT_TIMESTAMP)");
+  productId = fixture.lastID;
   assert.equal((await request("/admin/stats", { token: adminToken })).response.status, 200);
   const catalogue = await request("/products");
   assert.ok(catalogue.data.some((product) => product.id === productId));

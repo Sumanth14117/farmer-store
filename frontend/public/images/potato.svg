@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 300 168" role="img" aria-labelledby="potatoTitle">
+  <title id="potatoTitle">Illustration of two potatoes</title>
+  <rect width="300" height="168" fill="#f3ecdf"/>
+  <ellipse cx="150" cy="148" rx="120" ry="12" fill="#e2d6c1"/>
+  <g transform="rotate(-12 110 90)">
+    <ellipse cx="110" cy="90" rx="66" ry="44" fill="#b98a52"/>
+    <ellipse cx="92" cy="76" rx="24" ry="14" fill="#cfa46c" opacity="0.6"/>
+    <circle cx="128" cy="98" r="4" fill="#8a6337"/>
+    <circle cx="146" cy="84" r="3.5" fill="#8a6337"/>
+    <circle cx="106" cy="108" r="3" fill="#8a6337"/>
+  </g>
+  <g transform="rotate(14 214 96)">
+    <ellipse cx="214" cy="96" rx="52" ry="36" fill="#a97b46"/>
+    <ellipse cx="202" cy="86" rx="18" ry="10" fill="#c79a63" opacity="0.55"/>
+    <circle cx="228" cy="104" r="3.5" fill="#7d5a32"/>
+    <circle cx="212" cy="74" r="3" fill="#7d5a32"/>
+  </g>
+</svg>

@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 260 194" role="img" aria-labelledby="organicFertilizerTitle">
+  <title id="organicFertilizerTitle">Illustration of a sack of organic compost with a leaf emblem</title>
+  <rect width="260" height="194" fill="#f2f5e9"/>
+  <ellipse cx="130" cy="180" rx="88" ry="9" fill="#e0e6d2"/>
+  <path d="M82 44h96l14 118c1 8-5 14-13 14H81c-8 0-14-6-13-14z" fill="#c9a76a"/>
+  <path d="M82 44h96l3 24H79z" fill="#b7905a"/>
+  <path d="M88 54c4-6 10-10 18-10s14 4 18 10" stroke="#a07c48" stroke-width="4" fill="none"/>
+  <path d="M104 68c8-16 26-16 34-4-6 14-24 18-34 4z" fill="#4f8a3d"/>
+  <path d="M104 68c12 2 24-2 34-4" stroke="#356b28" stroke-width="3" fill="none"/>
+  <path d="M104 68c-2-10 4-20 14-24" stroke="#356b28" stroke-width="4" fill="none" stroke-linecap="round"/>
+  <path d="M96 150c18-10 50-10 68 0" stroke="#b7905a" stroke-width="4" fill="none"/>
+  <circle cx="112" cy="122" r="5" fill="#8a6a3d"/>
+  <circle cx="132" cy="132" r="4" fill="#8a6a3d"/>
+  <circle cx="150" cy="120" r="5" fill="#8a6a3d"/>
+</svg>

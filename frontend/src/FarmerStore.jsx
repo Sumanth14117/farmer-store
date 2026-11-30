@@ -1,39 +1,20 @@
 import { useEffect, useState } from "react";
-import { getProducts } from "./api";
+import { Link } from "react-router-dom";
+import { getProducts, getProductCategories } from "./api";
 import { localProductImage } from "./productImages";
 import ReviewBox from "./ReviewBox";
 
 export default function FarmerStore({ cart, setCart }) {
-  const [products, setProducts] = useState([]);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState("");
-  useEffect(() => {
-    let active = true;
-    getProducts().then((data) => { if (active) setProducts(data); })
-      .catch((err) => { if (active) setError(err.message || "Unable to load products"); })
-      .finally(() => { if (active) setLoading(false); });
-    return () => { active = false; };
-  }, []);
-  function addToCart(product) {
-    setCart((current) => {
-      const found = current.find((item) => Number(item.productId ?? item.id) === product.id);
-      if (found) return current.map((item) => Number(item.productId ?? item.id) === product.id ? { ...item, productId: product.id, qty: (Number(item.qty) || 0) + 1 } : item);
-      return [...current, { productId: product.id, name: product.name, price: product.price, image: product.image, qty: 1 }];
-    });
-  }
+  const [products,setProducts]=useState([]),[categories,setCategories]=useState([]),[total,setTotal]=useState(0),[loading,setLoading]=useState(true),[error,setError]=useState(""),[page,setPage]=useState(0);
+  const [filters,setFilters]=useState({q:"",category:"",minPrice:"",maxPrice:"",sort:"newest"}); const [query,setQuery]=useState(filters);
+  useEffect(()=>{let active=true;getProductCategories().then(d=>active&&setCategories(d.categories||[])).catch(()=>{});return()=>{active=false};},[]);
+  useEffect(()=>{let active=true;getProducts({...query,limit:12,offset:page*12}).then(data=>{if(!active)return;setProducts(Array.isArray(data)?data:data.products||[]);setTotal(Array.isArray(data)?data.length:data.total||0);}).catch(err=>active&&setError(err.message||"Unable to load products")).finally(()=>active&&setLoading(false));return()=>{active=false};},[query,page]);
+  function submit(event){event.preventDefault();setLoading(true);setError("");setPage(0);setQuery({...filters});}
+  function addToCart(product){setCart(current=>{const found=current.find(item=>Number(item.productId??item.id)===product.id);if(found)return current.map(item=>Number(item.productId??item.id)===product.id?{...item,productId:product.id,qty:(Number(item.qty)||0)+1}:item);return [...current,{productId:product.id,name:product.name,price:product.price,image:product.image,qty:1}];});}
   return <section className="store-page">
-    <div className="store-heading"><div><p className="eyebrow">Fresh from local farms</p><h1>Farmer marketplace</h1><p>Browse the products currently available in the store.</p></div><a className="button-link" href="/cart">View cart ({cart.reduce((n, item) => n + (Number(item.qty) || 0), 0)})</a></div>
-    {loading && <p className="page-state" role="status">Loading products…</p>}
-    {error && <p className="state-error" role="alert">{error} <button onClick={() => window.location.reload()}>Retry</button></p>}
-    {!loading && !error && products.length === 0 && <p className="empty-state">No products are available right now. Please check back soon.</p>}
-    {!loading && !error && products.length > 0 && <div className="product-grid">
-      {products.map((product) => <article className="product-card" key={product.id}>
-        <img className="product-image" src={localProductImage(product)} alt={product.name} loading="lazy" onError={(event) => { event.currentTarget.src = "/images/fallback.svg"; }} />
-        <div className="product-content"><h2>{product.name}</h2><p className="product-description">{product.description || ""}</p>{product.location && <p className="product-location">{product.location}</p>}<p className="product-price">₹{Number(product.price).toFixed(2)}</p>
-          <button className="primary-button" onClick={() => addToCart(product)}>Add to cart</button>
-          <ReviewBox productId={product.id} productName={product.name} />
-        </div>
-      </article>)}
-    </div>}
+    <div className="store-heading"><div><p className="eyebrow">Fresh from local farms</p><h1>Farmer marketplace</h1><p>Discover fresh, available products from verified growers.</p></div><Link className="button-link" to="/cart">View cart ({cart.reduce((n,item)=>n+(Number(item.qty)||0),0)})</Link></div>
+    <form className="market-filters" onSubmit={submit}><label>Search products<input value={filters.q} onChange={e=>setFilters({...filters,q:e.target.value})} placeholder="Tomatoes, grains…" maxLength="100" /></label><label>Category<select value={filters.category} onChange={e=>setFilters({...filters,category:e.target.value})}><option value="">All categories</option>{categories.map(c=><option key={c.id} value={c.id}>{c.name}</option>)}</select></label><label>Min price ₹<input type="number" min="0" step="0.01" value={filters.minPrice} onChange={e=>setFilters({...filters,minPrice:e.target.value})} /></label><label>Max price ₹<input type="number" min="0" step="0.01" value={filters.maxPrice} onChange={e=>setFilters({...filters,maxPrice:e.target.value})} /></label><label>Sort<select value={filters.sort} onChange={e=>setFilters({...filters,sort:e.target.value})}><option value="newest">Newest</option><option value="price_asc">Price: low to high</option><option value="price_desc">Price: high to low</option><option value="name">Name</option></select></label><button className="primary-button">Apply filters</button></form>
+    {loading&&<p className="page-state" role="status">Loading products…</p>}{error&&<p className="state-error" role="alert">{error}<button onClick={()=>{setLoading(true);setQuery({...query})}}>Retry</button></p>}{!loading&&!error&&products.length===0&&<p className="empty-state">No products match these filters. Try another search or category.</p>}
+    {!loading&&!error&&products.length>0&&<><div className="product-grid">{products.map(product=><article className="product-card" key={product.id}><Link to={`/products/${product.id}`} aria-label={`View ${product.name}`}><img className="product-image" src={localProductImage(product)} alt={product.name} loading="lazy" onError={e=>{e.currentTarget.src="/images/fallback.svg"}} /></Link><div className="product-content"><div className="product-meta"><span>{product.category||"Farm fresh"}</span><span className="status-pill">In stock</span></div><h2><Link className="product-title-link" to={`/products/${product.id}`}>{product.name}</Link></h2><p className="product-description">{product.description||"Freshly offered by a local grower."}</p>{product.farmer_name&&<p className="product-location">Grown by {product.farmer_name}</p>}<p className="product-price">₹{Number(product.price).toFixed(2)} <small>/ {product.unit||"kg"}</small></p><button className="primary-button" onClick={()=>addToCart(product)}>Add to cart</button><ReviewBox productId={product.id} productName={product.name}/></div></article>)}</div><div className="farmer-pagination"><span>{total} available products</span><button className="secondary-button" disabled={page===0} onClick={()=>{setLoading(true);setPage(n=>n-1)}}>Previous</button><button className="secondary-button" disabled={(page+1)*12>=total} onClick={()=>{setLoading(true);setPage(n=>n+1)}}>Next</button></div></>}
   </section>;
 }

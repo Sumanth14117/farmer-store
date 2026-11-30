@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 300 168" role="img" aria-labelledby="brownRiceTitle">
+  <title id="brownRiceTitle">Illustration of a bowl of brown rice</title>
+  <rect width="300" height="168" fill="#f6efe3"/>
+  <ellipse cx="150" cy="154" rx="108" ry="9" fill="#e6d9c5"/>
+  <path d="M52 88h196c0 38-40 62-98 62S52 126 52 88z" fill="#d9c7a6"/>
+  <path d="M52 88h196c0 8-2 15-6 22H58c-4-7-6-14-6-22z" fill="#c9b48f"/>
+  <g fill="#a9814f">
+    <ellipse cx="94" cy="82" rx="17" ry="8" transform="rotate(-16 94 82)"/>
+    <ellipse cx="128" cy="76" rx="17" ry="8" transform="rotate(10 128 76)"/>
+    <ellipse cx="164" cy="80" rx="17" ry="8" transform="rotate(-8 164 80)"/>
+    <ellipse cx="200" cy="84" rx="17" ry="8" transform="rotate(14 200 84)"/>
+    <ellipse cx="112" cy="96" rx="17" ry="8" transform="rotate(6 112 96)"/>
+    <ellipse cx="148" cy="98" rx="17" ry="8" transform="rotate(-12 148 98)"/>
+    <ellipse cx="184" cy="96" rx="17" ry="8" transform="rotate(9 184 96)"/>
+  </g>
+  <path d="M60 118c24 16 56 24 90 24s66-8 90-24" stroke="#bda783" stroke-width="5" fill="none"/>
+</svg>

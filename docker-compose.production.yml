@@ -1,0 +1,76 @@
+# Production topology. Requires an env file (see production.env.example):
+#   docker compose --env-file .env.production -f docker-compose.production.yml up -d --build
+# The development workflow remains in docker-compose.yml and is unchanged.
+services:
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile.production
+    image: farmer-store-backend:production
+    restart: unless-stopped
+    init: true
+    environment:
+      NODE_ENV: production
+      PORT: 4000
+      DB_FILE: /data/db/db.sqlite
+      UPLOAD_DIR: /data/uploads
+      JWT_SECRET: ${JWT_SECRET:?JWT_SECRET must be set in the production env file}
+      CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS:?CORS_ALLOWED_ORIGINS must be set to the exact frontend origin}
+      FRONTEND_BASE_URL: ${FRONTEND_BASE_URL:?FRONTEND_BASE_URL must be set to the frontend origin}
+      COOKIE_SECURE: ${COOKIE_SECURE:-true}
+      SESSION_COOKIE_SAME_SITE: ${SESSION_COOKIE_SAME_SITE:-lax}
+      REFRESH_TOKEN_LIFETIME_MS: ${REFRESH_TOKEN_LIFETIME_MS:-2592000000}
+      AUTH_RATE_LIMIT_MAX: ${AUTH_RATE_LIMIT_MAX:-10}
+      AUTH_RATE_LIMIT_WINDOW_MS: ${AUTH_RATE_LIMIT_WINDOW_MS:-900000}
+      UPLOAD_MAX_BYTES_PER_FARMER: ${UPLOAD_MAX_BYTES_PER_FARMER:-104857600}
+      UPLOAD_MAX_UPLOADS_PER_HOUR: ${UPLOAD_MAX_UPLOADS_PER_HOUR:-30}
+      UPLOAD_MIN_FREE_BYTES: ${UPLOAD_MIN_FREE_BYTES:-52428800}
+      GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
+      GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET:-}
+      GOOGLE_CALLBACK_URL: ${GOOGLE_CALLBACK_URL:-}
+    volumes:
+      - db_data:/data/db
+      - product_uploads:/data/uploads
+    ports:
+      - "${API_PORT:-4000}:4000"
+    read_only: true
+    tmpfs:
+      - /tmp:size=64m,mode=1777
+    cap_drop:
+      - ALL
+    pids_limit: 256
+    security_opt:
+      - no-new-privileges:true
+    stop_grace_period: 20s
+
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile.production
+      args:
+        VITE_API_BASE_URL: ${VITE_API_BASE_URL:?VITE_API_BASE_URL must be set to the browser-facing API base}
+    image: farmer-store-frontend:production
+    restart: unless-stopped
+    init: true
+    environment:
+      PORT: 8080
+      CSP_CONNECT_SRC: ${CSP_CONNECT_SRC:-}
+      CSP_IMG_SRC: ${CSP_IMG_SRC:-}
+    depends_on:
+      backend:
+        condition: service_healthy
+    ports:
+      - "${WEB_PORT:-8080}:8080"
+    read_only: true
+    tmpfs:
+      - /tmp:size=16m,mode=1777
+    cap_drop:
+      - ALL
+    pids_limit: 128
+    security_opt:
+      - no-new-privileges:true
+    stop_grace_period: 10s
+
+volumes:
+  db_data:
+  product_uploads:

@@ -22,8 +22,8 @@ export default function Navbar({
     <nav className="nav-links" aria-label="Main navigation">
       <Link to="/store">Store</Link><Link to="/orders">My orders</Link><Link to="/profile">Profile</Link>
       {user?.role === "customer" && <Link to="/farmer-application">Become a Farmer</Link>}
-      {user?.role === "farmer" && <Link to="/farmer-application">Farmer status</Link>}
-      {user?.role === "admin" && <><Link to="/dashboard">Admin dashboard</Link><Link to="/admin/users">Users</Link><Link to="/admin/farmer-applications">Farmer applications</Link></>}
+      {user?.role === "farmer" && <><Link to="/farmer-application">Farmer status</Link><Link to="/farmer/products">My products</Link></>}
+      {user?.role === "admin" && <><Link to="/dashboard">Admin dashboard</Link><Link to="/admin/products">Products</Link><Link to="/admin/users">Users</Link><Link to="/admin/farmer-applications">Farmer applications</Link></>}
       <Link to="/cart">Cart <span className="cart-count">{cartCount}</span></Link>
       <button type="button" className="nav-logout" onClick={handleLogout}>Sign out</button>
     </nav>

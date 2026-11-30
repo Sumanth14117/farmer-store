@@ -19,6 +19,12 @@ public/images/download.htm
 *.sqbpro
 *.sqbproj
 
+# Exclude document files from the public frontend build context
+*.pdf
+**/*.pdf
+*.PDF
+**/*.PDF
+
 # Backups, exports, and private archives
 backups/
 **/backups/

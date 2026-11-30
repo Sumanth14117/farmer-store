@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 225 225" role="img" aria-labelledby="chilliTitle">
+  <title id="chilliTitle">Illustration of two red chillies</title>
+  <rect width="225" height="225" fill="#fbeee8"/>
+  <ellipse cx="112" cy="206" rx="78" ry="8" fill="#ecd9d0"/>
+  <path d="M96 46c-10 26-6 54 10 74 16 20 20 44 6 58-30-8-52-36-52-70 0-30 14-52 36-62z" fill="#cc2f2a"/>
+  <path d="M96 46c-10 26-6 54 10 74 8 10 12 22 12 34-14-8-24-22-26-38-4-26 0-52 4-70z" fill="#e35a4a" opacity="0.7"/>
+  <path d="M96 46c4-10 14-14 22-10" stroke="#4d8a3f" stroke-width="10" stroke-linecap="round" fill="none"/>
+  <path d="M150 74c10 24 8 52-6 72-12 18-14 34-4 44 26-12 40-42 36-74-2-20-12-36-26-42z" fill="#b82722"/>
+  <path d="M150 74c4-10 0-20-8-24" stroke="#4d8a3f" stroke-width="9" stroke-linecap="round" fill="none"/>
+</svg>

@@ -1,15 +1,14 @@
 import { useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { placeOrder } from "./api";
+import { clearCheckoutAttempt, getOrCreateCheckoutAttempt, isDefinitiveCheckoutFailure } from "./checkoutAttempt";
 
 const emptyAddress = { name: "", phone: "", street: "", city: "", pincode: "" };
-function newKey() { return globalThis.crypto?.randomUUID?.() || `order-${Date.now()}-${Math.random().toString(36).slice(2)}`; }
 export default function Checkout({ cart, setCart }) {
   const navigate = useNavigate();
   const [address, setAddress] = useState(emptyAddress);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
-  const [idempotencyKey] = useState(newKey);
   const estimate = cart.reduce((sum, item) => sum + Number(item.price || 0) * Number(item.qty || 0), 0);
   function handleChange(event) { setAddress((current) => ({ ...current, [event.target.name]: event.target.value })); }
   async function submit(event) {
@@ -17,12 +16,20 @@ export default function Checkout({ cart, setCart }) {
     if (!cart.length) { setError("Your cart is empty."); return; }
     const items = cart.map((item) => ({ productId: Number(item.productId ?? item.id), quantity: Number(item.qty) }));
     if (items.some((item) => !Number.isSafeInteger(item.productId) || item.productId <= 0)) { setError("Remove outdated saved items and add them again from the catalogue."); return; }
+    let idempotencyKey;
+    try { idempotencyKey = getOrCreateCheckoutAttempt(); }
+    catch (err) { setError(err.message); return; }
     setBusy(true);
     try {
       const result = await placeOrder({ items, address }, idempotencyKey);
-      setCart([]); localStorage.removeItem("cart");
+      clearCheckoutAttempt();
+      setCart([]);
+      try { localStorage.removeItem("cart"); } catch { /* A confirmed order must still reach its success page. */ }
       navigate(`/success?id=${result.order.id}`, { replace: true, state: { order: result.order } });
-    } catch (err) { setError(err.message || "Unable to place order. Please try again."); }
+    } catch (err) {
+      if (isDefinitiveCheckoutFailure(err)) clearCheckoutAttempt();
+      setError(err.message || "Unable to place order. Please try again. Retrying will reuse this checkout attempt.");
+    }
     finally { setBusy(false); }
   }
   if (!cart.length) return <section className="content-page"><h1>Checkout</h1><p className="empty-state">Your cart is empty.</p></section>;

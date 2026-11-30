@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 218 232" role="img" aria-labelledby="axeTitle">
+  <title id="axeTitle">Illustration of an axe</title>
+  <rect width="218" height="232" fill="#f4f1ea"/>
+  <ellipse cx="109" cy="218" rx="74" ry="8" fill="#e4dfd4"/>
+  <g transform="rotate(22 109 116)">
+    <rect x="102" y="40" width="14" height="158" rx="7" fill="#9c6b39"/>
+    <rect x="102" y="40" width="6" height="158" rx="3" fill="#bd8c52" opacity="0.7"/>
+    <path d="M116 34c18-8 40-4 46 10 5 12-2 26-4 38-16 4-34 0-46-8-6-16-4-30 4-40z" fill="#8b979f"/>
+    <path d="M116 34c18-8 40-4 46 10-18 4-34 16-42 30-6-14-6-28-4-40z" fill="#b3bec5" opacity="0.8"/>
+    <path d="M116 34c6 14 8 28 4 40" stroke="#6c787f" stroke-width="3" fill="none"/>
+  </g>
+</svg>

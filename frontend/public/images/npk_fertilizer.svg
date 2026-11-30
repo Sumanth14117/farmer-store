@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 225 225" role="img" aria-labelledby="npkFertilizerTitle">
+  <title id="npkFertilizerTitle">Illustration of a fertilizer sack with three nutrient granules</title>
+  <rect width="225" height="225" fill="#eef3f7"/>
+  <ellipse cx="112" cy="208" rx="76" ry="8" fill="#dbe3ea"/>
+  <path d="M68 62h88l12 118c1 8-5 14-13 14H69c-8 0-14-6-13-14z" fill="#8fa6b8"/>
+  <path d="M68 62h88l3 24H65z" fill="#7b93a6"/>
+  <path d="M74 74c4-6 10-10 18-10s14 4 18 10" stroke="#6a8296" stroke-width="4" fill="none"/>
+  <circle cx="96" cy="118" r="15" fill="#3f7bb5"/>
+  <circle cx="132" cy="118" r="15" fill="#e0a72f"/>
+  <circle cx="114" cy="150" r="15" fill="#5b9a4a"/>
+  <circle cx="112" cy="182" r="5" fill="#dfe7ee"/>
+  <circle cx="128" cy="182" r="4" fill="#dfe7ee"/>
+</svg>

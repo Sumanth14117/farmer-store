@@ -191,6 +191,129 @@ async function migrateDatabase(db) {
       await run(db, "INSERT INTO schema_migrations(version, name) VALUES(3, 'farmer-onboarding-and-verification')");
     }
 
+    if (!versions.has(4)) {
+      const columns = new Set((await all(db, "PRAGMA table_info(products)")).map((row) => row.name));
+      await run(db, `CREATE TABLE IF NOT EXISTS product_categories (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        name TEXT NOT NULL,
+        normalized_name TEXT NOT NULL UNIQUE,
+        description TEXT NOT NULL DEFAULT '',
+        active INTEGER NOT NULL DEFAULT 1 CHECK (active IN (0,1)),
+        created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+      )`);
+      const additions = [
+        ["owner_user_id", "INTEGER REFERENCES users(id) ON DELETE RESTRICT"],
+        ["category_id", "INTEGER REFERENCES product_categories(id) ON DELETE SET NULL"],
+        ["price_minor", "INTEGER"], ["unit", "TEXT NOT NULL DEFAULT 'kg'"],
+        ["quantity", "INTEGER NOT NULL DEFAULT 0 CHECK (quantity >= 0)"],
+        ["harvest_date", "TEXT"], ["available", "INTEGER NOT NULL DEFAULT 1 CHECK (available IN (0,1))"],
+        ["approval_status", "TEXT NOT NULL DEFAULT 'approved' CHECK (approval_status IN ('pending','approved','rejected'))"],
+        ["primary_image_id", "INTEGER REFERENCES product_images(id) ON DELETE SET NULL"], ["moderation_reason", "TEXT"],
+        ["reviewed_by", "INTEGER REFERENCES users(id) ON DELETE RESTRICT"], ["reviewed_at", "TEXT"],
+        ["updated_at", "TEXT NOT NULL DEFAULT ''"]
+      ];
+      for (const [name, definition] of additions) if (!columns.has(name)) await run(db, `ALTER TABLE products ADD COLUMN ${name} ${definition}`);
+      await run(db, "UPDATE products SET updated_at=created_at WHERE updated_at='' OR updated_at IS NULL");
+      await run(db, "UPDATE products SET price_minor=CAST(ROUND(price*100) AS INTEGER) WHERE price_minor IS NULL");
+      await run(db, `CREATE TABLE IF NOT EXISTS product_images (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        product_id INTEGER NOT NULL REFERENCES products(id) ON DELETE CASCADE,
+        storage_key TEXT NOT NULL UNIQUE,
+        original_name TEXT NOT NULL DEFAULT '',
+        mime_type TEXT NOT NULL CHECK (mime_type IN ('image/jpeg','image/png','image/webp')),
+        file_size INTEGER NOT NULL CHECK (file_size BETWEEN 1 AND 5242880),
+        sort_order INTEGER NOT NULL DEFAULT 0,
+        created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+      )`);
+      await run(db, `CREATE TABLE IF NOT EXISTS product_moderation_history (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        product_id INTEGER NOT NULL REFERENCES products(id) ON DELETE RESTRICT,
+        admin_id INTEGER NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
+        previous_status TEXT CHECK (previous_status IS NULL OR previous_status IN ('pending','approved','rejected')),
+        new_status TEXT NOT NULL CHECK (new_status IN ('pending','approved','rejected')),
+        reason TEXT,
+        created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+      )`);
+      await run(db, "CREATE TRIGGER IF NOT EXISTS product_moderation_no_update BEFORE UPDATE ON product_moderation_history BEGIN SELECT RAISE(ABORT, 'moderation history is immutable'); END");
+      await run(db, "CREATE TRIGGER IF NOT EXISTS product_moderation_no_delete BEFORE DELETE ON product_moderation_history BEGIN SELECT RAISE(ABORT, 'moderation history is immutable'); END");
+      await run(db, "CREATE INDEX IF NOT EXISTS idx_products_public ON products(approval_status,available,category_id,id DESC)");
+      await run(db, "CREATE INDEX IF NOT EXISTS idx_products_owner ON products(owner_user_id,updated_at DESC)");
+      await run(db, "CREATE INDEX IF NOT EXISTS idx_product_images_product ON product_images(product_id,sort_order,id)");
+      await run(db, "CREATE INDEX IF NOT EXISTS idx_product_moderation_product ON product_moderation_history(product_id,created_at DESC,id DESC)");
+      await run(db, "CREATE UNIQUE INDEX IF NOT EXISTS idx_categories_normalized ON product_categories(normalized_name)");
+      await run(db, "INSERT INTO schema_migrations(version, name) VALUES(4, 'product-management-and-moderation')");
+    }
+
+    if (!versions.has(5)) {
+      await run(db, `CREATE TABLE IF NOT EXISTS product_submission_events (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        product_id INTEGER NOT NULL REFERENCES products(id) ON DELETE RESTRICT,
+        actor_user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
+        event_type TEXT NOT NULL CHECK (event_type IN ('resubmitted')),
+        previous_status TEXT NOT NULL CHECK (previous_status IN ('pending','approved','rejected')),
+        new_status TEXT NOT NULL CHECK (new_status IN ('pending','approved','rejected')),
+        created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+      )`);
+      await run(db, "CREATE TRIGGER IF NOT EXISTS product_submission_events_no_update\n        BEFORE UPDATE ON product_submission_events BEGIN\n          SELECT RAISE(ABORT, 'product submission history is immutable');\n        END");
+      await run(db, "CREATE TRIGGER IF NOT EXISTS product_submission_events_no_delete\n        BEFORE DELETE ON product_submission_events BEGIN\n          SELECT RAISE(ABORT, 'product submission history is immutable');\n        END");
+      await run(db, "CREATE INDEX IF NOT EXISTS idx_product_submissions_product ON product_submission_events(product_id, created_at DESC, id DESC)");
+      await run(db, "INSERT INTO schema_migrations(version, name) VALUES(5, 'farmer-product-resubmission-history')");
+    }
+
+    if (!versions.has(6)) {
+      const columns = await all(db, "PRAGMA table_info(products)");
+      if (!columns.some((column) => column.name === "archived_at")) {
+        await run(db, "ALTER TABLE products ADD COLUMN archived_at TEXT");
+      }
+      await run(db, "CREATE INDEX IF NOT EXISTS idx_products_archived ON products(archived_at)");
+      await run(db, "INSERT INTO schema_migrations(version, name) VALUES(6, 'product-archival-for-audited-listings')");
+    }
+
+    if (!versions.has(7)) {
+      // Additive audit snapshots for farmer-submitted changes to approved listings.
+      // Existing product and order rows are left untouched.
+      await run(db, `CREATE TABLE IF NOT EXISTS product_content_submissions (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        product_id INTEGER NOT NULL REFERENCES products(id) ON DELETE RESTRICT,
+        actor_user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
+        change_type TEXT NOT NULL CHECK (change_type IN ('content_edit','image_added','image_removed','primary_image_changed','resubmitted')),
+        previous_status TEXT CHECK (previous_status IS NULL OR previous_status IN ('pending','approved','rejected')),
+        new_status TEXT NOT NULL CHECK (new_status IN ('pending','approved','rejected')),
+        content_snapshot_json TEXT NOT NULL,
+        created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+      )`);
+      await run(db, "CREATE INDEX IF NOT EXISTS idx_product_content_submissions_product ON product_content_submissions(product_id,created_at DESC,id DESC)");
+      await run(db, "CREATE TRIGGER IF NOT EXISTS product_content_submissions_no_update BEFORE UPDATE ON product_content_submissions BEGIN SELECT RAISE(ABORT, 'product content submissions are immutable'); END");
+      await run(db, "CREATE TRIGGER IF NOT EXISTS product_content_submissions_no_delete BEFORE DELETE ON product_content_submissions BEGIN SELECT RAISE(ABORT, 'product content submissions are immutable'); END");
+      await run(db, `CREATE TABLE IF NOT EXISTS legacy_inventory_events (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        product_id INTEGER NOT NULL REFERENCES products(id) ON DELETE RESTRICT,
+        admin_user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
+        previous_quantity INTEGER NOT NULL CHECK (previous_quantity >= 0),
+        new_quantity INTEGER NOT NULL CHECK (new_quantity >= 0),
+        created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+      )`);
+      await run(db, "CREATE INDEX IF NOT EXISTS idx_legacy_inventory_events_product ON legacy_inventory_events(product_id,created_at DESC,id DESC)");
+      await run(db, "CREATE TRIGGER IF NOT EXISTS legacy_inventory_events_no_update BEFORE UPDATE ON legacy_inventory_events BEGIN SELECT RAISE(ABORT, 'legacy inventory history is immutable'); END");
+      await run(db, "CREATE TRIGGER IF NOT EXISTS legacy_inventory_events_no_delete BEFORE DELETE ON legacy_inventory_events BEGIN SELECT RAISE(ABORT, 'legacy inventory history is immutable'); END");
+      await run(db, "INSERT INTO schema_migrations(version, name) VALUES(7, 'product-content-submission-snapshots')");
+    }
+
+    if (!versions.has(8)) {
+      // One review per customer per product is guaranteed by the database, not only by the
+      // application-level check inside the review transaction. Historical duplicates are
+      // reported instead of being deleted, so an operator can resolve them deliberately.
+      const duplicates = await all(db, "SELECT product_id, user_id, COUNT(*) AS count FROM reviews WHERE product_id IS NOT NULL GROUP BY product_id, user_id HAVING count > 1 LIMIT 5");
+      if (duplicates.length > 0) {
+        const pairs = duplicates.map((row) => `product ${row.product_id}/user ${row.user_id} (${row.count} reviews)`).join(", ");
+        throw new Error(`Migration 8 blocked: duplicate reviews already exist (${pairs}). Resolve them manually; no review was deleted.`);
+      }
+      // product_id is nullable for legacy review rows, so the uniqueness guarantee is a
+      // partial index over rows that can actually be linked to a product.
+      await run(db, "CREATE UNIQUE INDEX IF NOT EXISTS idx_reviews_product_user ON reviews(product_id, user_id) WHERE product_id IS NOT NULL");
+      await run(db, "INSERT INTO schema_migrations(version, name) VALUES(8, 'review-eligibility-and-uniqueness')");
+    }
+
     await run(db, "COMMIT");
   } catch (error) {
     await run(db, "ROLLBACK").catch(() => {});

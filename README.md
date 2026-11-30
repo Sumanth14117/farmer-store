@@ -1,6 +1,6 @@
-# Farmer Store 2.0 — M2 Authentication and Role Access
+# Farmer Store 2.0 — M4 Product Management, Moderation and Release Preparation
 
-A React and Express agricultural marketplace backed by SQLite. M2 adds database-backed roles, secure server sessions, Google OIDC, profile management, and administrative user controls while preserving the existing marketplace records.
+A React and Express agricultural marketplace backed by SQLite. M4 completes farmer product management with admin moderation, server-authoritative inventory and checkout, hardened product image storage, and separate development and production deployment topologies while preserving existing marketplace records.
 
 ## Architecture
 
@@ -8,10 +8,13 @@ A React and Express agricultural marketplace backed by SQLite. M2 adds database-
 - Backend: Express 5, bcrypt, jsonwebtoken, and SQLite (`backend`).
 - SQLite schema migrations are versioned in `schema_migrations` and applied transactionally by the backend at startup.
 - Products are read from SQLite. Checkout price and totals are calculated by the API. Reviews and order history are associated with database IDs.
+- Product images are validated, re-encoded with `sharp` (metadata removed, orientation applied), stored outside the source tree and served by the API with defensive headers.
+- Image URLs use random UUID keys but are not authenticated: anyone who obtains a URL can retrieve that image while it exists. UUIDs make guessing difficult, but are not authorization. Every image response uses `Cache-Control: no-store`; keep pending/rejected listing photos non-sensitive, and use authenticated image delivery if private imagery is introduced.
+- `docker-compose.yml` is the development topology; `docker-compose.production.yml` builds multi-stage, non-root production images and serves the built SPA from a static Node server.
 
 ## Requirements
 
-- Node.js 20.17 or newer for the backend (`sqlite3@6` engine requirement); Vite 7 also requires Node `^20.19.0 || >=22.12.0`. Node 22 LTS is the verified local runtime.
+- Node.js 22 LTS for the backend and frontend (`backend/package.json` declares `>=22`); both Docker images use `node:22-bookworm` (Debian 12).
 - npm.
 - SQLite support supplied by the backend `sqlite3` dependency (prebuilt `win32-x64` binary on Windows; Linux containers rebuild from source).
 
@@ -27,12 +30,22 @@ Copy `backend/.env.example` to `backend/.env` and replace the JWT placeholder wi
 | `CORS_ALLOWED_ORIGINS` | Comma-separated exact browser origins; development defaults to `http://localhost:5173`. |
 | `AUTH_RATE_LIMIT_MAX` | Login/signup requests allowed per IP per window; defaults to `10`. |
 | `AUTH_RATE_LIMIT_WINDOW_MS` | Rate-limit window in milliseconds; defaults to `900000`. |
-| `VITE_API_BASE_URL` | Frontend API base URL; defaults to `http://localhost:4000/api`. |
+| `TRUST_PROXY` | Number of trusted reverse-proxy hops (`0`–`10`) used to resolve the client IP; empty/`0` (default) ignores `X-Forwarded-For`, which is correct for direct connections. Invalid values fail startup. |
+| `ORDER_RATE_LIMIT_MAX` / `ORDER_RATE_LIMIT_WINDOW_MS` | Checkout requests allowed per authenticated user; defaults to `30` per `300000` ms. |
+| `REVIEW_RATE_LIMIT_MAX` / `REVIEW_RATE_LIMIT_WINDOW_MS` | Review submissions allowed per authenticated customer; defaults to `10` per `3600000` ms. |
+| `PRODUCT_WRITE_RATE_LIMIT_MAX` / `PRODUCT_WRITE_RATE_LIMIT_WINDOW_MS` | Farmer product writes (create, edit, resubmit, archive, image changes) per farmer; defaults to `60` per `3600000` ms. |
+| `VITE_API_BASE_URL` | Frontend build-time API base. `vite dev` falls back to `http://localhost:4000/api`; production builds use the configured absolute URL or, when omitted, the documented same-origin `/api`. Invalid values fail the build. |
 | Access token lifetime | Fixed to ten minutes. |
 | `REFRESH_TOKEN_LIFETIME_MS` | Absolute session lifetime; defaults to 30 days. |
 | `COOKIE_SECURE` / `SESSION_COOKIE_SAME_SITE` | Refresh/CSRF cookie settings; production requires secure HTTPS cookies. |
 | `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` / `GOOGLE_CALLBACK_URL` | Optional server-side Google OIDC configuration. |
 | `FRONTEND_BASE_URL` | Frontend origin used after OAuth callback; defaults to `http://localhost:5173`. |
+| `UPLOAD_DIR` | Private directory for product images; defaults to `~/.farmer-store/uploads`. Production uses a mounted volume. |
+| `UPLOAD_MAX_BYTES_PER_FARMER` | Aggregate stored image bytes allowed per farmer; defaults to `104857600` (100 MiB). |
+| `UPLOAD_MAX_UPLOADS_PER_HOUR` | Upload requests accepted per farmer per hour; defaults to `30`. |
+| `UPLOAD_MIN_FREE_BYTES` | Free disk space the uploader must leave unused; defaults to `52428800` (50 MiB). |
+| `HEALTH_TIMEOUT_MS` | Database probe timeout for `GET /health`; defaults to `1500`. |
+| `CSP_CONNECT_SRC` | Production frontend only: additional `connect-src` origin for the SPA content policy. |
 
 For production, set `CORS_ALLOWED_ORIGINS` explicitly and use a durable `DB_FILE` volume. Keep `.env` and generated databases out of source control.
 
@@ -94,21 +107,28 @@ The backend binds to port 4000 and persists the development database through the
 - Google OIDC authorization-code login and explicit account linking, enabled only when server credentials are configured.
 - Database-authoritative customer, farmer, admin, and delivery-partner roles with audited admin role/status changes.
 - Owner-only profile editing, account suspension controls, CSRF-protected cookie refresh/logout, refresh-token rotation, and reuse detection.
-- Admin-only product creation and dashboard statistics.
+- Admin moderation, category management and dashboard statistics. Direct admin product creation through `POST /api/products` is retired (HTTP 410) so every listing is farmer-owned, moderated and stock-tracked.
 - Database-backed catalogue listing with local image resolution and a fallback image.
 - Server-authoritative order pricing, delivery address persistence, idempotency keys, and owner-scoped order history.
-- Product-ID based review read/create endpoints.
-- CORS allow-list and in-memory authentication rate limits.
+- Order-backed review creation: a customer can review only an approved, non-archived product that appears in one of their own orders; duplicates are rejected by the application and by a database unique index.
+- CORS allow-list, IP-based authentication limits, per-user checkout/review/product-write limits and per-farmer upload rate/quota limits, with explicit `TRUST_PROXY` client-IP resolution.
+- Farmer ownership, moderation, inventory, image and resubmission coverage in the backend test suite.
 
 ## Known limitations
 
-- No email verification, password-reset email or review notifications, payment gateway, delivery assignment/tracking, coupon management, image-upload service, or AI features.
+- No email verification, password-reset email or review notifications, payment gateway, delivery assignment/tracking, coupon management, managed external image hosting, or AI features. Product image upload is implemented with local storage.
 - Existing access JWTs from M1 do not contain a server session ID and are rejected after the upgrade; users sign in again with their existing password, with no password reset required.
 - Google OAuth has only been verified with a mocked identity provider in tests; configure Google credentials and perform a live OAuth check before launch.
-- Rate limits are in-memory and do not coordinate across multiple backend instances.
+- All rate limits (authentication by client IP, checkout/reviews/product writes by authenticated user) are in-memory and per process; multiple backend replicas each enforce their own windows. A shared limiter is required before horizontal scaling.
+- Reviews are **order-backed**, not fulfilment-verified: the schema records that an order was placed but has no payment, delivery or completion state, so a review proves an order exists, not that it was delivered.
+- Frontend product imagery is a set of project-created SVG illustrations with no third-party photographs; see [docs/ASSET_LICENSES.md](docs/ASSET_LICENSES.md). The original project source code and original SVG artwork are licensed under the MIT License (see [`LICENSE`](LICENSE)); third-party dependencies keep their own licences.
 - SQLite remains suitable for the current single-node deployment shape; a managed database may be needed as marketplace traffic and write concurrency grow.
 - The upstream `sqlite3` repository is marked unmaintained. Version 6.0.1 is the current release and has no open npm advisories, but long-term database-layer ownership should be reviewed before M3/M4 scale work. Replacing SQLite is out of scope for M2.1.
-- The frontend Docker image is intended for development; a static production serving stage and deployment-specific TLS/observability setup remain future work.
+- The development Compose topology still runs Vite and nodemon with bind mounts; production uses `docker-compose.production.yml` and `frontend/server.js`. The two production images are digest-pinned to `node:22.22.2` (see the deployment section); only the development Dockerfiles still use the floating `node:22-bookworm` tag.
+- Upload quotas and rate limits are enforced per authenticated farmer, but the hourly window is process-local: multiple backend replicas each allow their own window.
+- Product image storage is local disk. A shared durable volume is required if the backend is ever scaled beyond one host.
+- Delivery-partner workflows (assignment, tracking, status transitions) are not implemented; the `delivery_partner` role exists for administration only.
+- Browser-driven responsive checks were run manually at the documented viewports; there is no automated browser test suite in CI.
 
 
 ## M2 authentication and roles
@@ -131,7 +151,7 @@ Migration version 2 adds password-hash compatibility, role/status/profile/Google
 
 ### M2 checks
 
-Set `M1_BACKUP_DB` to the verified pre-migration database copy, then run backend `npm test` and `npm run lint`; frontend `npm test`, `npm run lint`, and `npm run build`. Tests use isolated temporary SQLite databases and mock Google; they do not require production Google credentials. `npm start` runs the API; the checked-in frontend Docker image/Compose command remains a Vite development server and is not a production web-serving configuration. The in-memory IP rate limiter also requires replacement or coordination before horizontal scaling.
+Set `M1_BACKUP_DB` to the verified pre-migration database copy, then run backend `npm test` and `npm run lint`; frontend `npm test`, `npm run lint`, and `npm run build`. Tests use isolated temporary SQLite databases and mock Google; they do not require production Google credentials. `npm start` runs the API. The default `docker-compose.yml` is the development topology; production uses `docker-compose.production.yml` and the digest-pinned production Dockerfiles described in Deployment. The in-memory IP rate limiter also requires replacement or coordination before horizontal scaling.
 
 ## M2.1 Security and dependency remediation
 
@@ -233,7 +253,7 @@ None reported by `npm audit` at the time of remediation. The `sqlite3` package i
 
 ### Manual production configuration still required
 
-- Run Node.js 20.17+ for the API and Node 20.19+/22.12+ for the Vite build; the verified local runtime is Node 22. The Dockerfiles use the floating `node:20-bullseye` tag, which must resolve to 20.19 or newer (or be moved to Node 22 LTS) before deployment.
+- Run Node.js 22 LTS for the API and the Vite build. The development Dockerfiles use the floating `node:22-bookworm` tag (Node 22 on Debian 12); the production images in `backend/Dockerfile.production` and `frontend/Dockerfile.production` are pinned by digest.
 - Provide `backend/.env` with a random `JWT_SECRET` of at least 32 characters; startup intentionally fails without it.
 - Set explicit `CORS_ALLOWED_ORIGINS`, `COOKIE_SECURE=true`, and an appropriate `SESSION_COOKIE_SAME_SITE` for HTTPS deployments.
 - Configure Google OAuth credentials only if Google sign-in is enabled; keep them out of `VITE_` variables.
@@ -283,3 +303,210 @@ npm run build
 ```
 
 Tests use fresh temporary databases and migrate a copy of `M3_BACKUP_DB`; they do not use the live database. The frontend project has no DOM rendering test library, so automated UI coverage exercises form validation/status logic and shared API calls; browser-level form, screen-reader, and responsive interaction testing remains a manual release check. Email notifications, farmer verification document uploads, and live deployment checks are not included in M3.
+
+## M4 product management, moderation and release preparation
+
+### Implementation status
+
+| Area | Status |
+|---|---|
+| Farmer product management (create, edit, delete, inventory, availability, categories, harvest date, pagination, moderation feedback) | Implemented, server-authoritative and covered by backend tests |
+| Admin moderation queue, decisions, reasons, availability, categories, history | Implemented and tested |
+| Customer marketplace, filters, sorting, pagination, product detail, cart compatibility, checkout | Implemented and tested; checkout is transactional and server-priced |
+| Product image validation, storage, serving headers, orphan cleanup | Implemented and tested |
+| Upload rate limiting, per-farmer quota, disk-space guard | Implemented and tested |
+| Image metadata removal and orientation handling | Implemented with `sharp` and tested with generated EXIF-bearing images |
+| Rejected-product resubmission with immutable audit event | Implemented and tested |
+| Product deletion with preserved audit history | Implemented as archival for audited listings; covered by backend and browser tests |
+| Legacy direct admin product creation | Retired with an explicit 410 response and regression test |
+| Development Docker Compose | Implemented and used for local development |
+| Production images and Compose topology | Digest-pinned images build successfully and passed isolated runtime verification (39 checks plus restart persistence) on 2026-11-30 under M4.5. The final M4 verification rebuilt both images successfully and passed **54/54** runtime and restart/persistence checks, confirming non-root execution, read-only filesystem, dropped capabilities, health checks and persistent storage; **not deployed** |
+| Automated browser workflows | Implemented with `playwright-core` against the system Chrome/Edge; all 9 workflows pass after the M4.5 content-version fix (verified 2026-11-30) |
+| Google OAuth | Implemented; verified against a mocked identity provider only, not live |
+| Delivery-partner workflow | Not implemented (role administration only) |
+| Light/dark mode | Planned for a later milestone |
+
+### Marketplace and moderation model
+
+Migration version 4 adds normalized product categories, product ownership and inventory fields, integer `price_minor` values, product image metadata, and immutable moderation history. Migration version 5 adds the immutable farmer resubmission event table. Migration version 6 adds the forward-only `products.archived_at` marker used to retire audited listings without deleting their history. Existing product IDs and legacy fields are retained; pre-existing ownerless rows remain approved legacy listings. Farmer products belong to the authenticated user and start in `pending`. Marketplace and checkout queries require approval and availability and re-check the farmer account and application status.
+
+Moderation rules:
+
+- A farmer creates and edits only their own products; ownership is enforced in SQL, not only in the UI.
+- New products enter `pending`. Changes to name, description, category, price, unit or harvest date return an **approved** listing to `pending` so the edit is reviewed again.
+- A rejected listing stays rejected when edited, so the farmer keeps seeing the rejection reason and previous history; it returns to `pending` only through the explicit resubmission action.
+- Stock and availability changes do not require re-review, but a product with zero stock can never be marked available. An explicit availability request with zero stock is rejected with a clear 400; stock-only edits keep the safe unavailable default.
+- Rejections require a 10–1000 character reason and are recorded in `product_moderation_history`.
+- A rejected product can be resubmitted explicitly. Resubmission requires ownership, only applies to rejected listings, clears the reason, returns the product to `pending`, and appends an immutable `product_submission_events` row. It never approves the product.
+- Deleting a product that has moderation history archives it instead of erasing it: the row keeps `archived_at`, becomes unavailable, its images are removed, and the immutable moderation and resubmission history is preserved. Listings without history are deleted outright. Archived products disappear from farmer, marketplace and moderation-queue listings but remain inspectable by administrators through their history. The farmer UI shows the archival message returned by the API.
+- Administrators cannot moderate their own products or products owned by inactive farmer accounts.
+
+### Farmer endpoints (active, approved farmer only)
+
+- `GET /api/products/mine` and `GET /api/products/mine/:id`
+- `POST /api/products/farmer` and `PATCH /api/products/mine/:id`
+- `POST /api/products/mine/:id/resubmit`
+- `DELETE /api/products/mine/:id`
+- `POST /api/products/mine/:id/images` (multipart form field `image`)
+- `DELETE /api/products/mine/:id/images/:imageId`
+- `PATCH /api/products/mine/:id/images/:imageId/primary`
+
+### Customer and admin endpoints
+
+Customer marketplace endpoints are `GET /api/products` (search `q`, category, `minPrice`, `maxPrice`, sort, `limit`, `offset`) and `GET /api/products/:id`. Lists are paginated when query parameters are supplied; the no-query response remains an array for M3 compatibility. Checkout is `POST /api/orders`: it ignores client prices and totals, reads `price_minor` from SQLite, verifies approval/availability/farmer eligibility and positive stock, decrements stock with a conditional update inside the order transaction, rejects overselling with 409, and supports `Idempotency-Key` retries. The browser stores only the pending random key in local storage, reuses it after reload or ambiguous network failure, and clears it after success or a definitive 4xx response. The API rejects reuse of a key with a different item set or delivery address.
+
+Admins use `/api/admin/products` for the pending-first queue and summary, `/:id` for inspection, `/:id/approve`, `/:id/reject`, `/:id/history` (moderation decisions, farmer resubmissions and immutable submitted-content snapshots), `/:id/availability`, `/:id/legacy-inventory`, and `/categories` management. Moderation decisions require the content version returned by product inspection; stale decisions receive 409 and must be reviewed again. Category names are NFKC-normalized and case-insensitively unique; deactivating a category never rewrites existing products.
+
+`POST /api/products` (legacy admin creation) now returns HTTP 410. It previously allowed an ownerless, approved, zero-stock listing that bypassed moderation and inventory. No client uses this route; the change is covered by a regression test.
+
+Existing ownerless catalogue records are preserved and are not assigned to farmers. Their migrated quantity is zero, so marketplace listing/detail and checkout keep them unavailable until an administrator verifies and sets an explicit quantity with `PATCH /api/admin/products/:id/legacy-inventory`. The same stock checks and transactional decrement apply to legacy and farmer-owned products. The administrator inventory action is recorded in immutable history; no stock amount is inferred or populated automatically.
+
+### Legacy maintenance utilities and publication rights
+
+`backend/replace_images.js` is retained as an unsupported legacy utility. It is not exposed through package scripts and is excluded from the production backend image; it currently has a JavaScript syntax error and must not be run. Use the supported product image upload workflow instead. Other seed/image-maintenance scripts are manual legacy utilities; review their effects before any use.
+
+The repository has a top-level MIT `LICENSE` (copyright 2026 Sumanth N) covering the original project-authored source code and the original project-created SVG artwork. The 14 distributed frontend SVGs in `frontend/public/images/` are original project-created artwork: they require no third-party attribution and are cleared for public distribution. The 13 former JPEG photographs and the unused Vite template logo were removed and are no longer distributed; legacy database values that still name them resolve to the SVG replacements at render time. `docs/ASSET_LICENSES.md` holds the complete inventory with every asset marked `ORIGINAL`. The MIT licence does not cover third-party dependencies (which keep their own licences), external services, or user-uploaded content and other rights holders' material.
+
+### Product images
+
+Accepted formats are JPEG, PNG and WebP, identified by file signature rather than the declared MIME type. Limits are 5 MiB per file and 8 images per product. Every accepted image is decoded with a 40-megapixel decode limit, auto-oriented, and re-encoded, which removes EXIF/GPS/IPTC/XMP metadata and any embedded original filename from the stored bytes. Malformed images, decompression bombs and images whose decoded form exceeds 5 MiB are rejected with a 400 and no file is written.
+
+Server-side controls per authenticated farmer:
+
+- hourly upload rate limit (`UPLOAD_MAX_UPLOADS_PER_HOUR`, default 30);
+- aggregate stored storage quota (`UPLOAD_MAX_BYTES_PER_FARMER`, default 100 MiB), checked before writing and re-checked inside the insert transaction so concurrent uploads cannot exceed it;
+- free-space guard (`UPLOAD_MIN_FREE_BYTES`, default 50 MiB) before writing;
+- random UUID storage keys, 0640 files in a 0750 directory outside the source tree;
+- failed writes and failed transactions delete the just-written file;
+- startup cleanup removes only unreferenced UUID-named files.
+
+Images are served from `/api/product-images/:key` with `X-Content-Type-Options: nosniff`, `Content-Security-Policy: default-src 'none'; sandbox`, and `Cross-Origin-Resource-Policy: cross-origin`. Successful image responses and missing-image 404 responses both use `Cache-Control: no-store`. Image URLs use random UUID keys, but UUIDs are not authentication: anyone who obtains a URL can retrieve that image while its file exists. Pending and rejected images remain fetchable by someone holding the URL; archiving removes the image records and files, so archived image URLs return 404. Do not store private imagery here. Public API responses never include the original client filename. Back up `UPLOAD_DIR` together with the database.
+
+### Development and production deployment
+
+Development (unchanged): copy `backend/.env.example` to `backend/.env`, then:
+
+```powershell
+docker compose up --build
+```
+
+The development stack runs Vite and nodemon with bind mounts and is not a production web tier.
+
+Production:
+
+```powershell
+Copy-Item production.env.example .env.production
+# Fill in JWT_SECRET, CORS_ALLOWED_ORIGINS, FRONTEND_BASE_URL and VITE_API_BASE_URL.
+docker compose --env-file .env.production -f docker-compose.production.yml up -d --build
+```
+
+The production file builds multi-stage images from digest-pinned Node 22.22.2 bases, runs both services as the non-root `node` user with a read-only root filesystem, `tmpfs` `/tmp`, `cap_drop: ALL`, `pids_limit`, `no-new-privileges` and `init`, has no bind mounts, uses `restart: unless-stopped`, keeps `db_data` and `product_uploads` volumes, and waits for the backend health check before starting the frontend. The backend health check queries SQLite; the frontend `/healthz` verifies that the built `dist/index.html` is present, so an unbuilt or broken image reports unhealthy. The frontend image runs `node server.js`, which serves `dist/` with SPA fallback, immutable caching for `/assets/*`, no-cache for `index.html`, security headers and a `/healthz` probe. Vite is not used to serve production traffic.
+
+`VITE_API_BASE_URL` is baked into the SPA at build time, so changing the API origin requires rebuilding the frontend image. A production build never falls back to a development URL: an omitted value means same-origin `/api` (put a reverse proxy in front of both services) and an invalid value fails the build. `CSP_CONNECT_SRC` and `CSP_IMG_SRC` must include the API origin so the browser content policy allows API calls and product images.
+
+If TLS terminates at a reverse proxy in front of the backend, set `TRUST_PROXY` to the exact number of proxy hops (for example `1` for a single nginx/ingress hop). Leave it unset (`0`) for direct connections: a value that is too high lets clients spoof `X-Forwarded-For` and evade IP-based authentication limits. Product images are public and served with `Cross-Origin-Resource-Policy: cross-origin` so an API on a different origin can be embedded by the SPA.
+
+Both production Dockerfiles pin `node:22.22.2-bookworm` and `node:22.22.2-bookworm-slim` by digest, so builds are reproducible and do not follow a moving tag. Verify the pins in a deployment ticket with:
+
+```bash
+docker image inspect node:22.22.2-bookworm --format='{{index .RepoDigests 0}}'
+docker image inspect node:22.22.2-bookworm-slim --format='{{index .RepoDigests 0}}'
+```
+
+When upgrading Node, update both `FROM` lines and re-verify the images; never invent digests.
+
+### Production deployment runbook
+
+1. Announce a write freeze or isolate the instance.
+2. Take a verified SQLite backup of the target database.
+3. Take a verified backup of the product upload volume (same recovery point).
+4. Verify both artifacts (size and checksum) and store them off-host.
+5. Deploy the approved images.
+6. Start the backend once so migrations run exactly once.
+7. Verify `schema_migrations` contains versions 1–6 and that startup reported no error.
+8. Run `PRAGMA integrity_check` and `PRAGMA foreign_key_check`; both must be clean.
+9. Smoke-test: signup/login, farmer product creation, image upload, admin approval, marketplace visibility, checkout, inventory decrement and moderation history.
+10. Retain the backups and the previous image tag for rollback.
+
+### M4 verification
+
+Backend:
+
+```bash
+cd backend
+M3_BACKUP_DB=<verified disposable copy> npm test
+npm run lint
+npm audit --audit-level=low
+```
+
+Frontend:
+
+```bash
+cd frontend
+npm test
+npm run lint
+npm run build
+npm audit --audit-level=low
+```
+
+Browser workflows (builds the SPA, starts an isolated backend with a disposable database and upload directory, and drives the locally installed Chrome through nine farmer/admin/customer flows):
+
+```bash
+cd e2e
+npm ci
+npm test
+```
+
+The harness uses `playwright-core` with a system browser channel, so no browser binary is downloaded; artifacts from a failed run are written to `e2e/artifacts/`.
+
+The backend suite covers authentication, roles, farmer applications, product ownership, moderation, inventory, checkout/idempotency, image validation, metadata removal, quotas, rate limits, resubmission, health checks and migration/rollback. Migration tests copy the designated backup into a temporary directory; live databases are never migrated by tests.
+
+## M4.5 final release remediation
+
+M4.5 closes the findings that remained after M4/M4.4. It is an implementation milestone and does **not** authorise publication.
+
+| Finding | Resolution |
+|---|---|
+| Browser E2E sent moderation decisions without `content_version` | `e2e/run.mjs` now reads a fresh SHA-256 `content_version` from `GET /admin/products/:id` before every API moderation decision and never reuses it; UI decisions already sent the version |
+| Reviews had no purchase check | `POST /products/:id/reviews` requires an order owned by the reviewing customer that contains the product (`403` otherwise); checked in the same transaction as the insert |
+| Reviews lacked a database uniqueness guarantee | Migration 8 adds partial `UNIQUE(product_id, user_id)`; duplicates are refused even when the application check races, and pre-existing duplicates abort the migration instead of being deleted |
+| `req.ip` trust was implicit | `TRUST_PROXY` hop count (0–10, default 0) is validated at startup and applied with `app.set("trust proxy", …)`; spoofed `X-Forwarded-For` cannot bypass limits when trust is disabled |
+| Checkout, reviews and farmer writes were unthrottled | Process-local per-user limits (`ORDER_*`, `REVIEW_*`, `PRODUCT_WRITE_*`) return `429` with `Retry-After`; checkout idempotency still replays after the window |
+| Bundled image rights historically unknown (resolved) | M4.5.1 replaced all 13 unverified JPEG photographs (and an unused Vite template logo) with project-created SVG illustrations; every distributed asset is `ORIGINAL` per [docs/ASSET_LICENSES.md](docs/ASSET_LICENSES.md) |
+| Production build could embed a localhost API base | `frontend/src/apiConfig.js` resolves the base at build time: production uses the configured URL or same-origin `/api`, never the development URL, and invalid values fail |
+| Executable JavaScript in the backend image | `backend/Dockerfile.production` sets `0644` on `/app/*.js` and `package.json`; the runtime stays `USER node` (verified in the built image) |
+| No CI workflow | `.github/workflows/ci.yml` runs backend tests/lint/migrations, frontend tests/lint/build and the nine browser workflows on pull requests and development-branch pushes; no deployment, tagging or secrets |
+
+### Write limits and their defaults
+
+| Route group | Key | Default |
+|---|---|---|
+| `POST /api/orders` | authenticated user (client IP when unauthenticated) | 30 per 5 minutes |
+| `POST /api/products/:id/reviews` | authenticated user | 10 per hour |
+| Farmer product create/edit/resubmit/archive/image changes | authenticated farmer | 60 per hour |
+| Auth signup/login | client IP (existing limiter) | 10 per 15 minutes |
+
+All buckets are process-local, so these are per-instance limits. Limits are deliberately above normal browsing and retry patterns; a `429` includes `Retry-After`, and a rate-limited checkout retry never creates a second order.
+
+### M4.5 verification (2026-11-30)
+
+- Backend `npm test`: **51/51** (40 existing + 11 M4.5 tests for review eligibility, uniqueness/concurrency, migration 8, trusted proxy, spoofed headers, write limits and checkout idempotency).
+- Frontend `npm test`: **23/23** (17 existing + 6 API-base configuration tests).
+- Migrations: fresh database through version 8, M3 backup copy through version 8, v7→v8 upgrade, repeated execution, duplicate-abort behaviour, `integrity_check` and `foreign_key_check` all verified on disposable databases.
+- Browser workflows: **9/9** pass with the fixed harness.
+- Production Docker images: both production images rebuilt successfully in the final M4 verification, which passed **54/54** Docker runtime and restart/persistence checks. These confirmed non-root execution (`USER node` with `0644` modules), read-only root filesystem, dropped capabilities, `no-new-privileges`, health checks, persistent storage, empty-volume migration 8, upload + `no-store` image serving, moderation with stale-version rejection, checkout with stock protection, idempotent replay and conflict handling, order-backed and duplicate reviews, oversell rejection, cross-farmer isolation, and survival of orders, uploaded images and schema version across a container restart. The earlier M4.5 run passed 39 checks plus restart persistence over a narrower scenario set.
+- `git diff --check`, backend/frontend lint and the frontend production build pass.
+- M4.5.1 asset clearance: the 13 unverified JPEG photographs were removed and replaced with project-created SVG illustrations at matching aspect ratios; the unused `vite.svg` template logo was removed; `docs/ASSET_LICENSES.md` records every distributed asset as `ORIGINAL` and the frontend tests cover legacy-filename resolution.
+
+### Remaining limitations
+
+- Upload rate windows are process-local; a shared limiter is required for multi-replica backends.
+- Image storage is single-host unless a shared durable volume is provided; there is no CDN or background transformation pipeline.
+- No live Google OAuth verification has been performed; only mocked-provider tests exist.
+- No payment gateway, email notifications, delivery assignment/tracking, coupon management or image moderation automation.
+- No production deployment has been performed; digest-pinned base images reduce, but do not remove, supply-chain risk.
+- The browser suite requires a locally installed Chrome or Edge and is not part of the dependency-free Node test suites.
+- Every product image response is served with `no-store` (including approved listings), so archival or moderation changes take effect immediately; images are still addressable by unguessable UUID without authentication, which is intentional for public rendering and documented as a residual risk.
+- Review eligibility is order-backed only; there is no payment or delivery state, so a review does not prove the product was received.
+- Trusted-proxy configuration is a static hop count per deployment; changing the topology requires restarting the backend with the correct `TRUST_PROXY` value.
+- Licensing: original project source code and original SVG assets are MIT-licensed ([`LICENSE`](LICENSE)). Third-party dependencies, external services and user-uploaded content are outside that licence and keep their own applicable terms. All distributed frontend images are project-created SVGs (`ORIGINAL`).

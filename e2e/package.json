@@ -1,0 +1,16 @@
+{
+  "name": "farmer-store-e2e",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "description": "Browser-level M4 workflow tests driven by the locally installed Chrome/Edge browser.",
+  "scripts": {
+    "test": "node run.mjs"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "devDependencies": {
+    "playwright-core": "^1.65.1"
+  }
+}

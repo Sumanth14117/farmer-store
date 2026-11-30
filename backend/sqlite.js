@@ -1,4 +1,16 @@
 const transactionQueues = new WeakMap();
+const testObserverEnabled = process.env.NODE_ENV === "test";
+let transactionQueueObserver = null;
+
+function observeTransactionEnqueues(db, observer) {
+  if (typeof observer !== "function") throw new TypeError("observer must be a function");
+  const previous = transactionQueueObserver;
+  const subscription = { db, observer };
+  transactionQueueObserver = subscription;
+  return () => {
+    if (transactionQueueObserver === subscription) transactionQueueObserver = previous;
+  };
+}
 function run(db, sql, params = []) {
   return new Promise((resolve, reject) => {
     db.run(sql, params, function (error) {
@@ -27,6 +39,11 @@ function transaction(db, callback) {
     }
   });
   transactionQueues.set(db, current.catch(() => {}));
+  if (testObserverEnabled && transactionQueueObserver?.db === db) {
+    try { transactionQueueObserver.observer(); } catch { /* Test instrumentation must not change transaction outcomes. */ }
+  }
   return current;
 }
-module.exports = { run, get, all, transaction };
+const transactionTools = { run, get, all, transaction };
+if (testObserverEnabled) transactionTools.observeTransactionEnqueues = observeTransactionEnqueues;
+module.exports = transactionTools;

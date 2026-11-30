@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 268 188" role="img" aria-labelledby="mangoTitle">
+  <title id="mangoTitle">Illustration of a ripe mango with a leaf</title>
+  <rect width="268" height="188" fill="#fdf1e2"/>
+  <ellipse cx="134" cy="172" rx="92" ry="8" fill="#eddfcb"/>
+  <path d="M150 44c34 0 62 30 62 66 0 34-26 56-62 56s-62-24-62-58c0-36 28-64 62-64z" fill="#f2a52c"/>
+  <path d="M150 44c34 0 62 30 62 66 0 34-26 56-62 56-14 0-26-4-36-11 30-6 54-30 54-62 0-19-7-36-18-49z" fill="#e2762a" opacity="0.75"/>
+  <path d="M118 66c-8 18-8 46 6 66" stroke="#ffd27a" stroke-width="8" fill="none" stroke-linecap="round" opacity="0.8"/>
+  <path d="M150 44c6-14 2-28-4-34" stroke="#6b7a2e" stroke-width="7" stroke-linecap="round" fill="none"/>
+  <path d="M154 26c22-12 44-6 50 8-16 12-38 10-50-8z" fill="#5f9438"/>
+  <path d="M154 26c20 0 38 6 50 8" stroke="#3f6b26" stroke-width="3" fill="none"/>
+</svg>
