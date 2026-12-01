@@ -30,6 +30,7 @@ async function request(url, { token, method = "GET", body, headers = {} } = {}) 
 
 test("M5.2 comparison filters product identity before the cap and normalizes incoming Unicode text", async (t) => {
   await db.ready;
+  const defaultCategoryId = (await get(db, "SELECT id FROM product_categories WHERE active=1 AND parent_id IS NULL ORDER BY id LIMIT 1")).id;
   const app = createApp({ database: db, secret: process.env.JWT_SECRET, allowedOrigins: ["http://localhost:5173"] });
   server = app.listen(0, "127.0.0.1");
   await new Promise((resolve) => server.once("listening", resolve));
@@ -43,8 +44,8 @@ test("M5.2 comparison filters product identity before the cap and normalizes inc
   const farmer = await run(db, "INSERT INTO users(name,email,password,role,status) VALUES('Bulk Comparison Farmer','bulk-comparison-m5-2@example.test','bulk-test-password-hash','farmer','active')");
   await run(db, "INSERT INTO farmer_applications(user_id,status,farm_name,full_name,state,district,city_village,pincode,directory_consent) VALUES(?,'approved','Bulk Comparison Farm','Bulk Comparison Farmer','Karnataka','Mysuru','Mysuru','570001',1)", [farmer.lastID]);
   const insertProduct = (name, priceMinor, unit = "kg") => run(db,
-    "INSERT INTO products(name,normalized_name,description,price,price_minor,unit,normalized_unit,quantity,available,approval_status,owner_user_id,updated_at) VALUES(?,?,?,?,?,?,?,5,1,'approved',?,CURRENT_TIMESTAMP)",
-    [name, normalizeProductSearchText(name), "M5.2 comparison fixture", priceMinor / 100, priceMinor, unit, normalizeProductSearchText(unit), farmer.lastID]);
+    "INSERT INTO products(name,normalized_name,description,price,price_minor,unit,normalized_unit,quantity,available,approval_status,owner_user_id,category_id,updated_at) VALUES(?,?,?,?,?,?,?,5,1,'approved',?,?,CURRENT_TIMESTAMP)",
+    [name, normalizeProductSearchText(name), "M5.2 comparison fixture", priceMinor / 100, priceMinor, unit, normalizeProductSearchText(unit), farmer.lastID, defaultCategoryId]);
 
   let requestedId;
   let secondRequestedId;

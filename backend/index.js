@@ -37,9 +37,14 @@ const {
 } = require("./profileRoutes");
 const { createApplicantRouter, createAdminApplicationsRouter } = require("./farmerApplicationRoutes");
 const { createAdminProductRouter } = require("./adminProductRoutes");
+const { createAdminCategoryRouter } = require("./adminCategoryRoutes");
+const { createAdminImageSourceRouter } = require("./adminImageSourceRoutes");
 const { createMarketplaceRouter } = require("./marketplaceRoutes");
 const { createWriteLimiter } = require("./writeLimits");
 const productImages = require("./productImageStorage");
+const { createPexelsProvider } = require("./pexelsProvider");
+const { PUBLIC_PRODUCT_PREDICATE } = require("./productVisibility");
+const { isPublicImageRightsStatus } = require("./imageRights");
 function parseCookies(req, _res, next) {
   const header = req.headers.cookie || "";
   req.cookies = {};
@@ -58,6 +63,10 @@ function createApp(options = {}) {
   if (typeof secret !== "string" || secret.length < 32) throw new Error("A strong JWT_SECRET is required");
   const origins = options.allowedOrigins || config.allowedOrigins,
     auth = createAuthMiddleware(db, secret),
+    pexelsProvider = options.pexelsProvider || createPexelsProvider({
+      apiKey: options.pexelsApiKey === undefined ? config.pexelsApiKey : options.pexelsApiKey,
+      fetchImpl: options.fetchImpl
+    }),
     rateLimit = options.rateLimit || createRateLimiter({
       windowMs: config.authRateLimitWindowMs,
       max: config.authRateLimitMax,
@@ -132,10 +141,28 @@ function createApp(options = {}) {
   }));
   app.use("/api/farmer-applications", createApplicantRouter({ db, auth, applicationWriteLimit: farmerApplicationWriteLimit }));
   app.use("/api/admin/farmer-applications", createAdminApplicationsRouter({ db, auth, applicationWriteLimit: farmerApplicationWriteLimit }));
+  app.use("/api/admin/products/categories", createAdminCategoryRouter({ db, auth }));
+  app.use("/api/admin/image-sources", createAdminImageSourceRouter({ db, auth, pexelsProvider, rateLimitMaxBuckets: config.rateLimitMaxBuckets }));
   app.use("/api/admin/products", createAdminProductRouter({ db, auth }));
-  app.get("/api/product-images/:key", async (req, res) => {
+  app.get("/api/product-images/:key", (req, res, next) => req.get("authorization") ? auth(req, res, next) : next(), async (req, res) => {
     res.set("Cache-Control", "no-store");
+    if (!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\.(jpg|png|webp)$/i.test(req.params.key)) {
+      return res.status(404).json({ error: "Image not found" });
+    }
     try {
+      const image = await new Promise((resolve, reject) => db.get(`SELECT pi.rights_status,p.owner_user_id,
+        u.status AS owner_status,u.role AS owner_role,a.status AS application_status,
+        (${PUBLIC_PRODUCT_PREDICATE}) AS is_public
+        FROM product_images pi JOIN products p ON p.id=pi.product_id
+        LEFT JOIN users u ON u.id=p.owner_user_id
+        LEFT JOIN farmer_applications a ON a.user_id=u.id
+        WHERE pi.storage_key=?`, [req.params.key], (error, row) => error ? reject(error) : resolve(row)));
+      if (!image) return res.status(404).json({ error: "Image not found" });
+      const publicAccess = Boolean(image.is_public) && isPublicImageRightsStatus(image.rights_status);
+      const ownerAccess = req.user?.id === image.owner_user_id &&
+        image.owner_status === "active" && image.owner_role === "farmer" &&
+        image.application_status === "approved";
+      if (!publicAccess && req.user?.role !== "admin" && !ownerAccess) return res.status(404).json({ error: "Image not found" });
       const file = await productImages.imagePath(req.params.key);
       if (!file) return res.status(404).json({ error: "Image not found" });
       const type = req.params.key.endsWith(".jpg") ? "image/jpeg" : req.params.key.endsWith(".png") ? "image/png" : "image/webp";

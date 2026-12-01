@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { apiRequest, initializeSession, setAccessToken, clearAccessToken, getProducts, createProduct, uploadProductImage, moderateProduct } from "../src/api.js";
+import { apiRequest, initializeSession, setAccessToken, clearAccessToken, getProducts, createProduct, uploadProductImage, moderateProduct, getProductImageBlob } from "../src/api.js";
 import { localProductImage } from "../src/productImages.js";
 import { applyProductSaveFeedback } from "../src/productSaveFeedback.js";
 test("API client keeps access JWT in memory, sends it with credentials, and sets JSON type", async () => {
@@ -29,6 +29,28 @@ test("API client keeps access JWT in memory, sends it with credentials, and sets
     });
     assert.equal(seen.headers.get("Authorization"), "Bearer memory-only-test-token");
     assert.equal(seen.headers.get("Content-Type"), "application/json");
+    assert.equal(seen.credentials, "include");
+  } finally {
+    clearAccessToken();
+    globalThis.fetch = old;
+  }
+});
+test("API client fetches protected image blobs with the in-memory access token", async () => {
+  const old = globalThis.fetch;
+  let seen;
+  setAccessToken("private-image-test-token");
+  globalThis.fetch = async (_url, options) => {
+    seen = options;
+    return new Response(new Uint8Array([137, 80, 78, 71]), {
+      status: 200,
+      headers: { "Content-Type": "image/png" }
+    });
+  };
+  try {
+    const blob = await getProductImageBlob("a".repeat(36) + ".png");
+    assert.equal(blob.type, "image/png");
+    assert.deepEqual([...new Uint8Array(await blob.arrayBuffer())], [137, 80, 78, 71]);
+    assert.equal(seen.headers.get("Authorization"), "Bearer private-image-test-token");
     assert.equal(seen.credentials, "include");
   } finally {
     clearAccessToken();

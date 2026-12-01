@@ -41,6 +41,7 @@ async function signup(name, email) {
 function uploadForm(buffer, type = "image/jpeg", filename = "photo.jpg") {
   const form = new FormData();
   form.append("image", new Blob([buffer], { type }), filename);
+  form.append("rights_confirmed", "true");
   return form;
 }
 function storedFiles() {
@@ -161,7 +162,7 @@ test("uploaded images have metadata stripped while content is preserved", async 
   assert.equal(upload.data.image.original_name, undefined);
   assert.equal(upload.data.image.mime_type, "image/jpeg");
 
-  const served = await fetch(`${base.replace(/\/api$/, "")}${upload.data.image.url}`);
+  const served = await fetch(`${base.replace(/\/api$/, "")}${upload.data.image.url}`, { headers: { Authorization: `Bearer ${farmer.accessToken}` } });
   assert.equal(served.status, 200);
   const stored = Buffer.from(await served.arrayBuffer());
   const metadata = await sharp(stored).metadata();

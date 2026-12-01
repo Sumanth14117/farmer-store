@@ -1,6 +1,6 @@
-# Farmer Store 2.0 - M4 Product Management and M5.2 Locality Discovery
+# Farmer Store 2.0 - Dynamic Catalogue, Product Imagery and Light/Dark Themes
 
-A React and Express agricultural marketplace backed by SQLite. M4 completes farmer product management with admin moderation, server-authoritative inventory and checkout, hardened product image storage, and separate development and production deployment topologies while preserving existing marketplace records. M5.2 adds privacy-preserving locality/PIN farmer discovery and server-authoritative product price comparison on top of those records, with directory consent, bounded public reads and no public coordinate or distance oracle.
+A React and Express agricultural marketplace backed by SQLite. M6 adds an expandable, administrator-managed category and attribute catalogue, farmer-submitted product photography, optional official Pexels image search with source and licence metadata, and richer marketplace search and product galleries. M7 adds complete light, dark and system theme support. M1–M6 authentication, moderation, inventory, privacy, checkout, review, discovery and image-authorization safeguards remain in place.
 
 ## Architecture
 
@@ -9,7 +9,11 @@ A React and Express agricultural marketplace backed by SQLite. M4 completes farm
 - SQLite schema migrations are versioned in `schema_migrations` and applied transactionally by the backend at startup.
 - Products are read from SQLite. Checkout price and totals are calculated by the API. Reviews and order history are associated with database IDs.
 - Product images are validated, re-encoded with `sharp` (metadata removed, orientation applied), stored outside the source tree and served by the API with defensive headers.
-- Image URLs use random UUID keys but are not authenticated: anyone who obtains a URL can retrieve that image while it exists. UUIDs make guessing difficult, but are not authorization. Every image response uses `Cache-Control: no-store`; keep pending/rejected listing photos non-sensitive, and use authenticated image delivery if private imagery is introduced.
+- The frontend uses semantic CSS design tokens for both light and dark themes; theme selection is independent of authentication and is applied before the app renders to prevent a flash of the wrong theme.
+- Migration 12 adds dynamic category hierarchy and typed attribute schemas, preserving existing product IDs and assigning legacy uncategorized products to the general "Other Farm Products" category. It seeds category references only, not fictional listings.
+- Pexels photos are optional, administrator-selected hotlinks from the official API. Provider API keys stay on the backend; selected assets retain provider, asset, source-page, creator, attribution and licence metadata. Product rendering does not call the provider API.
+- Farmer-uploaded photos require a farmer permission attestation. The attestation is not independent ownership or licence verification; administrators can review and record source/licence information or reject an image. Public image delivery requires an eligible public product and farmer, active category ancestry, and an explicitly permitted rights status (`farmer_attested` or `admin_verified`).
+- Image URLs use random UUID keys, but a known URL does not bypass current authorization. Rejected, legacy-unverified, missing and unknown rights statuses are not publicly served; authenticated owner/admin access follows the existing authorization rules. Every image response uses `Cache-Control: no-store`. Historical image rights are not assumed to be verified and may require manual administrator review before public delivery.
 - `docker-compose.yml` is the development topology; `docker-compose.production.yml` builds multi-stage, non-root production images and serves the built SPA from a static Node server.
 
 ## Requirements
@@ -41,6 +45,7 @@ Copy `backend/.env.example` to `backend/.env` and replace the JWT placeholder wi
 | `REFRESH_TOKEN_LIFETIME_MS` | Absolute session lifetime; defaults to 30 days. |
 | `COOKIE_SECURE` / `SESSION_COOKIE_SAME_SITE` | Refresh/CSRF cookie settings; production requires secure HTTPS cookies. |
 | `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` / `GOOGLE_CALLBACK_URL` | Optional server-side Google OIDC configuration. |
+| `PEXELS_API_KEY` | Optional server-side credential for the official Pexels API. If unset, provider search is disabled while farmer uploads and the catalogue remain available. Never expose it through a `VITE_` variable. |
 | `FRONTEND_BASE_URL` | Frontend origin used after OAuth callback; defaults to `http://localhost:5173`. |
 | `UPLOAD_DIR` | Private directory for product images; defaults to `~/.farmer-store/uploads`. Production uses a mounted volume. |
 | `UPLOAD_MAX_BYTES_PER_FARMER` | Aggregate stored image bytes allowed per farmer; defaults to `104857600` (100 MiB). |
@@ -103,6 +108,14 @@ docker compose up --build
 
 The backend binds to port 4000 and persists the development database through the backend bind mount. The frontend development server binds to port 5173.
 
+## Appearance and theme preferences
+
+Choose **Light**, **Dark** or **System** from the **Color theme** selector in the main navigation, sign-in or registration screen. The default is **System**, which follows the operating system's current light/dark setting and updates when that setting changes. Explicit Light and Dark selections are not overridden by system changes.
+
+The selected preference is saved in browser local storage under `farmer-store-theme` and restored on the next visit. If browser storage is unavailable or blocked, the selector still works for the current visit and System mode continues to follow the operating system; the preference simply cannot persist. A small early bootstrap applies the saved or system-resolved theme before the application stylesheet is displayed to avoid a theme flash.
+
+Theme controls are native, keyboard-operable selects with an accessible name and visible focus treatment. The 3px keyboard-focus outline is checked against the actual light and dark CSS tokens, with automated contrast tests requiring at least 3:1 on declared focus surfaces. The shared design tokens cover page and card surfaces, text, controls, navigation, status colors, tables, dialogs, charts and interactive states. Reduced-motion preferences are respected by limiting transitions and animations.
+
 ## Implemented features
 
 - Email/password signup/login with bcrypt hashes, ten-minute HS256 access tokens, and server-side refresh sessions.
@@ -111,6 +124,9 @@ The backend binds to port 4000 and persists the development database through the
 - Owner-only profile editing, account suspension controls, CSRF-protected cookie refresh/logout, refresh-token rotation, and reuse detection.
 - Admin moderation, category management and dashboard statistics. Direct admin product creation through `POST /api/products` is retired (HTTP 410) so every listing is farmer-owned, moderated and stock-tracked.
 - Database-backed catalogue listing with local image resolution and a fallback image.
+- Dynamic parent/child categories, typed category-specific product attributes, safe schema validation and admin category lifecycle management.
+- Farmer-owned image galleries with server-side image verification/re-encoding, upload limits, rights attestation, ordering, primary selection and moderation-aware updates.
+- Optional admin Pexels search/selection with source, photographer, attribution and licence metadata. See [M6 catalogue operations](docs/M6_CATALOGUE.md) and [asset rights inventory](docs/ASSET_LICENSES.md).
 - Server-authoritative order pricing, delivery address persistence, idempotency keys, and owner-scoped order history.
 - Order-backed review creation: a customer can review only an approved, non-archived product that appears in one of their own orders; duplicates are rejected by the application and by a database unique index.
 - CORS allow-list, IP-based authentication and public-marketplace read limits, per-user checkout/review/product-write limits and per-farmer upload rate/quota limits, with explicit `TRUST_PROXY` client-IP resolution and bounded process-local limiter storage.
@@ -118,12 +134,12 @@ The backend binds to port 4000 and persists the development database through the
 
 ## Known limitations
 
-- No email verification, password-reset email or review notifications, payment gateway, delivery assignment/tracking, coupon management, managed external image hosting, or AI features. Product image upload is implemented with local storage.
+- No email verification, password-reset email or review notifications, payment gateway, delivery assignment/tracking, coupon management, or AI features. Farmer uploads use local storage; Pexels images remain provider-hosted hotlinks. No arbitrary-URL image download is supported.
 - Existing access JWTs from M1 do not contain a server session ID and are rejected after the upgrade; users sign in again with their existing password, with no password reset required.
 - Google OAuth has only been verified with a mocked identity provider in tests; configure Google credentials and perform a live OAuth check before launch.
 - All rate limits (authentication/public marketplace reads by client IP, checkout/reviews/product writes by authenticated user) are in-memory and per process; multiple backend replicas each enforce their own windows. `RATE_LIMIT_MAX_BUCKETS` bounds process memory, but a shared limiter is still required before horizontal scaling.
 - Reviews are **order-backed**, not fulfilment-verified: the schema records that an order was placed but has no payment, delivery or completion state, so a review proves an order exists, not that it was delivered.
-- Frontend product imagery is a set of project-created SVG illustrations with no third-party photographs; see [docs/ASSET_LICENSES.md](docs/ASSET_LICENSES.md). The original project source code and original SVG artwork are licensed under the MIT License (see [`LICENSE`](LICENSE)); third-party dependencies keep their own licences.
+- Bundled fallback/product illustrations are project-created SVGs; optional Pexels photographs are fetched at runtime and are not bundled or covered by the repository's MIT licence. Farmer-uploaded photos are not assumed to be platform-owned. See [docs/ASSET_LICENSES.md](docs/ASSET_LICENSES.md).
 - SQLite remains suitable for the current single-node deployment shape; a managed database may be needed as marketplace traffic and write concurrency grow.
 - The upstream `sqlite3` repository is marked unmaintained. Version 6.0.1 is the current release and has no open npm advisories, but long-term database-layer ownership should be reviewed before M3/M4 scale work. Replacing SQLite is out of scope for M2.1.
 - The development Compose topology still runs Vite and nodemon with bind mounts; production uses `docker-compose.production.yml` and `frontend/server.js`. The two production images are digest-pinned to `node:22.22.2` (see the deployment section); only the development Dockerfiles still use the floating `node:22-bookworm` tag.
@@ -326,7 +342,7 @@ Tests use fresh temporary databases and migrate a copy of `M3_BACKUP_DB`; they d
 | Automated browser workflows | Implemented with `playwright-core` against the system Chrome/Edge; all 9 workflows pass after the M4.5 content-version fix (verified 2026-11-30) |
 | Google OAuth | Implemented; verified against a mocked identity provider only, not live |
 | Delivery-partner workflow | Not implemented (role administration only) |
-| Light/dark mode | Planned for a later milestone |
+| Light/dark mode | Implemented in M7 with Light, Dark and System preferences, persistent user selection and OS preference tracking |
 
 ### Marketplace and moderation model
 
@@ -382,7 +398,9 @@ Server-side controls per authenticated farmer:
 - failed writes and failed transactions delete the just-written file;
 - startup cleanup removes only unreferenced UUID-named files.
 
-Images are served from `/api/product-images/:key` with `X-Content-Type-Options: nosniff`, `Content-Security-Policy: default-src 'none'; sandbox`, and `Cross-Origin-Resource-Policy: cross-origin`. Successful image responses and missing-image 404 responses both use `Cache-Control: no-store`. Image URLs use random UUID keys, but UUIDs are not authentication: anyone who obtains a URL can retrieve that image while its file exists. Pending and rejected images remain fetchable by someone holding the URL; archiving removes the image records and files, so archived image URLs return 404. Do not store private imagery here. Public API responses never include the original client filename. Back up `UPLOAD_DIR` together with the database.
+Images are served from `/api/product-images/:key` with `X-Content-Type-Options: nosniff`, `Content-Security-Policy: default-src 'none'; sandbox`, and `Cross-Origin-Resource-Policy: cross-origin`. Successful image responses and missing-image 404 responses both use `Cache-Control: no-store`. Public delivery rechecks the current product, farmer, active category ancestry and image-rights status on every request; only `farmer_attested` and `admin_verified` images on eligible public products are served. `legacy_unverified`, rejected, missing and unknown rights statuses are private, and public product responses omit their image URLs. A previously known URL does not bypass these checks. Authenticated owners can access their own images only while their farmer account is eligible; administrators retain authenticated moderation access. Archiving removes image records and files, so archived image URLs return 404. Farmer attestation is not independent ownership or licence verification.
+
+Administrators can review historical uploads in `GET /api/admin/image-sources/images?status=legacy_unverified` and record a decision through `PATCH /api/admin/image-sources/uploads/:imageId/rights`. Before setting `admin_verified`, manually check the source and licence evidence and provide the required HTTPS source, licence name and licence URL. Decisions are recorded in the image-rights audit history; existing attribution metadata is retained when an update omits it. Historical records are not automatically approved, and their rights have not been assumed or independently verified. Public API responses never include the original client filename. Back up `UPLOAD_DIR` together with the database.
 
 ### Development and production deployment
 
@@ -425,7 +443,7 @@ When upgrading Node, update both `FROM` lines and re-verify the images; never in
 4. Verify both artifacts (size and checksum) and store them off-host.
 5. Deploy the approved images.
 6. Start the backend once so migrations run exactly once.
-7. Verify `schema_migrations` contains versions 1–6 and that startup reported no error.
+7. Verify `schema_migrations` contains the contiguous versions 1–12, including version 12, and that startup reported no error.
 8. Run `PRAGMA integrity_check` and `PRAGMA foreign_key_check`; both must be clean.
 9. Smoke-test: signup/login, farmer product creation, image upload, admin approval, marketplace visibility, checkout, inventory decrement and moderation history.
 10. Retain the backups and the previous image tag for rollback.

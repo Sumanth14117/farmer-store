@@ -1,7 +1,310 @@
-import {useCallback,useEffect,useState} from "react";import {Link} from "react-router-dom";import {API_BASE,createProduct,deleteProduct,getMyProducts,getProductCategories,getMyProduct,updateProduct,uploadProductImage,removeProductImage,setPrimaryProductImage,resubmitProduct} from "./api";import {applyProductSaveFeedback} from "./productSaveFeedback";import {productDeleteNotice} from "./productDeleteFeedback";
-const blank={name:"",description:"",category_id:"",price:"",unit:"kg",quantity:"0",harvest_date:"",location:"",available:true};
-function imageUrl(key){const base=API_BASE.startsWith("http")?API_BASE:window.location.origin;return new URL(`/api/product-images/${encodeURIComponent(key)}`,base).toString()}
-export default function FarmerProducts(){const[products,setProducts]=useState([]),[summary,setSummary]=useState({total:0,approved:0,pending:0,rejected:0,unavailable:0}),[total,setTotal]=useState(0),[page,setPage]=useState(0),[categories,setCategories]=useState([]),[form,setForm]=useState(blank),[editing,setEditing]=useState(null),[files,setFiles]=useState([]),[filePreviews,setFilePreviews]=useState([]),[images,setImages]=useState([]),[loading,setLoading]=useState(true),[saving,setSaving]=useState(false),[error,setError]=useState(""),[notice,setNotice]=useState("");const load=useCallback(async()=>{setLoading(true);try{const[d,c]=await Promise.all([getMyProducts({limit:25,offset:page*25}),getProductCategories()]);setProducts(d.products||[]);setTotal(d.total||0);setSummary(d.summary||{total:0,approved:0,pending:0,rejected:0,unavailable:0});setCategories(c.categories||[]);setError("")}catch(e){setError(e.message||"Unable to load products")}finally{setLoading(false)}},[page]);useEffect(()=>{load()},[load]);async function edit(id){setError("");try{const d=await getMyProduct(id),p=d.product;setEditing(p.id);setImages(p.images||[]);setForm({name:p.name,description:p.description,category_id:p.category_id||"",price:p.price,unit:p.unit,quantity:p.quantity,harvest_date:p.harvest_date||"",location:p.location,available:p.available})}catch(e){setError(e.message)}}function clearFilePreviews(){filePreviews.forEach(url=>URL.revokeObjectURL(url));setFilePreviews([]);setFiles([])}function selectFiles(list){clearFilePreviews();const next=Array.from(list||[]).slice(0,8-images.length);setFiles(next);setFilePreviews(next.map(file=>URL.createObjectURL(file)))}function reset(){setEditing(null);setImages([]);clearFilePreviews();setForm(blank);setNotice("")}async function save(e){e.preventDefault();if(saving)return;setSaving(true);setError("");setNotice("");try{const payload={...form,category_id:form.category_id||null,price:Number(form.price),quantity:Number(form.quantity),harvest_date:form.harvest_date||null};let p,productId=editing;if(editing){const d=await updateProduct(editing,payload);p=d.product}else{const d=await createProduct(payload);p=d.product;productId=p.id;setEditing(productId)}const pendingFiles=[...files],pendingPreviews=[...filePreviews];for(const file of [...pendingFiles]){await uploadProductImage(productId,file);const index=pendingFiles.indexOf(file);if(pendingPreviews[index])URL.revokeObjectURL(pendingPreviews[index]);pendingFiles.splice(index,1);pendingPreviews.splice(index,1);setFiles([...pendingFiles]);setFilePreviews([...pendingPreviews])}applyProductSaveFeedback({reset,setNotice,approvalStatus:p.approval_status});await load()}catch(e){setError(e.message||"Unable to save product")}finally{setSaving(false)}}async function remove(id){if(!window.confirm("Delete this product and its images? Products with moderation history are archived instead of erased."))return;try{const result=await deleteProduct(id);setNotice(productDeleteNotice(result));if(products.length===1&&page>0)setPage(value=>value-1);else await load()}catch(e){setError(e.message||"Unable to delete product")}}async function resubmit(id){if(!window.confirm("Resubmit this product for admin review? Its moderation history is kept."))return;try{await resubmitProduct(id);setNotice("Product resubmitted for admin review.");await load()}catch(e){setError(e.message||"Unable to resubmit product")}}async function imageAction(action,image){try{if(action==="delete"){if(!window.confirm("Remove this product image?"))return;await removeProductImage(editing,image.id)}else await setPrimaryProductImage(editing,image.id);await edit(editing)}catch(e){setError(e.message||"Unable to update image")}}
-return <section className="content-page farmer-products"><p className="eyebrow">Your farm catalogue</p><h1>Product management</h1><p className="farmer-intro">Add and maintain your listings. New products and important edits go to the admin review queue before appearing in the marketplace.</p><div className="stats-grid farmer-summary"><article className="stat-card"><span>Total</span><strong>{summary.total}</strong></article><article className="stat-card"><span>Approved</span><strong>{summary.approved}</strong></article><article className="stat-card"><span>Pending</span><strong>{summary.pending}</strong></article><article className="stat-card"><span>Rejected</span><strong>{summary.rejected}</strong></article><article className="stat-card"><span>Unavailable</span><strong>{summary.unavailable}</strong></article></div>{error&&<p className="state-error" role="alert">{error}</p>}{notice&&<p className="farmer-notice" role="status">{notice}</p>}
-{!editing&&<div className="section-heading"><h2>Your products</h2><button className="primary-button" onClick={()=>{reset();document.getElementById("product-editor")?.scrollIntoView({behavior:"smooth"})}}>＋ Add product</button></div>}{loading?<p className="page-state" role="status">Loading your products…</p>:products.length===0&&!editing?<p className="empty-state">Your catalogue is empty. Add a product to get started.</p>:!editing&&<><div className="farmer-table-wrap"><table className="farmer-table"><thead><tr><th>Product</th><th>Price / unit</th><th>Stock</th><th>Status</th><th>Actions</th></tr></thead><tbody>{products.map(p=><tr key={p.id}><td><strong>{p.name}</strong><small>{p.category||"Uncategorized"}</small>{p.moderation_reason&&<small className="product-reason">Feedback: {p.moderation_reason}</small>}</td><td>₹{Number(p.price).toFixed(2)} / {p.unit}</td><td>{p.quantity}{p.available?"":" · unavailable"}</td><td><span className={`status-pill status-pill-${p.approval_status}`}>{p.approval_status}</span></td><td className="action-cell"><button className="secondary-button" onClick={()=>edit(p.id)}>Edit</button><button className="danger-button" onClick={()=>remove(p.id)}>Delete</button>{p.approval_status==="rejected"&&<button className="secondary-button" onClick={()=>resubmit(p.id)}>Resubmit</button>}</td></tr>)}</tbody></table></div><div className="farmer-pagination"><span>{total?`Page ${page+1} of ${total} products`:"No products"}</span><button type="button" className="secondary-button" disabled={page===0} onClick={()=>setPage(value=>value-1)}>Previous</button><button type="button" className="secondary-button" disabled={(page+1)*25>=total} onClick={()=>setPage(value=>value+1)}>Next</button></div></>}
-<form id="product-editor" className="product-editor farmer-form-section" onSubmit={save}><div className="section-heading"><div><h2>{editing?"Edit product":"Add a product"}</h2><p className="muted">Fields marked required must be filled in.</p></div>{editing&&<button type="button" className="text-button" onClick={reset}>Cancel</button>}</div><div className="farmer-fields-grid"><label className="farmer-field">Product name *<input required minLength="2" maxLength="120" value={form.name} onChange={e=>setForm({...form,name:e.target.value})}/></label><label className="farmer-field">Category<select value={form.category_id} onChange={e=>setForm({...form,category_id:e.target.value})}><option value="">Choose later</option>{categories.map(c=><option key={c.id} value={c.id}>{c.name}</option>)}</select></label><label className="farmer-field">Price (₹) *<input required type="number" min="0.01" max="10000000" step="0.01" value={form.price} onChange={e=>setForm({...form,price:e.target.value})}/></label><label className="farmer-field">Unit *<input required maxLength="24" value={form.unit} onChange={e=>setForm({...form,unit:e.target.value})} placeholder="kg, bunch, litre"/></label><label className="farmer-field">Available quantity *<input required type="number" min="0" max="100000000" step="1" value={form.quantity} onChange={e=>setForm({...form,quantity:e.target.value})}/></label><label className="farmer-field">Harvest date<input type="date" value={form.harvest_date} onChange={e=>setForm({...form,harvest_date:e.target.value})}/></label><label className="farmer-field">Farm location<input maxLength="160" value={form.location} onChange={e=>setForm({...form,location:e.target.value})}/></label><label className="farmer-field availability-control"><span>Marketplace availability</span><span><input type="checkbox" checked={form.available} onChange={e=>setForm({...form,available:e.target.checked})}/> Available for purchase</span></label><label className="farmer-field">Description<textarea maxLength="4000" rows="4" value={form.description} onChange={e=>setForm({...form,description:e.target.value})}/></label><label className="farmer-field">Product images (JPEG, PNG, WebP · max 5 MB each)<input type="file" accept="image/jpeg,image/png,image/webp" multiple onChange={e=>selectFiles(e.target.files)}/><small>Up to {8-images.length} more image(s); file bytes are checked by the server.</small></label></div>{editing&&images.length>0&&<div className="image-manager">{images.map((im,i)=><figure key={im.id}><img src={imageUrl(im.storage_key)} alt={`Product image ${i+1}`}/><figcaption>{im.is_primary?"Primary image":"Product image"}</figcaption><button type="button" className="secondary-button" onClick={()=>imageAction("primary",im)}>Make primary</button><button type="button" className="danger-button" onClick={()=>imageAction("delete",im)}>Remove</button></figure>)}</div>}{files.length>0&&<div className="image-manager" aria-label="Selected image previews">{files.map((file,index)=><figure key={`${file.name}-${file.lastModified}`}><img src={filePreviews[index]} alt={`Preview ${file.name}`}/><figcaption>{file.name}</figcaption></figure>)}</div>}<div className="farmer-form-actions"><button className="primary-button" disabled={saving}>{saving?"Saving…":editing?"Save changes":"Create product"}</button>{editing&&<button type="button" className="secondary-button" onClick={reset}>Cancel</button>}</div></form><p className="muted"><Link to="/store">Return to marketplace</Link></p></section>}
+import { useCallback, useEffect, useRef, useState } from "react";
+import { Link } from "react-router-dom";
+import {
+  createProduct,
+  deleteProduct,
+  getMyProducts,
+  getProductCategories,
+  getMyProduct,
+  updateProduct,
+  uploadProductImage,
+  removeProductImage,
+  setPrimaryProductImage,
+  reorderProductImages,
+  resubmitProduct
+} from "./api";
+import ProtectedProductImage from "./ProtectedProductImage";
+import { applyProductSaveFeedback } from "./productSaveFeedback";
+import { productDeleteNotice } from "./productDeleteFeedback";
+import {
+  attributeControlId,
+  attributeFieldLabel,
+  attributeValueFromEvent
+} from "./productAttributeValues";
+
+const blank = { name: "", description: "", category_id: "", price: "", unit: "kg", quantity: "0", harvest_date: "", location: "", available: true, attributes: {} };
+
+function AttributeField({ field, value, onChange }) {
+  const id = attributeControlId(field);
+  const common = { id, required: field.required, "aria-describedby": field.description ? `${id}-description` : undefined };
+  let input;
+  if (field.type === "boolean") {
+    input = <input {...common} type="checkbox" checked={Boolean(value)} onChange={event => onChange(attributeValueFromEvent(field, event))} />;
+  } else if (field.type === "select" || field.type === "multiselect") {
+    input = <select {...common} value={value ?? (field.type === "multiselect" ? [] : "")} multiple={field.type === "multiselect"} onChange={event => onChange(attributeValueFromEvent(field, event))}>
+      {field.type === "select" && <option value="">Choose an option</option>}
+      {field.options.map(option => <option key={option} value={option}>{option}</option>)}
+    </select>;
+  } else {
+    input = <input {...common} type={field.type === "number" ? "number" : field.type === "date" ? "date" : "text"}
+      min={field.type === "number" ? field.min : undefined} max={field.type === "number" ? field.max : undefined}
+      step={field.type === "number" ? "any" : undefined} value={value ?? ""}
+      onChange={event => onChange(attributeValueFromEvent(field, event))} />;
+  }
+  return <div className="farmer-field">
+    <label className={field.type === "boolean" ? "category-attribute-checkbox" : undefined} htmlFor={id}>
+      {field.type === "boolean" && input}
+      {attributeFieldLabel(field)}
+    </label>
+    {field.type !== "boolean" && input}
+    {field.description && <small id={`${id}-description`}>{field.description}</small>}
+  </div>;
+}
+
+export default function FarmerProducts() {
+  const [products, setProducts] = useState([]);
+  const [summary, setSummary] = useState({ total: 0, approved: 0, pending: 0, rejected: 0, unavailable: 0 });
+  const [total, setTotal] = useState(0);
+  const [page, setPage] = useState(0);
+  const [categories, setCategories] = useState([]);
+  const [form, setForm] = useState(blank);
+  const [editing, setEditing] = useState(null);
+  const [files, setFiles] = useState([]);
+  const [filePreviews, setFilePreviews] = useState([]);
+  const previewUrls = useRef(new Set());
+  const [images, setImages] = useState([]);
+  const [rightsConfirmed, setRightsConfirmed] = useState(false);
+  const [uploadProgress, setUploadProgress] = useState({ completed: 0, total: 0 });
+  const [loading, setLoading] = useState(true);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
+
+  const load = useCallback(async () => {
+    setLoading(true);
+    try {
+      const [data, categoryData] = await Promise.all([getMyProducts({ limit: 25, offset: page * 25 }), getProductCategories()]);
+      setProducts(data.products || []);
+      setTotal(data.total || 0);
+      setSummary(data.summary || { total: 0, approved: 0, pending: 0, rejected: 0, unavailable: 0 });
+      setCategories(categoryData.categories || []);
+      setError("");
+    } catch (requestError) {
+      setError(requestError.message || "Unable to load products");
+    } finally {
+      setLoading(false);
+    }
+  }, [page]);
+
+  useEffect(() => { load(); }, [load]);
+  useEffect(() => () => previewUrls.current.forEach(url => URL.revokeObjectURL(url)), []);
+
+  async function edit(id) {
+    setError("");
+    try {
+      const data = await getMyProduct(id);
+      const product = data.product;
+      setEditing(product.id);
+      setImages(product.images || []);
+      setForm({
+        name: product.name, description: product.description, category_id: product.category_id || "",
+        price: product.price, unit: product.unit, quantity: product.quantity,
+        harvest_date: product.harvest_date || "", location: product.location, available: product.available,
+        attributes: product.attributes || {}
+      });
+    } catch (requestError) {
+      setError(requestError.message || "Unable to load product");
+    }
+  }
+
+  function clearFilePreviews() {
+    filePreviews.forEach(url => {
+      URL.revokeObjectURL(url);
+      previewUrls.current.delete(url);
+    });
+    setFilePreviews([]);
+    setFiles([]);
+    setRightsConfirmed(false);
+    setUploadProgress({ completed: 0, total: 0 });
+  }
+
+  function selectFiles(list) {
+    clearFilePreviews();
+    const remaining = Math.max(0, 8 - images.length);
+    const next = Array.from(list || []).slice(0, remaining);
+    setFiles(next);
+    const previews = next.map(file => URL.createObjectURL(file));
+    previews.forEach(url => previewUrls.current.add(url));
+    setFilePreviews(previews);
+    setUploadProgress({ completed: 0, total: next.length });
+  }
+
+  function reset() {
+    setEditing(null);
+    setImages([]);
+    clearFilePreviews();
+    setForm(blank);
+    setNotice("");
+  }
+
+  function changeCategory(value) {
+    const nextId = value ? Number(value) : "";
+    setForm(current => ({ ...current, category_id: nextId, attributes: nextId === current.category_id ? current.attributes : {} }));
+  }
+
+  function updateAttribute(key, value) {
+    setForm(current => ({ ...current, attributes: { ...current.attributes, [key]: value } }));
+  }
+
+  async function refreshImages(productId = editing) {
+    const data = await getMyProduct(productId);
+    setImages(data.product.images || []);
+  }
+
+  async function save(event) {
+    event.preventDefault();
+    if (saving) return;
+    if (files.length && !rightsConfirmed) {
+      setError("Confirm that you have permission to submit each selected photograph.");
+      return;
+    }
+    setSaving(true);
+    setError("");
+    setNotice("");
+    const initialTotal = files.length;
+    setUploadProgress({ completed: 0, total: initialTotal });
+    let productId = editing;
+    try {
+      const payload = { ...form, category_id: form.category_id || null, price: Number(form.price), quantity: Number(form.quantity), harvest_date: form.harvest_date || null };
+      let product;
+      if (editing) {
+        product = (await updateProduct(editing, payload)).product;
+      } else {
+        product = (await createProduct(payload)).product;
+        productId = product.id;
+        setEditing(productId);
+      }
+      const pendingFiles = [...files];
+      const pendingPreviews = [...filePreviews];
+      let completed = 0;
+      while (pendingFiles.length) {
+        const file = pendingFiles[0];
+        await uploadProductImage(productId, file);
+        if (pendingPreviews[0]) {
+          URL.revokeObjectURL(pendingPreviews[0]);
+          previewUrls.current.delete(pendingPreviews[0]);
+        }
+        pendingFiles.shift();
+        pendingPreviews.shift();
+        completed += 1;
+        setFiles([...pendingFiles]);
+        setFilePreviews([...pendingPreviews]);
+        setUploadProgress({ completed, total: initialTotal });
+      }
+      setRightsConfirmed(false);
+      applyProductSaveFeedback({ reset, setNotice, approvalStatus: product.approval_status });
+      await load();
+    } catch (requestError) {
+      setError(requestError.message || "Unable to save product");
+      if (productId) await refreshImages(productId).catch(() => {});
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function remove(id) {
+    if (!window.confirm("Delete this product and its images? Products with moderation history are archived instead of erased.")) return;
+    try {
+      const result = await deleteProduct(id);
+      setNotice(productDeleteNotice(result));
+      if (products.length === 1 && page > 0) setPage(value => value - 1);
+      else await load();
+    } catch (requestError) {
+      setError(requestError.message || "Unable to delete product");
+    }
+  }
+
+  async function resubmit(id) {
+    if (!window.confirm("Resubmit this product for admin review? Its moderation history is kept.")) return;
+    try {
+      await resubmitProduct(id);
+      setNotice("Product resubmitted for admin review.");
+      await load();
+    } catch (requestError) {
+      setError(requestError.message || "Unable to resubmit product");
+    }
+  }
+
+  async function imageAction(action, image) {
+    try {
+      if (action === "delete") {
+        if (!window.confirm("Remove this product image?")) return;
+        await removeProductImage(editing, image.id, image.source_type);
+      } else {
+        await setPrimaryProductImage(editing, image.id, image.source_type);
+      }
+      await refreshImages();
+      await load();
+    } catch (requestError) {
+      setError(requestError.message || "Unable to update image");
+    }
+  }
+
+  async function moveImage(index, direction) {
+    const reordered = [...images];
+    const nextIndex = index + direction;
+    if (nextIndex < 0 || nextIndex >= reordered.length) return;
+    [reordered[index], reordered[nextIndex]] = [reordered[nextIndex], reordered[index]];
+    try {
+      await reorderProductImages(editing, reordered.map(({ id, source_type }) => ({ id, source_type })));
+      setImages(reordered.map((image, order) => ({ ...image, sort_order: order })));
+      await load();
+    } catch (requestError) {
+      setError(requestError.message || "Unable to reorder images");
+    }
+  }
+
+  const selectedCategory = categories.find(category => Number(category.id) === Number(form.category_id));
+  const attributeSchema = selectedCategory?.effective_attribute_schema || [];
+
+  return <section className="content-page farmer-products">
+    <p className="eyebrow">Your farm catalogue</p>
+    <h1>Product management</h1>
+    <p className="farmer-intro">Add and maintain your listings. New products and important edits go to the admin review queue before appearing in the marketplace.</p>
+    <div className="stats-grid farmer-summary">
+      <article className="stat-card"><span>Total</span><strong>{summary.total}</strong></article>
+      <article className="stat-card"><span>Approved</span><strong>{summary.approved}</strong></article>
+      <article className="stat-card"><span>Pending</span><strong>{summary.pending}</strong></article>
+      <article className="stat-card"><span>Rejected</span><strong>{summary.rejected}</strong></article>
+      <article className="stat-card"><span>Unavailable</span><strong>{summary.unavailable}</strong></article>
+    </div>
+    {error && <p className="state-error" role="alert">{error}</p>}
+    {notice && <p className="farmer-notice" role="status">{notice}</p>}
+    {!editing && <div className="section-heading"><h2>Your products</h2><button className="primary-button" onClick={() => { reset(); document.getElementById("product-editor")?.scrollIntoView({ behavior: "smooth" }); }}>Add product</button></div>}
+    {loading ? <p className="page-state" role="status">Loading your products…</p> : products.length === 0 && !editing ? <p className="empty-state">Your catalogue is empty. Add a product to get started.</p> : !editing && <>
+      <div className="farmer-table-wrap"><table className="farmer-table"><thead><tr><th>Product</th><th>Price / unit</th><th>Stock</th><th>Status</th><th>Actions</th></tr></thead><tbody>
+        {products.map(product => <tr key={product.id}><td><strong>{product.name}</strong><small>{product.category || "Uncategorized"}</small>{product.moderation_reason && <small className="product-reason">Feedback: {product.moderation_reason}</small>}</td><td>₹{Number(product.price).toFixed(2)} / {product.unit}</td><td>{product.quantity}{product.available ? "" : " · unavailable"}</td><td><span className={`status-pill status-pill-${product.approval_status}`}>{product.approval_status}</span></td><td className="action-cell"><button className="secondary-button" onClick={() => edit(product.id)}>Edit</button><button className="danger-button" onClick={() => remove(product.id)}>Delete</button>{product.approval_status === "rejected" && <button className="secondary-button" onClick={() => resubmit(product.id)}>Resubmit</button>}</td></tr>)}
+      </tbody></table></div>
+      <div className="farmer-pagination"><span>{total ? `Page ${page + 1} of ${total} products` : "No products"}</span><button type="button" className="secondary-button" disabled={page === 0} onClick={() => setPage(value => value - 1)}>Previous</button><button type="button" className="secondary-button" disabled={(page + 1) * 25 >= total} onClick={() => setPage(value => value + 1)}>Next</button></div>
+    </>}
+
+    <form id="product-editor" className="product-editor farmer-form-section" onSubmit={save}>
+      <div className="section-heading"><div><h2>{editing ? "Edit product" : "Add a product"}</h2><p className="muted">Fields marked required must be filled in.</p></div>{editing && <button type="button" className="text-button" onClick={reset}>Cancel</button>}</div>
+      <div className="farmer-fields-grid">
+        <label className="farmer-field">Product name *<input required minLength="2" maxLength="120" value={form.name} onChange={event => setForm({ ...form, name: event.target.value })} /></label>
+        <label className="farmer-field">Category<select value={form.category_id} onChange={event => changeCategory(event.target.value)}><option value="">Choose later</option>{form.category_id && !categories.some(category => Number(category.id) === Number(form.category_id)) && <option value={form.category_id}>{form.category || "Inactive category"}</option>}{categories.map(category => <option key={category.id} value={category.id}>{"— ".repeat(category.depth || 0)}{category.name}{category.product_count ? ` (${category.product_count})` : ""}</option>)}</select></label>
+        <label className="farmer-field">Price (₹) *<input required type="number" min="0.01" max="10000000" step="0.01" value={form.price} onChange={event => setForm({ ...form, price: event.target.value })} /></label>
+        <label className="farmer-field">Unit *<input required maxLength="24" value={form.unit} onChange={event => setForm({ ...form, unit: event.target.value })} placeholder="kg, bunch, litre" /></label>
+        <label className="farmer-field">Available quantity *<input required type="number" min="0" max="100000000" step="1" value={form.quantity} onChange={event => setForm({ ...form, quantity: event.target.value })} /></label>
+        <label className="farmer-field">Harvest date<input type="date" value={form.harvest_date} onChange={event => setForm({ ...form, harvest_date: event.target.value })} /></label>
+        <label className="farmer-field">Farm location<input maxLength="160" value={form.location} onChange={event => setForm({ ...form, location: event.target.value })} /></label>
+        <label className="farmer-field availability-control"><span>Marketplace availability</span><span><input type="checkbox" checked={form.available} onChange={event => setForm({ ...form, available: event.target.checked })} /> Available for purchase</span></label>
+        <label className="farmer-field">Description<textarea maxLength="4000" rows="4" value={form.description} onChange={event => setForm({ ...form, description: event.target.value })} /></label>
+      </div>
+
+      {attributeSchema.length > 0 && <fieldset className="category-attributes"><legend>Category details</legend><div className="farmer-fields-grid">{attributeSchema.map(field => <AttributeField key={field.key} field={field} value={form.attributes[field.key]} onChange={value => updateAttribute(field.key, value)} />)}</div></fieldset>}
+
+      <label className="farmer-field">Product photographs (JPEG, PNG, WebP · max 5 MB each)
+        <input type="file" accept="image/jpeg,image/png,image/webp" multiple onChange={event => selectFiles(event.target.files)} />
+        <small>Up to {Math.max(0, 8 - images.length)} additional image(s). The server checks file signatures and image dimensions.</small>
+      </label>
+      {files.length > 0 && <label className="image-rights-confirmation"><input type="checkbox" checked={rightsConfirmed} onChange={event => setRightsConfirmed(event.target.checked)} /> I confirm that I have permission to submit these photographs for this product listing. This is my attestation; the platform does not independently verify image ownership.</label>}
+      {uploadProgress.total > 0 && <div className="upload-progress" role="status"><span>Photographs uploaded: {uploadProgress.completed} of {uploadProgress.total}</span><progress max={uploadProgress.total} value={uploadProgress.completed} /></div>}
+
+      {images.length > 0 && <div className="image-manager" aria-label="Product image gallery">{images.map((image, index) => <figure key={`${image.source_type}-${image.id}`}><ProtectedProductImage image={image} alt={`Product photograph ${index + 1}`} onError={event => { event.currentTarget.src = "/images/fallback.svg"; }} /><figcaption>{image.is_primary ? "Primary image" : image.source_type === "provider" ? `Photo by ${image.creator} on Pexels` : image.rights_status === "rejected" ? "Not approved for display" : "Farmer-uploaded photograph"}</figcaption><div className="image-actions"><button type="button" className="secondary-button" disabled={index === 0} onClick={() => moveImage(index, -1)} aria-label={`Move image ${index + 1} earlier`}>Move earlier</button><button type="button" className="secondary-button" disabled={index === images.length - 1} onClick={() => moveImage(index, 1)} aria-label={`Move image ${index + 1} later`}>Move later</button><button type="button" className="secondary-button" onClick={() => imageAction("primary", image)}>Make primary</button><button type="button" className="danger-button" onClick={() => imageAction("delete", image)}>Remove</button></div></figure>)}</div>}
+      {files.length > 0 && <div className="image-manager" aria-label="Selected image previews">{files.map((file, index) => <figure key={`${file.name}-${file.lastModified}`}><img src={filePreviews[index]} alt={`Preview ${file.name}`} /><figcaption>{file.name}</figcaption></figure>)}</div>}
+      <div className="farmer-form-actions"><button className="primary-button" disabled={saving}>{saving ? "Saving…" : editing ? "Save changes" : "Create product"}</button>{editing && <button type="button" className="secondary-button" onClick={reset}>Cancel</button>}</div>
+    </form>
+    <p className="muted"><Link to="/store">Return to marketplace</Link></p>
+  </section>;
+}

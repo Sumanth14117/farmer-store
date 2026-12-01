@@ -19,6 +19,7 @@ const { createWriteLimiter } = require("../writeLimits");
 const { normalizeProductSearchText } = require("../productSearch");
 
 const PASSWORD = "m5-1-test-password-123";
+let defaultCategoryId;
 let server;
 let base;
 let database;
@@ -50,13 +51,14 @@ function insertApplication(user, farm, { consent = 0, status = "approved", coord
   return run(database, "INSERT INTO farmer_applications(user_id,status,farm_name,full_name,state,district,city_village,pincode,latitude,longitude,directory_consent) VALUES(?,?,?,?,?,?,?,?,?,?,?)", [user.user.id, status, farm, user.user.name, "Karnataka", "Mysuru", "Mysuru", "570001", coordinates?.[0] ?? null, coordinates?.[1] ?? null, consent]);
 }
 
-function insertProduct(user, name, price, { unit = "kg", quantity = 5, category = null } = {}) {
+function insertProduct(user, name, price, { unit = "kg", quantity = 5, category = defaultCategoryId } = {}) {
   return run(database, "INSERT INTO products(name,normalized_name,description,price,price_minor,unit,normalized_unit,quantity,available,approval_status,owner_user_id,category_id,updated_at) VALUES(?,?,?,?,?,?,?,?,1,'approved',?,?,CURRENT_TIMESTAMP)", [name, normalizeProductSearchText(name), "M5.1 test listing", price, Math.round(price * 100), unit, normalizeProductSearchText(unit), quantity, user.user.id, category]);
 }
 
 test("M5.1 consent, opt-out, read bounds and rate limiting", async (t) => {
   await db.ready;
   database = db;
+  defaultCategoryId = (await get(database, "SELECT id FROM product_categories WHERE active=1 AND parent_id IS NULL ORDER BY id LIMIT 1")).id;
   const app = createApp({ database, secret: process.env.JWT_SECRET, allowedOrigins: ["http://localhost:5173"], trustProxy: 0, rateLimit: createRateLimiter({ max: 1000, windowMs: 60000 }) });
   ({ instance: server, origin: base } = await start(app));
 

@@ -36,6 +36,7 @@ async function signup(name, email) {
 
 test("M5.2 rejected-application reopen resets consent and narrow discovery survives a 2,000+ catalogue", async (t) => {
   await db.ready;
+  const defaultCategoryId = (await get(db, "SELECT id FROM product_categories WHERE active=1 AND parent_id IS NULL ORDER BY id LIMIT 1")).id;
   const app = createApp({ database: db, secret: process.env.JWT_SECRET, allowedOrigins: ["http://localhost:5173"] });
   server = app.listen(0, "127.0.0.1");
   await new Promise((resolve) => server.once("listening", resolve));
@@ -121,8 +122,8 @@ test("M5.2 rejected-application reopen resets consent and narrow discovery survi
       await run(db, "INSERT INTO farmer_applications(user_id,status,farm_name,full_name,state,district,city_village,pincode,directory_consent) VALUES(?,'approved',?,?,'Karnataka',?,?,?,1)", [
         user.lastID, narrow ? `Narrow Farm ${index}` : `Irrelevant Farm ${index}`, `Bulk Farmer ${index}`, district, city, pincode,
       ]);
-      await run(db, "INSERT INTO products(name,description,price,price_minor,unit,quantity,available,approval_status,owner_user_id,updated_at) VALUES(?,?,?,?, 'kg',5,1,'approved',?,CURRENT_TIMESTAMP)", [
-        `Bulk Produce ${index}`, "M5.2 scale fixture", 10, 1000, user.lastID,
+      await run(db, "INSERT INTO products(name,description,price,price_minor,unit,quantity,available,approval_status,owner_user_id,category_id,updated_at) VALUES(?,?,?,?, 'kg',5,1,'approved',?,?,CURRENT_TIMESTAMP)", [
+        `Bulk Produce ${index}`, "M5.2 scale fixture", 10, 1000, user.lastID, defaultCategoryId,
       ]);
     }
   });

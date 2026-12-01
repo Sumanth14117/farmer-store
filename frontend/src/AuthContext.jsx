@@ -1,6 +1,15 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { getCurrentUser, initializeSession, logoutUser, setAccessToken } from "./api";
 import { AuthContext } from "./authContext";
+
+function safelyRemoveStoredItem(key) {
+  try {
+    localStorage.removeItem(key);
+  } catch {
+    // Authentication and logout must continue when browser storage is unavailable.
+  }
+}
+
 export function AuthProvider({
   children
 }) {
@@ -8,7 +17,7 @@ export function AuthProvider({
     [loading, setLoading] = useState(true);
   useEffect(() => {
     let active = true;
-    localStorage.removeItem("token");
+    safelyRemoveStoredItem("token");
     initializeSession().then(async d => {
       if (!active) return;
       if (d) {
@@ -62,7 +71,7 @@ export function AuthProvider({
       await logoutUser();
     } finally {
       setUser(null);
-      localStorage.removeItem("cart");
+      safelyRemoveStoredItem("cart");
     }
   }, []);
   const value = useMemo(() => ({

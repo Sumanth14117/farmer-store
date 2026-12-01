@@ -10,7 +10,7 @@ const readme = fs.readFileSync(path.join(__dirname, "..", "..", "README.md"), "u
 
 test("production runtime COPY allowlist contains application modules and excludes maintenance scripts", () => {
   assert.ok(copyBlock, "production runtime must use an explicit application-module COPY allowlist");
-  for (const file of ["index.js", "config.js", "db.js", "sqlite.js", "middleware.js", "authRoutes.js", "authSessions.js", "adminRoutes.js", "adminProductRoutes.js", "farmerApplicationRoutes.js", "marketplaceRoutes.js", "productSearch.js", "orderRoutes.js", "productRoutes.js", "profileRoutes.js", "reviewRoutes.js", "productImageStorage.js", "uploadLimits.js"]) {
+  for (const file of ["index.js", "config.js", "db.js", "sqlite.js", "middleware.js", "authRoutes.js", "authSessions.js", "adminRoutes.js", "adminProductRoutes.js", "farmerApplicationRoutes.js", "marketplaceRoutes.js", "productSearch.js", "orderRoutes.js", "productRoutes.js", "productVisibility.js", "imageRights.js", "profileRoutes.js", "reviewRoutes.js", "productImageStorage.js", "uploadLimits.js"]) {
     assert.match(copyBlock, new RegExp(`\\b${file.replaceAll(".", "\\.")}\\b`), `${file} must be shipped`);
   }
   for (const file of ["seed.js", "seed_products.js", "add_and_update_images.js", "create_users.js", "replace_images.js"]) {

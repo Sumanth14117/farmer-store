@@ -27,6 +27,19 @@ const imageByName = [
 ];
 
 export function localProductImage(product) {
+  const primaryUrl = product?.primary_image?.url;
+  if (product?.primary_image?.provider === "pexels") {
+    try {
+      const url = new URL(primaryUrl);
+      if (url.protocol === "https:" && url.hostname === "images.pexels.com") return url.toString();
+    } catch {
+      return "/images/fallback.svg";
+    }
+  }
+  if (typeof primaryUrl === "string" && primaryUrl.startsWith("/api/product-images/")) {
+    const base = API_BASE.startsWith("http") ? API_BASE : typeof window !== "undefined" ? window.location.origin : "http://localhost";
+    return new URL(primaryUrl, base).toString();
+  }
   if (typeof product?.image === "string" && product.image.startsWith("/api/product-images/")) {
     const base = API_BASE.startsWith("http") ? API_BASE : typeof window !== "undefined" ? window.location.origin : "http://localhost";
     return new URL(product.image, base).toString();
@@ -35,4 +48,13 @@ export function localProductImage(product) {
   if (storedName) return `/images/${legacyImageNames[storedName[1]] || storedName[1]}`;
   const match = imageByName.find(([pattern]) => pattern.test(String(product?.name || "").toLowerCase()));
   return `/images/${match?.[1] || "fallback.svg"}`;
+}
+
+export function galleryImageUrl(image) {
+  if (image?.provider === "pexels") return localProductImage({ primary_image: image });
+  if (typeof image?.storage_key === "string" && /^[A-Za-z0-9_-]{20,100}$/.test(image.storage_key)) {
+    const base = API_BASE.startsWith("http") ? API_BASE : typeof window !== "undefined" ? window.location.origin : "http://localhost";
+    return new URL(`/api/product-images/${encodeURIComponent(image.storage_key)}`, base).toString();
+  }
+  return "/images/fallback.svg";
 }

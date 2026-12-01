@@ -18,6 +18,7 @@ const { parseDiscoveryQuery, normalizeText, normalizeUnit, collapseWhitespace } 
 
 let server, base;
 const PASSWORD = "m5-test-password-123";
+let defaultCategoryId;
 
 async function request(url, { token, method = "GET", body, headers = {} } = {}) {
   const requestHeaders = { ...headers };
@@ -74,6 +75,7 @@ test("M5.2 Unicode place validation accepts Indian scripts and rejects unsafe in
 
 test("M5.2 locality discovery, consent, comparison and visibility", async (t) => {
   await db.ready;
+  defaultCategoryId = (await get(db, "SELECT id FROM product_categories WHERE active=1 AND parent_id IS NULL ORDER BY id LIMIT 1")).id;
   const app = createApp({ database: db, secret: process.env.JWT_SECRET, allowedOrigins: ["http://localhost:5173"] });
   server = app.listen(0, "127.0.0.1");
   await new Promise((resolve) => server.once("listening", resolve));
@@ -114,7 +116,7 @@ test("M5.2 locality discovery, consent, comparison and visibility", async (t) =>
   };
   const moderate = async (id, action) => request(`/admin/products/${id}/${action}`, { token: admin.accessToken, method: "POST", body: { content_version: await contentVersion(id) } });
   const createProduct = async (user, body) => {
-    const created = await request("/products/farmer", { token: user.accessToken, method: "POST", body: { description: "M5 test listing", location: "Test farm", ...body } });
+    const created = await request("/products/farmer", { token: user.accessToken, method: "POST", body: { description: "M5 test listing", location: "Test farm", category_id: defaultCategoryId, ...body } });
     assert.equal(created.response.status, 201, JSON.stringify(created.data));
     return created.data.product.id;
   };

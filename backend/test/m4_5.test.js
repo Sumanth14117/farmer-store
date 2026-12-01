@@ -32,6 +32,7 @@ let server;
 let base;
 let admin;
 let counter = 0;
+let defaultCategoryId;
 const PASSWORD = "m4-5-password-123";
 
 const address = { name: "M4.5 Customer", phone: "+91 98765 43210", street: "9 Review Road", city: "Mysuru", pincode: "570001" };
@@ -64,7 +65,7 @@ async function createProduct(token, name, quantity = 10) {
   const result = await request("/products/farmer", {
     token,
     method: "POST",
-    body: { name, description: `${name} for the M4.5 verification suite.`, price: 25, unit: "kg", quantity, available: true, location: "M4.5 Farm" },
+    body: { name, description: `${name} for the M4.5 verification suite.`, price: 25, unit: "kg", quantity, available: true, location: "M4.5 Farm", category_id: defaultCategoryId },
   });
   assert.equal(result.response.status, 201, JSON.stringify(result.data));
   return result.data.product.id;
@@ -127,6 +128,7 @@ function fakeRes() {
 
 test.before(async () => {
   await database.ready;
+  defaultCategoryId = (await get(database, "SELECT id FROM product_categories WHERE active=1 AND parent_id IS NULL ORDER BY id LIMIT 1")).id;
   const app = createApp({ database, secret: process.env.JWT_SECRET, allowedOrigins: [] });
   server = app.listen(0, "127.0.0.1");
   await new Promise((resolve) => server.once("listening", resolve));

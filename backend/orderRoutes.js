@@ -2,6 +2,7 @@ const express = require("express");
 const { all, get, run, transaction } = require("./sqlite");
 const config = require("./config");
 const { createWriteLimiter } = require("./writeLimits");
+const { PUBLIC_PRODUCT_PREDICATE } = require("./productVisibility");
 
 function parseJson(value, fallback) {
   try { return value ? JSON.parse(value) : fallback; } catch { return fallback; }
@@ -76,7 +77,7 @@ function createOrderRouter({ db, auth }) {
           }
         }
         const marks = items.map(() => "?").join(",");
-        const rows = await all(db, `SELECT p.id,p.name,p.price,p.price_minor,p.owner_user_id,p.quantity,p.available,p.approval_status,p.archived_at,u.role AS owner_role,u.status AS owner_status,a.status AS farmer_status FROM products p LEFT JOIN users u ON u.id=p.owner_user_id LEFT JOIN farmer_applications a ON a.user_id=u.id WHERE p.id IN (${marks}) AND p.archived_at IS NULL`, items.map((item) => item.productId));
+        const rows = await all(db, `SELECT p.id,p.name,p.price,p.price_minor,p.owner_user_id,p.quantity,p.available,p.approval_status,p.archived_at,u.role AS owner_role,u.status AS owner_status,a.status AS farmer_status FROM products p LEFT JOIN users u ON u.id=p.owner_user_id LEFT JOIN farmer_applications a ON a.user_id=u.id WHERE p.id IN (${marks}) AND ${PUBLIC_PRODUCT_PREDICATE}`, items.map((item) => item.productId));
         const byId = new Map(rows.map((row) => [Number(row.id), row]));
         if (byId.size !== items.length) throw Object.assign(new Error("unavailable"), { status: 400, publicMessage: "One or more products are unavailable" });
         for(const {productId,quantity} of items){const p=byId.get(productId);if(p.archived_at||p.approval_status!=="approved"||!p.available||Number(p.quantity)<=0||(p.owner_user_id!==null&&(p.owner_role!=="farmer"||p.owner_status!=="active"||p.farmer_status!=="approved")))throw Object.assign(new Error("unavailable"),{status:400,publicMessage:"One or more products are unavailable"});if(Number(p.quantity)<quantity)throw Object.assign(new Error("stock"),{status:409,publicMessage:`Insufficient stock for ${p.name}`});}

@@ -65,6 +65,7 @@ async function uploadPng(token, productId) {
   const png = await sharp({ create: { width: 4, height: 4, channels: 4, background: { r: 40, g: 130, b: 50, alpha: 1 } } }).png().toBuffer();
   const form = new FormData();
   form.append("image", new Blob([png], { type: "image/png" }), "farm.png");
+  form.append("rights_confirmed", "true");
   return request(`/products/mine/${productId}/images`, { token, method: "POST", form });
 }
 
@@ -157,7 +158,8 @@ test("legacy inventory is explicit, enforced in checkout, and idempotent across 
   const customer = await signup("Inventory Customer");
   const admin = await signup("Inventory Admin");
   await makeAdmin(admin.user);
-  const created = await run(database, "INSERT INTO products(name,description,price,price_minor,location,quantity,available,approval_status,updated_at) VALUES('Legacy Beans','Existing catalog item',25,2500,'Old market',0,1,'approved',CURRENT_TIMESTAMP)");
+  const defaultCategory = await get(database, "SELECT id FROM product_categories WHERE active=1 AND parent_id IS NULL ORDER BY id LIMIT 1");
+  const created = await run(database, "INSERT INTO products(name,description,price,price_minor,location,quantity,available,approval_status,category_id,updated_at) VALUES('Legacy Beans','Existing catalog item',25,2500,'Old market',0,1,'approved',?,CURRENT_TIMESTAMP)", [defaultCategory.id]);
   const id = created.lastID;
   const ordersBefore = (await get(database, "SELECT COUNT(*) AS n FROM orders")).n;
   const address = { name: "Test Buyer", phone: "+91 98765 43210", street: "12 Market Road", city: "Mysuru", pincode: "570001" };

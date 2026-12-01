@@ -1,22 +1,25 @@
 import { useCallback, useEffect, useState } from "react";
 import {
-  API_BASE,
   createAdminCategory,
   getAdminCategories,
   getAdminProduct,
   getAdminProductHistory,
+  getAdminImageSources,
   getAdminProducts,
+  removeAdminCategoryImage,
+  reviewAdminImageRights,
+  searchPexelsImages,
+  selectPexelsCategoryImage,
+  selectPexelsProductImage,
   moderateProduct,
   setAdminProductAvailability,
   setLegacyProductInventory,
-  updateAdminCategory
+  updateAdminCategory,
+  deleteAdminCategory
 } from "./api";
 import { localProductImage } from "./productImages";
-
-function imageUrl(key) {
-  const base = API_BASE.startsWith("http") ? API_BASE : window.location.origin;
-  return new URL(`/api/product-images/${encodeURIComponent(key)}`, base).toString();
-}
+import ProtectedProductImage from "./ProtectedProductImage";
+import ImageAttribution from "./ImageAttribution";
 
 export default function AdminProducts() {
   const [data, setData] = useState([]);
@@ -27,7 +30,15 @@ export default function AdminProducts() {
   const [query, setQuery] = useState("");
   const [selected, setSelected] = useState(null);
   const [reason, setReason] = useState("");
-  const [newCategory, setNewCategory] = useState("");
+  const [categoryDraft, setCategoryDraft] = useState(null);
+  const [categoryEditing, setCategoryEditing] = useState(null);
+  const [imageSources, setImageSources] = useState({ uploads: [], provider_images: [] });
+  const [rightsDrafts, setRightsDrafts] = useState({});
+  const [imageStatus, setImageStatus] = useState("farmer_attested");
+  const [imageOffset, setImageOffset] = useState(0);
+  const [pexelsQuery, setPexelsQuery] = useState("");
+  const [pexelsResults, setPexelsResults] = useState([]);
+  const [categoryImageTarget, setCategoryImageTarget] = useState("");
   const [legacyQuantity, setLegacyQuantity] = useState("");
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
@@ -37,20 +48,22 @@ export default function AdminProducts() {
   const load = useCallback(async () => {
     setLoading(true);
     try {
-      const [products, categoryData] = await Promise.all([
+      const [products, categoryData, sources] = await Promise.all([
         getAdminProducts({ status, q: query, limit: 100 }),
-        getAdminCategories()
+        getAdminCategories(),
+        getAdminImageSources({ limit: 50, offset: imageOffset, status: imageStatus })
       ]);
       setData(products.products || []);
       setSummary(products.summary || {});
       setCategories(categoryData.categories || []);
+      setImageSources(sources);
       setError("");
     } catch (err) {
       setError(err.message || "Unable to load product queue");
     } finally {
       setLoading(false);
     }
-  }, [query, status]);
+  }, [imageOffset, imageStatus, query, status]);
 
   useEffect(() => { load(); }, [load]);
 
@@ -112,16 +125,28 @@ export default function AdminProducts() {
     }
   }
 
-  async function addCategory(event) {
+  function startCategory(category = null) {
+    setCategoryEditing(category?.id || null);
+    setCategoryDraft(category ? {
+      name: category.name, description: category.description || "", parent_id: category.parent_id || "",
+      display_order: category.display_order || 0, active: category.active,
+      attribute_schema: category.attribute_schema || []
+    } : { name: "", description: "", parent_id: "", display_order: 0, active: true, attribute_schema: [] });
+  }
+
+  async function saveCategory(event) {
     event.preventDefault();
-    if (!newCategory.trim()) return;
+    if (!categoryDraft) return;
     try {
-      await createAdminCategory({ name: newCategory.trim() });
-      setNewCategory("");
-      setNotice("Category added.");
+      const body = { ...categoryDraft, parent_id: categoryDraft.parent_id || null, display_order: Number(categoryDraft.display_order) };
+      if (categoryEditing) await updateAdminCategory(categoryEditing, body);
+      else await createAdminCategory(body);
+      setCategoryDraft(null);
+      setCategoryEditing(null);
+      setNotice(categoryEditing ? "Category updated." : "Category added.");
       await load();
     } catch (err) {
-      setError(err.message || "Unable to add category");
+      setError(err.message || "Unable to save category");
     }
   }
 
@@ -132,6 +157,88 @@ export default function AdminProducts() {
     } catch (err) {
       setError(err.message || "Unable to update category");
     }
+  }
+
+  async function moveCategory(category, direction) {
+      const siblings = categories.filter(item => item.parent_id === category.parent_id).sort((a,b) => a.display_order-b.display_order || a.name.localeCompare(b.name));
+      const index = siblings.findIndex(item => item.id === category.id);
+      const neighbor = siblings[index + direction];
+      if (!neighbor) return;
+      try {
+        const temporaryOrder = Math.max(...siblings.map(item => Number(item.display_order || 0))) + 1;
+        await updateAdminCategory(neighbor.id, { display_order: temporaryOrder });
+        await updateAdminCategory(category.id, { display_order: Number(neighbor.display_order || 0) });
+        await updateAdminCategory(neighbor.id, { display_order: Number(category.display_order || 0) });
+        await load();
+      } catch (err) {
+        setError(err.message || "Unable to reorder category");
+      }
+    }
+
+  async function deleteCategory(category) {
+      if (category.product_count || category.child_count) {
+        setError(`Cannot delete ${category.name}: ${category.product_count} product(s) and ${category.child_count} child category(ies) are assigned.`);
+        return;
+      }
+      if (!window.confirm(`Delete category "${category.name}"?`)) return;
+      try {
+        await deleteAdminCategory(category.id);
+        setNotice("Category deleted.");
+        await load();
+      } catch (err) {
+        setError(err.message || "Unable to delete category");
+      }
+    }
+
+  async function searchImages(event) {
+      event.preventDefault();
+      try {
+        const result = await searchPexelsImages(pexelsQuery.trim());
+        setPexelsResults(result.photos || []);
+        setError("");
+      } catch (err) {
+        setPexelsResults([]);
+        setError(err.message || "Licensed image search is unavailable");
+      }
+    }
+
+  async function selectProviderImage(photo, target) {
+      try {
+        if (target === "product" && selected) await selectPexelsProductImage(selected.id, photo.id);
+        else if (target === "category" && categoryImageTarget) await selectPexelsCategoryImage(categoryImageTarget, photo.id);
+        else return;
+        setNotice("Licensed image source recorded.");
+        setPexelsResults([]);
+        await load();
+        if (target === "product" && selected) await inspect(selected);
+      } catch (err) {
+        setError(err.message || "Unable to select provider image");
+      }
+    }
+
+  async function removeCategoryImage(category) {
+      try {
+        await removeAdminCategoryImage(category.id);
+        setNotice("Category image removed.");
+        await load();
+      } catch (err) {
+        setError(err.message || "Unable to remove category image");
+      }
+    }
+
+  async function decideImageRights(image, decision) {
+      const draft = rightsDrafts[image.id] || {};
+      if (decision === "admin_verified" && (!draft.source_url || !draft.license_name || !draft.license_url)) {
+        setError("Enter the source URL, licence name and licence URL before verifying image rights.");
+        return;
+      }
+      try {
+        await reviewAdminImageRights(image.id, { status: decision, ...draft });
+        setNotice(decision === "admin_verified" ? "Image rights reviewed and approved." : "Image marked as rejected and hidden from public display.");
+        await load();
+      } catch (err) {
+        setError(err.message || "Unable to save image rights decision");
+      }
   }
 
   async function toggleAvailability(product) {
@@ -178,7 +285,7 @@ export default function AdminProducts() {
 
       {selected && <aside className="farmer-detail">
         <div className="section-heading"><div><p className="eyebrow">Product #{selected.id}</p><h2>{selected.name}</h2></div><button className="text-button" onClick={() => setSelected(null)}>Close</button></div>
-        {selected.images?.length > 0 ? <div className="admin-image-gallery">{selected.images.map((image, index) => <img key={image.id} className="admin-product-image" src={imageUrl(image.storage_key)} alt={`${selected.name} image ${index + 1}`} onError={event => { event.currentTarget.src = "/images/fallback.svg"; }} />)}</div> : <img className="admin-product-image" src={localProductImage(selected)} alt={selected.name} onError={event => { event.currentTarget.src = "/images/fallback.svg"; }} />}
+        {selected.images?.length > 0 ? <div className="admin-image-gallery">{selected.images.map((image, index) => <figure key={`${image.source_type}-${image.id}`}><ProtectedProductImage image={image} className="admin-product-image" alt={`${selected.name} image ${index + 1}`} onError={event => { event.currentTarget.src = "/images/fallback.svg"; }} /><ImageAttribution image={image} compact /></figure>)}</div> : <img className="admin-product-image" src={localProductImage(selected)} alt={selected.name} onError={event => { event.currentTarget.src = "/images/fallback.svg"; }} />}
         <dl className="farmer-detail-list">
           <div><dt>Farmer</dt><dd>{selected.farmer?.name || "Legacy listing"}</dd></div>
           <div><dt>Unit price</dt><dd>₹{Number(selected.price).toFixed(2)} / {selected.unit}</dd></div>
@@ -209,16 +316,55 @@ export default function AdminProducts() {
               <p>{event.content_snapshot.description || "No description"}</p>
               <p>Location: {event.content_snapshot.location || "Not provided"}</p>
               <p>Images recorded: {event.content_snapshot.images?.length || 0}</p>
-              <div className="admin-image-gallery">{event.content_snapshot.images?.map((image, index) => <figure key={`${image.id}-${image.storage_key}`}><img className="admin-product-image" src={imageUrl(image.storage_key)} alt={`Submitted image ${index + 1}`} onError={event => { event.currentTarget.style.display = "none"; }} /><figcaption>{image.mime_type} · {image.file_size} bytes</figcaption></figure>)}</div>
+              <div className="admin-image-gallery">{event.content_snapshot.images?.map((image, index) => <figure key={`${image.id}-${image.storage_key || image.image_url}`}><ProtectedProductImage image={image} className="admin-product-image" alt={`Submitted image ${index + 1}`} onError={event => { event.currentTarget.src = "/images/fallback.svg"; }} /><figcaption>{image.provider ? `${image.provider} · ${image.creator || "creator not recorded"}` : `${image.mime_type || "Image"} · ${image.file_size || "size unavailable"} bytes`}</figcaption></figure>)}</div>
             </details>}
           </li>)}</ol>}
         </section>
       </aside>}
     </div>
 
-    <section className="category-admin farmer-queue"><h2>Product categories</h2>
-      <form className="inline-category-form" onSubmit={addCategory}><label>Add category<input value={newCategory} onChange={event => setNewCategory(event.target.value)} required minLength="2" maxLength="80" /></label><button className="primary-button">Add category</button></form>
-      {categories.map(category => <div className="category-row" key={category.id}><span>{category.name}</span><span className="muted">{category.active ? "Active" : "Inactive"}</span><button className="secondary-button" onClick={() => toggleCategory(category)}>{category.active ? "Deactivate" : "Activate"}</button></div>)}
+    <section className="category-admin farmer-queue"><div className="section-heading"><div><h2>Product categories</h2><p className="muted">Manage the live hierarchy and the safe, typed fields farmers may use.</p></div><button className="primary-button" onClick={() => startCategory()}>Add category</button></div>
+      {categoryDraft && <form className="category-editor farmer-form-section" onSubmit={saveCategory}>
+        <h3>{categoryEditing ? "Edit category" : "Create category"}</h3>
+        <div className="farmer-fields-grid">
+          <label className="farmer-field">Name *<input value={categoryDraft.name} maxLength="80" required onChange={event => setCategoryDraft({...categoryDraft,name:event.target.value})} /></label>
+          <label className="farmer-field">Parent category<select value={categoryDraft.parent_id} onChange={event => setCategoryDraft({...categoryDraft,parent_id:event.target.value})}><option value="">Top-level category</option>{categories.filter(category=>category.active&&category.id!==categoryEditing).map(category=><option key={category.id} value={category.id}>{"— ".repeat(category.depth||0)}{category.name}</option>)}</select></label>
+          <label className="farmer-field">Display order<input type="number" min="0" max="100000" value={categoryDraft.display_order} onChange={event=>setCategoryDraft({...categoryDraft,display_order:event.target.value})}/></label>
+          <label className="farmer-field">Description<textarea maxLength="500" rows="2" value={categoryDraft.description} onChange={event=>setCategoryDraft({...categoryDraft,description:event.target.value})}/></label>
+        </div>
+        <fieldset className="category-attributes"><legend>Category-specific attributes</legend>
+          {categoryDraft.attribute_schema.map((field,index)=><div className="attribute-definition" key={`${index}-${field.key}`}>
+            <label>Key<input value={field.key} maxLength="48" onChange={event=>setCategoryDraft({...categoryDraft,attribute_schema:categoryDraft.attribute_schema.map((item,i)=>i===index?{...item,key:event.target.value}:item)})}/></label>
+            <label>Label<input value={field.label} maxLength="80" onChange={event=>setCategoryDraft({...categoryDraft,attribute_schema:categoryDraft.attribute_schema.map((item,i)=>i===index?{...item,label:event.target.value}:item)})}/></label>
+            <label>Type<select value={field.type} onChange={event=>setCategoryDraft({...categoryDraft,attribute_schema:categoryDraft.attribute_schema.map((item,i)=>i===index?{key:item.key,label:item.label,type:event.target.value,required:item.required,...(["select","multiselect"].includes(event.target.value)?{options:item.options||[""]}:{}),...(event.target.value==="number"?{min:item.min,max:item.max,unit:item.unit}:{})}:item)})}>{["text","number","boolean","date","select","multiselect"].map(type=><option key={type}>{type}</option>)}</select></label>
+            <label>Unit<input value={field.unit||""} maxLength="24" onChange={event=>setCategoryDraft({...categoryDraft,attribute_schema:categoryDraft.attribute_schema.map((item,i)=>i===index?{...item,unit:event.target.value}:item)})}/></label>
+            {(field.type==="select"||field.type==="multiselect")&&<label className="attribute-options">Allowed values (comma-separated)<input value={(field.options||[]).join(", ")} onChange={event=>setCategoryDraft({...categoryDraft,attribute_schema:categoryDraft.attribute_schema.map((item,i)=>i===index?{...item,options:event.target.value.split(",").map(value=>value.trim()).filter(Boolean)}:item)})}/></label>}
+            {field.type==="number"&&<><label>Minimum<input type="number" value={field.min??""} onChange={event=>setCategoryDraft({...categoryDraft,attribute_schema:categoryDraft.attribute_schema.map((item,i)=>i===index?{...item,min:event.target.value===""?undefined:Number(event.target.value)}:item)})}/></label><label>Maximum<input type="number" value={field.max??""} onChange={event=>setCategoryDraft({...categoryDraft,attribute_schema:categoryDraft.attribute_schema.map((item,i)=>i===index?{...item,max:event.target.value===""?undefined:Number(event.target.value)}:item)})}/></label></>}
+            <label>Help text<input value={field.description||""} maxLength="240" onChange={event=>setCategoryDraft({...categoryDraft,attribute_schema:categoryDraft.attribute_schema.map((item,i)=>i===index?{...item,description:event.target.value}:item)})}/></label>
+            <label className="attribute-required"><input type="checkbox" checked={Boolean(field.required)} onChange={event=>setCategoryDraft({...categoryDraft,attribute_schema:categoryDraft.attribute_schema.map((item,i)=>i===index?{...item,required:event.target.checked}:item)})}/> Required</label>
+            <button type="button" className="danger-button" onClick={()=>setCategoryDraft({...categoryDraft,attribute_schema:categoryDraft.attribute_schema.filter((_,i)=>i!==index)})}>Remove field</button>
+          </div>)}
+          <button type="button" className="secondary-button" disabled={categoryDraft.attribute_schema.length>=32} onClick={()=>setCategoryDraft({...categoryDraft,attribute_schema:[...categoryDraft.attribute_schema,{key:"",label:"",type:"text",required:false}]})}>Add attribute</button>
+        </fieldset>
+        {categoryEditing&&<label className="image-rights-confirmation"><input type="checkbox" checked={categoryDraft.active} onChange={event=>setCategoryDraft({...categoryDraft,active:event.target.checked})}/> Category active for farmer listings</label>}
+        <div className="farmer-form-actions"><button className="primary-button">Save category</button><button type="button" className="secondary-button" onClick={()=>{setCategoryDraft(null);setCategoryEditing(null);}}>Cancel</button></div>
+      </form>}
+      {categories.map(category => <div className="category-row" key={category.id}><span>{"— ".repeat(category.depth||0)}<strong>{category.name}</strong><small>{category.product_count} product(s) · {category.child_count} child category(ies)</small></span><span className="muted">{category.active ? "Active" : "Inactive"}</span><div className="action-cell"><button className="secondary-button" onClick={()=>startCategory(category)}>Edit</button><button className="secondary-button" onClick={()=>moveCategory(category,-1)} aria-label={`Move ${category.name} earlier`}>Earlier</button><button className="secondary-button" onClick={()=>moveCategory(category,1)} aria-label={`Move ${category.name} later`}>Later</button><button className="secondary-button" onClick={()=>toggleCategory(category)}>{category.active ? "Deactivate" : "Activate"}</button><button className="danger-button" disabled={Boolean(category.product_count||category.child_count)} onClick={()=>deleteCategory(category)}>Delete</button></div></div>)}
+    </section>
+
+    <section className="category-admin farmer-queue"><h2>Licensed product photography</h2>
+      <p className="muted">Searches use the optional server-side Pexels API credential. Selected photos retain provider asset, creator, source and licence metadata.</p>
+      <p><a href="https://www.pexels.com/" target="_blank" rel="noopener noreferrer">Photos provided by Pexels</a></p>
+      <form className="inline-category-form" onSubmit={searchImages}><label>Search licensed photographs<input value={pexelsQuery} minLength="2" maxLength="100" onChange={event=>setPexelsQuery(event.target.value)} placeholder="e.g. ripe mangoes" required /></label><label>Category for category image<select value={categoryImageTarget} onChange={event=>setCategoryImageTarget(event.target.value)}><option value="">Choose category</option>{categories.map(category=><option key={category.id} value={category.id}>{category.name}</option>)}</select></label><button className="secondary-button">Search Pexels</button></form>
+      {!selected&&<p className="muted">Inspect a product first to attach a selected photograph to its listing.</p>}
+      {pexelsResults.length>0&&<div className="admin-image-gallery">{pexelsResults.map(photo=><figure key={photo.id}><img className="admin-product-image" src={photo.imageUrl} alt={photo.alt||"Pexels search result"} loading="lazy"/><ImageAttribution image={{...photo,provider:"pexels",source_url:photo.sourceUrl}} compact/><div className="action-cell">{selected&&<button className="secondary-button" onClick={()=>selectProviderImage(photo,"product")}>Attach to {selected.name}</button>}{categoryImageTarget&&<button className="secondary-button" onClick={()=>selectProviderImage(photo,"category")}>Set category image</button>}</div></figure>)}</div>}
+      {categories.filter(category=>category.image).map(category=><div className="category-row" key={`image-${category.id}`}><span>{category.name}<ImageAttribution image={category.image} compact/></span><img className="category-thumbnail" src={category.image.url} alt={`${category.name} category photograph`} onError={event=>{event.currentTarget.src="/images/fallback.svg"}}/><button className="danger-button" onClick={()=>removeCategoryImage(category)}>Remove category image</button></div>)}
+    </section>
+
+    <section className="category-admin farmer-queue"><div className="section-heading"><div><h2>Image rights and source inventory</h2><p className="muted">Farmer attestations are not independent licence verification; approve only when the evidence and attribution are reviewed.</p></div><label>Upload status<select value={imageStatus} onChange={event=>{setImageStatus(event.target.value);setImageOffset(0);}}><option value="">All upload statuses</option><option value="farmer_attested">Farmer attested</option><option value="admin_verified">Admin verified</option><option value="legacy_unverified">Legacy unverified</option><option value="rejected">Rejected</option></select></label></div>
+      {imageSources.uploads?.map(image=><article className="image-source-row" key={`upload-${image.id}`}><div><ProtectedProductImage image={image} className="source-thumbnail" alt={`Product image for ${image.product_name}`} onError={event=>{event.currentTarget.src="/images/fallback.svg"}}/><strong>{image.product_name}</strong><span>{image.source_type} · {image.rights_status}</span><small>Submitted by {image.uploader_name||"unknown"} · {image.rights_asserted_at||"date unavailable"}</small></div><div className="farmer-fields-grid"><label className="farmer-field">Source URL<input value={rightsDrafts[image.id]?.source_url??image.rights_source_url??""} onChange={event=>setRightsDrafts({...rightsDrafts,[image.id]:{...rightsDrafts[image.id],source_url:event.target.value}})}/></label><label className="farmer-field">Licence name<input value={rightsDrafts[image.id]?.license_name??image.rights_license_name??""} onChange={event=>setRightsDrafts({...rightsDrafts,[image.id]:{...rightsDrafts[image.id],license_name:event.target.value}})}/></label><label className="farmer-field">Licence URL<input value={rightsDrafts[image.id]?.license_url??image.rights_license_url??""} onChange={event=>setRightsDrafts({...rightsDrafts,[image.id]:{...rightsDrafts[image.id],license_url:event.target.value}})}/></label><label className="farmer-field">Attribution text<input value={rightsDrafts[image.id]?.attribution_text??image.rights_attribution_text??""} onChange={event=>setRightsDrafts({...rightsDrafts,[image.id]:{...rightsDrafts[image.id],attribution_text:event.target.value}})}/></label></div><div className="action-cell"><button className="primary-button" onClick={()=>decideImageRights(image,"admin_verified")}>Verify rights</button><button className="danger-button" onClick={()=>decideImageRights(image,"rejected")}>Reject</button></div></article>)}
+      {imageSources.provider_images?.map(image=><article className="image-source-row" key={`provider-${image.id}`}><div><img className="source-thumbnail" src={image.image_url} alt={`${image.product_name||image.category_name||"Product"} provider image`} onError={event=>{event.currentTarget.src="/images/fallback.svg"}}/><strong>{image.product_name||image.category_name||"Unassigned category image"}</strong><span>{image.provider} · {image.creator||"creator not recorded"}</span><small>{image.license_name||"Licence not recorded"} · Retrieved {image.retrieved_at||"date unavailable"}</small><ImageAttribution image={image} compact/></div><div className="action-cell">{image.source_url&&<a href={image.source_url} target="_blank" rel="noopener noreferrer">Original source</a>}{image.license_url&&<a href={image.license_url} target="_blank" rel="noopener noreferrer">Licence</a>}</div></article>)}
+      <div className="farmer-pagination"><span>Image inventory page {Math.floor(imageOffset/50)+1}</span><button className="secondary-button" disabled={imageOffset===0} onClick={()=>setImageOffset(Math.max(0,imageOffset-50))}>Previous</button><button className="secondary-button" disabled={(imageSources.uploads?.length||0)<50&&(imageSources.provider_images?.length||0)<50} onClick={()=>setImageOffset(imageOffset+50)}>Next</button></div>
     </section>
   </section>;
 }
