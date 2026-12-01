@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
-import { createFarmerApplication, getMyFarmerApplication, submitFarmerApplication, updateFarmerApplication } from "./api";
+import { createFarmerApplication, getMyFarmerApplication, submitFarmerApplication, updateDirectoryVisibility, updateFarmerApplication } from "./api";
 import { applicationNextStep, applicationPayload, applicationSections, applicationStatusLabel, emptyFarmerApplication, validateFarmerApplication } from "./farmerApplicationModel";
 import { useAuth } from "./useAuth";
 
@@ -8,8 +8,25 @@ const labels = { farm_name: "Farm or business name", full_name: "Your full name"
 const sectionsFields = { personal: ["full_name", "contact_phone"], farm: ["farm_name", "farm_description"], location: ["farm_address", "state", "district", "city_village", "pincode", "latitude", "longitude"], farming: ["farming_type", "primary_crops", "additional_crop_info", "farm_size", "farm_size_unit", "years_experience", "farming_practices"] };
 function toForm(application) {
   const result = { ...emptyFarmerApplication };
-  for (const key of Object.keys(result)) if (application?.[key] != null) result[key] = String(application[key]);
+  for (const key of Object.keys(result)) if (application?.[key] != null) result[key] = key === "directory_consent" ? Boolean(application[key]) : String(application[key]);
   return result;
+}
+function DirectoryVisibilityPanel({ application, onChange }) {
+  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState("");
+  const [visible, setVisible] = useState(application.directory_consent === 1);
+  async function update(next) {
+    setBusy(true); setMessage(""); setVisible(next);
+    try {
+      const result = await updateDirectoryVisibility(next);
+      onChange(result.application);
+      setMessage(next ? "Your farm is now listed in the public directory." : "Your farm has been removed from the public directory. Your account and products are unchanged.");
+    } catch (error) {
+      setVisible(!next);
+      setMessage(error.message || "Unable to update directory visibility");
+    } finally { setBusy(false); }
+  }
+  return <section className="farmer-status-card" aria-live="polite"><div><p className="eyebrow">Public directory</p><h2>{visible ? "Your farm is publicly discoverable" : "Your farm is not publicly discoverable"}</h2><p>When enabled, your farm name, city or village, district, state and PIN code can appear in nearby-farmer discovery. Your street address, phone, email and exact coordinates are never displayed.</p><label className="farmer-field"><span><input type="checkbox" checked={visible} disabled={busy} onChange={(event) => update(event.target.checked)} /> Allow my farm to appear in the public farmer directory</span></label>{application.directory_consent_updated_at && <p className="muted">Last changed {new Date(application.directory_consent_updated_at).toLocaleString()}</p>}{message && <p className="farmer-notice" role="status">{message}</p>}</div></section>;
 }
 function Field({ name, value, onChange, error }) {
   const isText = ["farm_description", "farm_address", "primary_crops", "additional_crop_info", "farming_practices"].includes(name);
@@ -38,11 +55,19 @@ export default function FarmerApplication() {
     if (!application || application.status === "rejected") result = await createFarmerApplication(payload);
     else result = await updateFarmerApplication(payload);
     setApplication(result.application);
-    return result.application;
+    // The server resets public-directory consent when a rejected application is reopened.
+    // Reflect that reset immediately so the checkbox cannot appear accepted when it is not.
+    setValues(current => ({ ...current, directory_consent: result.application?.directory_consent === 1 }));
+    return result;
   }
   async function save() {
     setError(""); setNotice(""); setSaving(true);
-    try { await saveDraft(); setNotice("Your draft has been saved."); }
+    try {
+      const result = await saveDraft();
+      setNotice(result.consent_reset
+        ? "Your rejected application was reopened. Public directory consent was reset; review it and opt in again before submitting."
+        : "Your draft has been saved.");
+    }
     catch (e) { setError(e.message || "Unable to save your draft"); }
     finally { setSaving(false); }
   }
@@ -51,7 +76,18 @@ export default function FarmerApplication() {
     const errors = validateFarmerApplication(values); setFieldErrors(errors);
     if (Object.keys(errors).length) { setError("Please complete the highlighted fields before submitting."); const invalid = Object.keys(errors)[0]; const index = applicationSections.findIndex(section => (sectionsFields[section.id] || []).includes(invalid)); if (index >= 0) setStep(index); return; }
     setSaving(true);
-    try { await saveDraft(applicationPayload(values)); const result = await submitFarmerApplication(); setApplication(result.application); setNotice("Application submitted for administrator review."); }
+    try {
+      const saved = await saveDraft(applicationPayload(values));
+      if (saved.consent_reset || saved.application?.directory_consent !== 1) {
+        setNotice("Public directory consent was reset. Review the consent section and opt in again before submitting.");
+        const reviewIndex = applicationSections.findIndex(section => section.id === "review");
+        if (reviewIndex >= 0) setStep(reviewIndex);
+        return;
+      }
+      const result = await submitFarmerApplication();
+      setApplication(result.application);
+      setNotice("Application submitted for administrator review.");
+    }
     catch (e) { setError(e.message || "Unable to submit your application"); }
     finally { setSaving(false); }
   }
@@ -59,10 +95,11 @@ export default function FarmerApplication() {
   const fields = sectionsFields[applicationSections[step].id] || [];
   return <section className="content-page farmer-application-page"><p className="eyebrow">Farmer verification</p><h1>Become a Farmer</h1><p className="farmer-intro">Verification helps shoppers understand who grows the food they buy. Share details about you and your farm. Submitting does not grant farmer privileges: an administrator reviews every application first. No identity or banking documents are requested.</p>
     {application && <StatusPanel application={application} />}
+    {application?.status === "approved" && user?.role === "farmer" && <DirectoryVisibilityPanel application={application} onChange={setApplication} />}
     {user?.role === "farmer" || application?.status === "approved" ? null : <>
       <ol className="farmer-progress" aria-label="Application sections">{applicationSections.map((section, index) => <li key={section.id} className={index === step ? "current" : index < step ? "complete" : ""}><span>{index + 1}</span><span>{section.title}</span></li>)}</ol>
       <form className="farmer-form" onSubmit={submit} noValidate><fieldset disabled={!editable || saving} className="farmer-fieldset"><section className="farmer-form-section"><div className="section-heading"><div><p className="eyebrow">Section {step + 1} of {applicationSections.length}</p><h2>{applicationSections[step].title}</h2></div></div>
-      {applicationSections[step].id === "review" ? <div className="farmer-review-summary"><p>Confirm your details before submitting. Contact email will be taken from your signed-in account: <strong>{user?.email}</strong>.</p>{applicationSections.slice(0, 4).map(section => <div key={section.id}><h3>{section.title}</h3><dl>{(sectionsFields[section.id] || []).map(key => <div key={key}><dt>{labels[key]}</dt><dd>{values[key] || "Not provided"}{key === "farm_size" && values.farm_size_unit ? ` ${values.farm_size_unit}${values.farm_size === "1" ? "" : "s"}` : ""}</dd></div>)}</dl></div>)}<p className="muted">You can save a draft and return before submitting. Your customer account stays unchanged while an administrator reviews your application.</p></div> : <div className="farmer-fields-grid">{fields.map(name => <Field key={name} name={name} value={values[name]} onChange={event => change(name, event.target.value)} error={fieldErrors[name]} />)}</div>}
+      {applicationSections[step].id === "review" ? <div className="farmer-review-summary"><p>Confirm your details before submitting. Contact email will be taken from your signed-in account: <strong>{user?.email}</strong>.</p>{applicationSections.slice(0, 4).map(section => <div key={section.id}><h3>{section.title}</h3><dl>{(sectionsFields[section.id] || []).map(key => <div key={key}><dt>{labels[key]}</dt><dd>{values[key] || "Not provided"}{key === "farm_size" && values.farm_size_unit ? ` ${values.farm_size_unit}${values.farm_size === "1" ? "" : "s"}` : ""}</dd></div>)}</dl></div>)}<div className="farmer-consent"><h3>Public directory consent</h3><p>If you consent, your <strong>farm name, city or village, district, state and PIN code</strong> may be shown in the public nearby-farmer directory. Your street address, phone, email and exact coordinates are not publicly displayed. You can withdraw consent after approval in this page.</p><label className="farmer-field"><span><input type="checkbox" checked={values.directory_consent === true} onChange={event => change("directory_consent", event.target.checked)} /> I consent to my farm appearing in the public farmer directory.</span></label>{fieldErrors.directory_consent && <span className="field-error" role="alert">{fieldErrors.directory_consent}</span>}</div><p className="muted">You can save a draft and return before submitting. Your customer account stays unchanged while an administrator reviews your application.</p></div> : <div className="farmer-fields-grid">{fields.map(name => <Field key={name} name={name} value={values[name]} onChange={event => change(name, event.target.value)} error={fieldErrors[name]} />)}</div>}
       {error && <p className="state-error" role="alert">{error}</p>}{notice && <p className="farmer-notice" role="status">{notice}</p>}
       <div className="farmer-form-actions">{step > 0 && <button type="button" className="secondary-button" disabled={saving} onClick={() => setStep(step - 1)}>Back</button>}{editable && step < applicationSections.length - 1 && <button type="button" className="secondary-button" disabled={saving} onClick={() => setStep(step + 1)}>Continue</button>}{editable && <button type="button" className="secondary-button" disabled={saving} onClick={save}>{saving ? "Saving…" : "Save draft"}</button>}{editable && step === applicationSections.length - 1 && <button type="submit" className="primary-button" disabled={saving || !completion}>{saving ? "Submitting…" : "Submit for review"}</button>}</div>
       </section></fieldset></form>

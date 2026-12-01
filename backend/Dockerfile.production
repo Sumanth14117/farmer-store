@@ -42,7 +42,7 @@ COPY --chown=node:node package.json ./
 # development repository but never enter the production image (audit finding F-05).
 COPY --chown=node:node index.js config.js db.js sqlite.js middleware.js \
     authRoutes.js authSessions.js adminRoutes.js adminProductRoutes.js \
-    farmerApplicationRoutes.js orderRoutes.js productRoutes.js profileRoutes.js \
+    farmerApplicationRoutes.js marketplaceRoutes.js productSearch.js orderRoutes.js productRoutes.js profileRoutes.js \
     reviewRoutes.js productImageStorage.js uploadLimits.js writeLimits.js ./
 
 # JavaScript modules and package.json do not need execute bits; COPY preserves a 0755 mode.

@@ -35,7 +35,8 @@ const validApplication = {
   farm_description: "A small mixed crop farm", farm_address: "12 Example Road", state: "Karnataka",
   district: "Mysuru", city_village: "Nanjangud", pincode: "570001", latitude: 12.12, longitude: 76.68,
   farming_type: "individual_farmer", primary_crops: "Rice, vegetables", additional_crop_info: "Seasonal beans",
-  farm_size: 2.5, farm_size_unit: "acre", years_experience: 8, farming_practices: "Crop rotation and composting"
+  farm_size: 2.5, farm_size_unit: "acre", years_experience: 8, farming_practices: "Crop rotation and composting",
+  directory_consent: true
 };
 
 test("M3 farmer application, review, role and session workflow is protected and transactional", async (t) => {
@@ -77,6 +78,8 @@ test("M3 farmer application, review, role and session workflow is protected and 
   assert.equal((await request("/farmer-applications", { token: customer.accessToken, method: "POST", body: {} })).response.status, 409);
 
   assert.equal((await request("/farmer-applications/me", { token: customer.accessToken, method: "PATCH", body: { ...validApplication, pincode: "57000X" } })).response.status, 400);
+  assert.equal((await request("/farmer-applications/me", { token: customer.accessToken, method: "PATCH", body: { ...validApplication, directory_consent: false } })).response.status, 200);
+  assert.equal((await request("/farmer-applications/me/submit", { token: customer.accessToken, method: "POST", body: {} })).response.status, 400, "server must reject submission without directory consent");
   assert.equal((await request("/farmer-applications/me", { token: customer.accessToken, method: "PATCH", body: validApplication })).response.status, 200);
   const submitted = await request("/farmer-applications/me/submit", { token: customer.accessToken, method: "POST", body: {} });
   assert.equal(submitted.response.status, 200);

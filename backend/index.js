@@ -37,6 +37,8 @@ const {
 } = require("./profileRoutes");
 const { createApplicantRouter, createAdminApplicationsRouter } = require("./farmerApplicationRoutes");
 const { createAdminProductRouter } = require("./adminProductRoutes");
+const { createMarketplaceRouter } = require("./marketplaceRoutes");
+const { createWriteLimiter } = require("./writeLimits");
 const productImages = require("./productImageStorage");
 function parseCookies(req, _res, next) {
   const header = req.headers.cookie || "";
@@ -58,7 +60,21 @@ function createApp(options = {}) {
     auth = createAuthMiddleware(db, secret),
     rateLimit = options.rateLimit || createRateLimiter({
       windowMs: config.authRateLimitWindowMs,
-      max: config.authRateLimitMax
+      max: config.authRateLimitMax,
+      maxBuckets: config.rateLimitMaxBuckets
+    }),
+    marketplaceReadLimit = options.marketplaceRateLimit || createRateLimiter({
+      windowMs: config.marketplaceReadRateLimitWindowMs,
+      max: config.marketplaceReadRateLimitMax,
+      globalMax: config.marketplaceReadGlobalRateLimitMax,
+      maxBuckets: config.rateLimitMaxBuckets,
+      message: "Too many marketplace requests. Try again later."
+    }),
+    farmerApplicationWriteLimit = options.farmerApplicationWriteLimit || createWriteLimiter({
+      name: "farmer application writes",
+      max: config.farmerApplicationWriteRateLimitMax,
+      windowMs: config.farmerApplicationWriteRateLimitWindowMs,
+      maxBuckets: config.rateLimitMaxBuckets
     }),
     app = express();
   app.disable("x-powered-by");
@@ -114,8 +130,8 @@ function createApp(options = {}) {
     db,
     auth
   }));
-  app.use("/api/farmer-applications", createApplicantRouter({ db, auth }));
-  app.use("/api/admin/farmer-applications", createAdminApplicationsRouter({ db, auth }));
+  app.use("/api/farmer-applications", createApplicantRouter({ db, auth, applicationWriteLimit: farmerApplicationWriteLimit }));
+  app.use("/api/admin/farmer-applications", createAdminApplicationsRouter({ db, auth, applicationWriteLimit: farmerApplicationWriteLimit }));
   app.use("/api/admin/products", createAdminProductRouter({ db, auth }));
   app.get("/api/product-images/:key", async (req, res) => {
     res.set("Cache-Control", "no-store");
@@ -128,6 +144,7 @@ function createApp(options = {}) {
       return res.sendFile(file, { dotfiles: "deny", acceptRanges: false });
     } catch { return res.status(404).json({ error: "Image not found" }); }
   });
+  app.use("/api/marketplace", marketplaceReadLimit, createMarketplaceRouter({ db }));
   app.use("/api/products/:productId/reviews", createReviewRouter({
     db,
     auth

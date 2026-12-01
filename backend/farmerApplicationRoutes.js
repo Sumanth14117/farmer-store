@@ -6,7 +6,7 @@ const fields = new Set([
   "farm_name", "full_name", "contact_phone", "farm_description", "farm_address",
   "state", "district", "city_village", "pincode", "latitude", "longitude",
   "farming_type", "primary_crops", "additional_crop_info", "farm_size",
-  "farm_size_unit", "years_experience", "farming_practices"
+  "farm_size_unit", "years_experience", "farming_practices", "directory_consent"
 ]);
 const farmingTypes = new Set(["individual_farmer", "family_owned_farm", "farmer_group", "agricultural_business"]);
 const sizeUnits = new Set(["acre", "hectare"]);
@@ -23,6 +23,7 @@ function validatePatch(input) {
     if (key === "years_experience" && value !== null && (!Number.isInteger(value) || value < 0 || value > 100)) return "Experience must be between 0 and 100 years";
     if (key === "farming_type" && value !== null && value !== "" && !farmingTypes.has(value)) return "Choose a valid farming type";
     if (key === "farm_size_unit" && value !== null && value !== "" && !sizeUnits.has(value)) return "Choose acres or hectares";
+    if (key === "directory_consent" && typeof value !== "boolean") return "Directory visibility consent must be true or false";
   }
   const next = { ...input };
   if ("latitude" in next && next.latitude === "") next.latitude = null;
@@ -44,14 +45,44 @@ async function loadApplication(db, userId) {
   app.events = await all(db, "SELECT id,revision,from_status,to_status,event_type,actor_role,comments,application_snapshot_json,created_at FROM farmer_application_events WHERE application_id=? ORDER BY id", [app.id]);
   return app;
 }
-function createApplicantRouter({ db, auth }) {
+function createApplicantRouter({ db, auth, applicationWriteLimit }) {
   const router = express.Router();
   router.use(auth, requireRoles("customer", "farmer"));
   router.get("/me", async (req, res) => {
     try { return res.json({ application: await loadApplication(db, req.user.id) }); }
     catch { return res.status(500).json({ error: "Unable to load farmer application" }); }
   });
-  router.post("/", async (req, res) => {
+  // Existing approved farmers explicitly opt in or out here. The endpoint is scoped to the
+  // authenticated owner and never accepts an application/user id from the client.
+  router.patch("/me/directory-visibility", applicationWriteLimit, async (req, res) => {
+    if (!req.body || typeof req.body.directory_consent !== "boolean" || Object.keys(req.body).length !== 1) {
+      return res.status(400).json({ error: "Provide a directory_consent boolean" });
+    }
+    try {
+      const result = await transaction(db, async () => {
+        const app = await get(db, "SELECT * FROM farmer_applications WHERE user_id=?", [req.user.id]);
+        if (!app) return { missing: true };
+        if (req.user.role !== "farmer" || app.status !== "approved") return { conflict: true };
+        const now = new Date().toISOString();
+        const consent = req.body.directory_consent ? 1 : 0;
+        await run(db, "UPDATE farmer_applications SET directory_consent=?,directory_consent_updated_at=?,updated_at=? WHERE id=? AND user_id=?", [consent, now, now, app.id, req.user.id]);
+        const updated = await get(db, "SELECT * FROM farmer_applications WHERE id=? AND user_id=?", [app.id, req.user.id]);
+        await insertEvent(db, app, {
+          status: app.status,
+          type: "saved",
+          actor: req.user.id,
+          role: req.user.role,
+          comments: consent ? "Farmer enabled public directory visibility" : "Farmer disabled public directory visibility",
+          snapshot: { directory_consent: consent, previous_directory_consent: app.directory_consent },
+        });
+        return updated;
+      });
+      if (result.missing) return res.status(404).json({ error: "Farmer application not found" });
+      if (result.conflict) return res.status(409).json({ error: "Only approved farmers can change directory visibility" });
+      return res.json({ application: result });
+    } catch { return res.status(500).json({ error: "Unable to update directory visibility" }); }
+  });
+  router.post("/", applicationWriteLimit, async (req, res) => {
     try {
       const validation = validatePatch(req.body);
       if (validation) return res.status(400).json({ error: validation });
@@ -61,22 +92,48 @@ function createApplicantRouter({ db, auth }) {
           const columns = Object.keys(req.body);
           const values = columns.map((key) => req.body[key]);
           const created = await run(db, `INSERT INTO farmer_applications(user_id${columns.length ? `,${columns.join(",")}` : ""}) VALUES(?${columns.length ? `,${columns.map(() => "?").join(",")}` : ""})`, [req.user.id, ...values]);
+          if (req.body.directory_consent === true) {
+            await run(db, "UPDATE farmer_applications SET directory_consent_updated_at=? WHERE id=?", [new Date().toISOString(), created.lastID]);
+          }
           const app = await get(db, "SELECT * FROM farmer_applications WHERE id=?", [created.lastID]);
           await run(db, "INSERT INTO farmer_application_events(application_id,revision,from_status,to_status,event_type,actor_user_id,actor_role) VALUES(?,1,NULL,'draft','created',?,'customer')", [app.id, req.user.id]);
-          return app;
+          return { application: app, consentReset: false };
         }
         if (existing.status !== "rejected") return { conflict: existing.status };
-        const columns = Object.keys(req.body);
-        await run(db, `UPDATE farmer_applications SET revision=revision+1,status='draft',submitted_at=NULL,reviewed_at=NULL,reviewer_admin_id=NULL,admin_feedback=NULL,rejection_reason=NULL,updated_at=CURRENT_TIMESTAMP${columns.length ? `,${columns.map((key) => `${key}=?`).join(",")}` : ""} WHERE id=?`, [...columns.map((key) => req.body[key]), existing.id]);
+        // A rejected application must never carry its previous directory consent into a new
+        // revision. The client cannot re-enable it through this reopen request; the farmer
+        // must explicitly opt in again after reviewing the new application.
+        const columns = Object.keys(req.body).filter((key) => key !== "directory_consent");
+        const assignments = [
+          "revision=revision+1",
+          "status='draft'",
+          "submitted_at=NULL",
+          "reviewed_at=NULL",
+          "reviewer_admin_id=NULL",
+          "admin_feedback=NULL",
+          "rejection_reason=NULL",
+          "directory_consent=0",
+          "directory_consent_updated_at=NULL",
+          "updated_at=CURRENT_TIMESTAMP",
+          ...columns.map((key) => `${key}=?`),
+        ];
+        await run(db, `UPDATE farmer_applications SET ${assignments.join(",")} WHERE id=?`, [...columns.map((key) => req.body[key]), existing.id]);
         const app = await get(db, "SELECT * FROM farmer_applications WHERE id=?", [existing.id]);
-        await insertEvent(db, app, { status: "draft", type: "reopened", actor: req.user.id, role: req.user.role, comments: "Applicant started a new revision after rejection" });
-        return app;
+        await insertEvent(db, { ...existing, revision: existing.revision + 1 }, {
+          status: "draft",
+          type: "reopened",
+          actor: req.user.id,
+          role: req.user.role,
+          comments: "Applicant started a new revision after rejection; public directory consent was reset and must be reconfirmed.",
+          snapshot: { previous_directory_consent: existing.directory_consent, directory_consent: 0 },
+        });
+        return { application: app, consentReset: true };
       });
       if (result.conflict) return res.status(409).json({ error: `Application is already ${result.conflict}` });
-      return res.status(201).json({ application: result });
+      return res.status(201).json({ application: result.application, consent_reset: Boolean(result.consentReset) });
     } catch { return res.status(500).json({ error: "Unable to save farmer application" }); }
   });
-  router.patch("/me", async (req, res) => {
+  router.patch("/me", applicationWriteLimit, async (req, res) => {
     try {
       const validation = validatePatch(req.body);
       if (validation) return res.status(400).json({ error: validation });
@@ -87,6 +144,9 @@ function createApplicantRouter({ db, auth }) {
         if (!(["draft", "needs_changes"].includes(app.status)) || req.user.role !== "customer") return { conflict: app.status };
         const cols = Object.keys(req.body);
         await run(db, `UPDATE farmer_applications SET ${cols.map((key) => `${key}=?`).join(",")},updated_at=CURRENT_TIMESTAMP WHERE id=?`, [...cols.map((key) => req.body[key]), app.id]);
+        if ("directory_consent" in req.body) {
+          await run(db, "UPDATE farmer_applications SET directory_consent_updated_at=? WHERE id=?", [new Date().toISOString(), app.id]);
+        }
         const updated = await get(db, "SELECT * FROM farmer_applications WHERE id=?", [app.id]);
         await insertEvent(db, app, { status: app.status, type: "saved", actor: req.user.id, role: req.user.role });
         return updated;
@@ -96,7 +156,7 @@ function createApplicantRouter({ db, auth }) {
       return res.json({ application: result });
     } catch { return res.status(500).json({ error: "Unable to update farmer application" }); }
   });
-  router.post("/me/submit", async (req, res) => {
+  router.post("/me/submit", applicationWriteLimit, async (req, res) => {
     try {
       if (req.body && Object.keys(req.body).length) return res.status(400).json({ error: "Save application fields before submitting" });
       const result = await transaction(db, async () => {
@@ -105,10 +165,11 @@ function createApplicantRouter({ db, auth }) {
         if (req.user.role !== "customer" || !["draft", "needs_changes"].includes(app.status)) return { conflict: app.status };
         const missing = required.filter((key) => app[key] === null || app[key] === undefined || app[key] === "");
         if (missing.length) return { invalid: missing.map((key) => key.replaceAll("_", " ")) };
+        if (app.directory_consent !== 1) return { invalid: ["public directory consent"] };
         const validation = validatePatch(Object.fromEntries([...required, "latitude", "longitude"].filter((key) => app[key] != null).map((key) => [key, app[key]])));
         if (validation) return { invalid: [validation] };
         const submittedAt = new Date().toISOString();
-        await run(db, "UPDATE farmer_applications SET contact_email=?,status='pending',submitted_at=?,updated_at=?,reviewed_at=NULL,reviewer_admin_id=NULL WHERE id=? AND status IN ('draft','needs_changes')", [req.user.email, submittedAt, submittedAt, app.id]);
+        await run(db, "UPDATE farmer_applications SET contact_email=?,status='pending',submitted_at=?,updated_at=?,directory_consent_updated_at=COALESCE(directory_consent_updated_at,?),reviewed_at=NULL,reviewer_admin_id=NULL WHERE id=? AND status IN ('draft','needs_changes')", [req.user.email, submittedAt, submittedAt, submittedAt, app.id]);
         const snapshot = Object.fromEntries([...fields, "contact_email"].map((key) => [key, key === "contact_email" ? req.user.email : app[key]]));
         await insertEvent(db, app, { status: "pending", type: "submitted", actor: req.user.id, role: req.user.role, snapshot });
         return get(db, "SELECT * FROM farmer_applications WHERE id=?", [app.id]);
@@ -121,7 +182,7 @@ function createApplicantRouter({ db, auth }) {
   });
   return router;
 }
-function createAdminApplicationsRouter({ db, auth }) {
+function createAdminApplicationsRouter({ db, auth, applicationWriteLimit }) {
   const router = express.Router();
   router.use(auth, requireAdmin);
   router.get("/", async (req, res) => {
@@ -192,9 +253,9 @@ function createAdminApplicationsRouter({ db, auth }) {
       return res.json({ application: result });
     } catch (error) { return res.status(error.code === "ELIGIBILITY_CHANGED" ? 409 : 500).json({ error: error.code === "ELIGIBILITY_CHANGED" ? "Applicant is no longer eligible for approval" : "Unable to review farmer application" }); }
   }
-  router.post("/:id/approve", (req, res) => review(req, res, "approve"));
-  router.post("/:id/request-changes", (req, res) => review(req, res, "request-changes"));
-  router.post("/:id/reject", (req, res) => review(req, res, "reject"));
+  router.post("/:id/approve", applicationWriteLimit, (req, res) => review(req, res, "approve"));
+  router.post("/:id/request-changes", applicationWriteLimit, (req, res) => review(req, res, "request-changes"));
+  router.post("/:id/reject", applicationWriteLimit, (req, res) => review(req, res, "reject"));
   return router;
 }
 module.exports = { createApplicantRouter, createAdminApplicationsRouter, validatePatch };

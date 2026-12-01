@@ -1,5 +1,6 @@
 const path = require("node:path");
 const sqlite3 = require("sqlite3").verbose();
+const { normalizeProductSearchText } = require("./productSearch");
 
 function run(db, sql, params = []) {
   return new Promise((resolve, reject) => {
@@ -312,6 +313,52 @@ async function migrateDatabase(db) {
       // partial index over rows that can actually be linked to a product.
       await run(db, "CREATE UNIQUE INDEX IF NOT EXISTS idx_reviews_product_user ON reviews(product_id, user_id) WHERE product_id IS NOT NULL");
       await run(db, "INSERT INTO schema_migrations(version, name) VALUES(8, 'review-eligibility-and-uniqueness')");
+    }
+
+    if (!versions.has(9)) {
+      // Additive lookup indexes only. No table, column or row is rewritten: M5 discovery and
+      // price comparison reads approved farmer directory locations and product rows.
+      await run(db, "CREATE INDEX IF NOT EXISTS idx_farmer_applications_discovery ON farmer_applications(status, city_village, district, state)");
+      await run(db, "CREATE INDEX IF NOT EXISTS idx_farmer_applications_coordinates ON farmer_applications(status, latitude, longitude)");
+      await run(db, "CREATE INDEX IF NOT EXISTS idx_products_comparison ON products(approval_status, available, category_id, unit, price_minor)");
+      await run(db, "INSERT INTO schema_migrations(version, name) VALUES(9, 'nearby-farmer-discovery-and-price-comparison-indexes')");
+    }
+
+    if (!versions.has(10)) {
+      // M5.1 directory consent. Existing farmer rows must default to private: DEFAULT 0 is
+      // applied to every existing row and no UPDATE publishes existing applications.
+      const columns = new Set((await all(db, "PRAGMA table_info(farmer_applications)")).map((row) => row.name));
+      if (!columns.has("directory_consent")) {
+        await run(db, "ALTER TABLE farmer_applications ADD COLUMN directory_consent INTEGER NOT NULL DEFAULT 0 CHECK (directory_consent IN (0,1))");
+      }
+      if (!columns.has("directory_consent_updated_at")) {
+        await run(db, "ALTER TABLE farmer_applications ADD COLUMN directory_consent_updated_at TEXT");
+      }
+      await run(db, "CREATE INDEX IF NOT EXISTS idx_farmer_applications_directory ON farmer_applications(directory_consent, status)");
+      await run(db, "INSERT INTO schema_migrations(version, name) VALUES(10, 'farmer-directory-consent')");
+    }
+
+    if (!versions.has(11)) {
+      const columns = new Set((await all(db, "PRAGMA table_info(products)")).map((row) => row.name));
+      if (!columns.has("normalized_name")) await run(db, "ALTER TABLE products ADD COLUMN normalized_name TEXT NOT NULL DEFAULT ''");
+      if (!columns.has("normalized_unit")) await run(db, "ALTER TABLE products ADD COLUMN normalized_unit TEXT NOT NULL DEFAULT ''");
+
+      let lastId = 0;
+      while (true) {
+        const rows = await all(db, "SELECT id,name,unit FROM products WHERE id>? ORDER BY id LIMIT 500", [lastId]);
+        if (rows.length === 0) break;
+        for (const row of rows) {
+          await run(db, "UPDATE products SET normalized_name=?,normalized_unit=? WHERE id=?", [
+            normalizeProductSearchText(row.name),
+            normalizeProductSearchText(row.unit || "kg"),
+            row.id,
+          ]);
+        }
+        lastId = rows[rows.length - 1].id;
+      }
+
+      await run(db, "CREATE INDEX IF NOT EXISTS idx_products_normalized_comparison ON products(normalized_name,category_id,normalized_unit,approval_status,available,price_minor)");
+      await run(db, "INSERT INTO schema_migrations(version, name) VALUES(11, 'unicode-normalized-product-comparison-keys')");
     }
 
     await run(db, "COMMIT");

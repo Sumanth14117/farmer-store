@@ -43,7 +43,7 @@ function createOrderRouter({ db, auth }) {
   const router = express.Router();
   // Checkout is a write against inventory: limit per customer, but high enough that normal
   // retries (including idempotent replays) keep working.
-  const checkoutWriteLimit = createWriteLimiter({ name: "checkout", max: config.orderRateLimitMax, windowMs: config.orderRateLimitWindowMs });
+  const checkoutWriteLimit = createWriteLimiter({ name: "checkout", max: config.orderRateLimitMax, windowMs: config.orderRateLimitWindowMs, maxBuckets: config.rateLimitMaxBuckets });
   router.post("/", auth, checkoutWriteLimit, async (req, res) => {
     const address = validateAddress(req.body?.address);
     if (!address) return res.status(400).json({ error: "A valid delivery address is required" });

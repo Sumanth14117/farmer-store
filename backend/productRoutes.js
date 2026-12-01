@@ -7,6 +7,7 @@ const { requireRoles, requireAdmin } = require("./middleware");
 const images = require("./productImageStorage");
 const config = require("./config");
 const { createUploadRateLimiter } = require("./uploadLimits");
+const { normalizeProductSearchText } = require("./productSearch");
 
 const productFields = new Set(["name", "description", "category_id", "price", "unit", "quantity", "harvest_date", "available", "location"]);
 function makeProduct(row) {
@@ -120,7 +121,7 @@ function createProductRouter({ db, auth }) {
   router.use(auth, requireRoles("farmer"));
   // Farmer product writes (create, edit, resubmit, archive, image changes) share one
   // per-farmer budget; image uploads keep their separate byte and count quotas.
-  const productWriteLimit = createWriteLimiter({ name: "product write", max: config.productWriteRateLimitMax, windowMs: config.productWriteRateLimitWindowMs });
+  const productWriteLimit = createWriteLimiter({ name: "product write", max: config.productWriteRateLimitMax, windowMs: config.productWriteRateLimitWindowMs, maxBuckets: config.rateLimitMaxBuckets });
   router.use(async (req,res,next) => { try { if (!await farmerEligible(db,req.user.id)) return res.status(403).json({error:"An active approved farmer account is required"}); return next(); } catch { return res.status(500).json({error:"Unable to verify farmer access"}); } });
   router.get("/mine", async (req,res) => {
     const rawLimit=req.query.limit===undefined?25:Number(req.query.limit),offset=req.query.offset===undefined?0:Number(req.query.offset);
@@ -132,7 +133,7 @@ function createProductRouter({ db, auth }) {
   router.post("/farmer", productWriteLimit, async (req,res) => {
     const parsed=parseProduct(req.body); if(parsed.error) return res.status(400).json({error:parsed.error}); const p=parsed.value;
     try { if(p.category_id && !await get(db,"SELECT id FROM product_categories WHERE id=? AND active=1",[p.category_id])) return res.status(400).json({error:"Choose an active category"});
-      const inserted=await run(db,"INSERT INTO products(owner_user_id,name,description,price,price_minor,location,category_id,unit,quantity,harvest_date,available,approval_status,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,'pending',CURRENT_TIMESTAMP)",[req.user.id,p.name,p.description,p.price,p.price_minor,p.location,p.category_id,p.unit,p.quantity,p.harvest_date||null,p.available]);
+      const inserted=await run(db,"INSERT INTO products(owner_user_id,name,normalized_name,description,price,price_minor,location,category_id,unit,normalized_unit,quantity,harvest_date,available,approval_status,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,'pending',CURRENT_TIMESTAMP)",[req.user.id,p.name,normalizeProductSearchText(p.name),p.description,p.price,p.price_minor,p.location,p.category_id,p.unit,normalizeProductSearchText(p.unit||"kg"),p.quantity,p.harvest_date||null,p.available]);
       return res.status(201).json({product:{...makeProduct(await productRow(db,inserted.lastID)),approval_status:"pending",moderation_reason:null}});
     } catch { return res.status(500).json({error:"Unable to create product"}); }
   });
@@ -179,6 +180,14 @@ function createProductRouter({ db, auth }) {
         const keys = Object.keys(p);
         const assigns = keys.map((key) => `${key}=?`);
         const params = keys.map((key) => p[key]);
+        if (Object.hasOwn(p, "name")) {
+          assigns.push("normalized_name=?");
+          params.push(normalizeProductSearchText(p.name));
+        }
+        if (Object.hasOwn(p, "unit")) {
+          assigns.push("normalized_unit=?");
+          params.push(normalizeProductSearchText(p.unit || "kg"));
+        }
         const important = ["name", "description", "category_id", "price_minor", "unit", "harvest_date", "location"].some((key) => Object.hasOwn(p, key));
         // Approved listings keep returning to review on content edits; rejected and pending
         // listings keep their current status and reason until an explicit resubmission.
