@@ -1,2 +1,83 @@
-import {useEffect,useState} from "react";import {Link,useParams} from "react-router-dom";import {getProduct} from "./api";import {localProductImage} from "./productImages";
-export default function ProductDetail({cart,setCart}){const{id}=useParams();const[data,setData]=useState(null),[error,setError]=useState(""),[loading,setLoading]=useState(true);useEffect(()=>{let active=true;getProduct(id).then(d=>active&&setData(d.product)).catch(e=>active&&setError(e.message||"Unable to load product")).finally(()=>active&&setLoading(false));return()=>{active=false}},[id]);function add(){setCart(current=>{const found=current.find(i=>Number(i.productId??i.id)===data.id);return found?current.map(i=>Number(i.productId??i.id)===data.id?{...i,qty:(Number(i.qty)||0)+1}:i):[...current,{productId:data.id,name:data.name,price:data.price,image:data.image,qty:1}]})}if(loading)return <p className="page-state" role="status">Loading product…</p>;if(error||!data)return <section className="content-page"><p className="state-error" role="alert">{error||"Product not found"}</p><Link to="/store">Back to marketplace</Link></section>;return <section className="content-page"><Link to="/store">← Back to marketplace</Link><article className="product-detail"><img src={localProductImage(data)} alt={data.name} onError={e=>{e.currentTarget.src="/images/fallback.svg"}}/><div><p className="eyebrow">{data.category||"Farm fresh"}</p><h1>{data.name}</h1><p>{data.description||"Freshly offered by a local grower."}</p>{data.farmer_name&&<p>Grown by {data.farmer_name}</p>}<p className="product-price">₹{Number(data.price).toFixed(2)} <small>/ {data.unit||"kg"}</small></p><p className="status-pill">Available now</p><div><button className="primary-button" onClick={add}>Add to cart</button> <Link to="/cart">View cart ({cart.reduce((n,i)=>n+(Number(i.qty)||0),0)})</Link></div></div></article></section>}
+import { useEffect, useState } from "react";
+import { Link, useParams } from "react-router-dom";
+import { getProduct, getProductOffers } from "./api";
+import { localProductImage } from "./productImages";
+import { priceLabel } from "./marketplaceModel";
+
+export default function ProductDetail({ cart, setCart }) {
+  const { id } = useParams();
+  const [data, setData] = useState(null), [error, setError] = useState(null);
+  const [offers, setOffers] = useState(null), [offerError, setOfferError] = useState(null);
+  const productId = data?.id;
+
+  useEffect(() => {
+    let active = true;
+    getProduct(id).then((result) => {
+      if (!active) return;
+      setData(result.product);
+      setError(null);
+    }).catch((requestError) => {
+      if (!active) return;
+      setData(null);
+      setError({ productId: id, message: requestError.message || "Unable to load product" });
+    });
+    return () => { active = false; };
+  }, [id]);
+
+  useEffect(() => {
+    if (!productId) return undefined;
+    let active = true;
+    getProductOffers(productId).then((result) => {
+      if (active) setOffers({ productId, result });
+    }).catch((requestError) => {
+      if (active) setOfferError({ productId, message: requestError.message || "Price comparison is unavailable" });
+    });
+    return () => { active = false; };
+  }, [productId]);
+
+  function add() {
+    setCart((current) => {
+      const found = current.find((item) => Number(item.productId ?? item.id) === data.id);
+      return found
+        ? current.map((item) => Number(item.productId ?? item.id) === data.id ? { ...item, qty: (Number(item.qty) || 0) + 1 } : item)
+        : [...current, { productId: data.id, name: data.name, price: data.price, image: data.image, qty: 1 }];
+    });
+  }
+
+  const currentProduct = data && String(data.id) === String(id) ? data : null;
+  const currentError = error?.productId === id ? error.message : "";
+
+  if (!currentProduct && !currentError) return <p className="page-state" role="status">Loading product…</p>;
+  if (currentError || !currentProduct) return <section className="content-page"><p className="state-error" role="alert">{currentError || "Product not found"}</p><Link to="/store">Back to marketplace</Link></section>;
+
+  const currentOffers = offers?.productId === currentProduct.id ? offers.result : null;
+  const currentOfferError = offerError?.productId === currentProduct.id ? offerError.message : "";
+  const otherFarmers = currentOffers?.offers?.filter((offer) => offer.product_id !== currentProduct.id) || [];
+
+  return <section className="content-page">
+    <Link to="/store">← Back to marketplace</Link>
+    <article className="product-detail">
+      <img src={localProductImage(currentProduct)} alt={currentProduct.name} onError={(event) => { event.currentTarget.src = "/images/fallback.svg"; }} />
+      <div>
+        <p className="eyebrow">{currentProduct.category || "Farm fresh"}</p>
+        <h1>{currentProduct.name}</h1>
+        <p>{currentProduct.description || "Freshly offered by a local grower."}</p>
+        {currentProduct.farmer_name && <p>Grown by {currentProduct.farmer_name}</p>}
+        <p className="product-price">₹{Number(currentProduct.price).toFixed(2)} <small>/ {currentProduct.unit || "kg"}</small></p>
+        <p className="status-pill">Available now</p>
+        <div><button className="primary-button" onClick={add}>Add to cart</button> <Link to="/cart">View cart ({cart.reduce((n, item) => n + (Number(item.qty) || 0), 0)})</Link></div>
+      </div>
+    </article>
+
+    <section className="detail-comparison" aria-labelledby="comparison-heading">
+      <h2 id="comparison-heading">Compare prices from other farmers</h2>
+      {!currentOffers && !currentOfferError && <p className="muted" role="status">Loading comparable offers…</p>}
+      {currentOfferError && <p className="muted">{currentOfferError}. The listed price above is still the current marketplace price.</p>}
+      {currentOffers && <>
+        <p className="muted">Same product name, category and unit: {currentOffers.comparison.name} · per {currentOffers.comparison.unit}. {currentOffers.comparison.farmer_count} {currentOffers.comparison.farmer_count === 1 ? "farmer" : "farmers"} currently offer it.</p>
+        {currentOffers.offers_truncated && <p className="farmer-notice" role="status">This comparison reached its safety bound. Additional offers may exist; narrow the search from the comparison page to see them.</p>}
+        {otherFarmers.length === 0 ? <p className="empty-state">No other farmer currently offers this exact product and unit. Similar names or different units are not treated as equivalent.</p> : <div className="offer-table-wrap"><table className="offer-table"><caption className="sr-only">Comparable offers for {currentOffers.comparison.name}</caption><thead><tr><th scope="col">Farmer</th><th scope="col">Price</th><th scope="col">Stock</th><th scope="col"><span className="sr-only">Product</span></th></tr></thead><tbody>{currentOffers.offers.map((offer) => <tr key={offer.product_id} className={offer.is_cheapest ? "cheapest-row" : ""}><td>{offer.farmer_name || "Farmer"}{offer.product_id === currentProduct.id ? " (this listing)" : ""}</td><td>{priceLabel(offer.price, offer.unit)}{offer.is_cheapest && <span className="cheapest-pill">Cheapest</span>}</td><td>{offer.quantity} {offer.unit}</td><td>{offer.product_id === currentProduct.id ? <Link to={`/products/${offer.product_id}`} aria-current="page">This product</Link> : <Link to={`/products/${offer.product_id}`}>View product</Link>}</td></tr>)}</tbody></table></div>}
+      </>}
+    </section>
+  </section>;
+}

@@ -40,7 +40,9 @@ function securityHeaders() {
     "X-Frame-Options": "DENY",
     "Referrer-Policy": "strict-origin-when-cross-origin",
     "Cross-Origin-Opener-Policy": "same-origin",
-    "Permissions-Policy": "camera=(), microphone=(), geolocation=()",
+    // Geolocation is opt-in per search on the nearby-farmers page. It is restricted to this
+    // origin and never granted to embedded frames, camera or microphone.
+    "Permissions-Policy": "camera=(), microphone=(), geolocation=(self)",
     "Content-Security-Policy": [
       "default-src 'self'",
       ["img-src", "'self'", "data:", "blob:", ...IMG_SRC.split(",").map((value) => value.trim()).filter(Boolean)].join(" "),

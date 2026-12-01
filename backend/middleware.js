@@ -15,6 +15,76 @@ function createAuthMiddleware(db, secret) {
 }
 function requireRoles(...roles) { return (req,res,next)=>req.user&&roles.includes(req.user.role)?next():res.status(403).json({error:"Insufficient permissions"}); }
 const requireAdmin=requireRoles("admin");
-function createRateLimiter({windowMs,max}) { const buckets=new Map(); const cleanup=setInterval(()=>{const now=Date.now();for(const [key,value] of buckets)if(value.resetAt<=now)buckets.delete(key);},Math.max(1000,Math.min(windowMs,60000)));cleanup.unref?.();return(req,res,next)=>{const now=Date.now(),key=req.ip||req.socket.remoteAddress||"unknown";let b=buckets.get(key);if(!b||b.resetAt<=now)buckets.set(key,b={count:0,resetAt:now+windowMs});b.count++;res.set("RateLimit-Limit",String(max));res.set("RateLimit-Remaining",String(Math.max(0,max-b.count)));if(b.count>max){res.set("Retry-After",String(Math.ceil((b.resetAt-now)/1000)));return res.status(429).json({error:"Too many authentication attempts. Try again later."});}return next();}; }
+function createRateLimiter({ windowMs, max, globalMax, message = "Too many requests. Try again later.", now = Date.now, maxBuckets = 10000 }) {
+  if (!Number.isSafeInteger(max) || max < 1) throw new Error("The rate limit needs a positive maximum.");
+  if (!Number.isSafeInteger(windowMs) || windowMs < 1000) throw new Error("The rate limit needs a window of at least one second.");
+  if (globalMax !== undefined && (!Number.isSafeInteger(globalMax) || globalMax < 1)) throw new Error("The global rate limit needs a positive maximum.");
+  // The limiter is process-local. maxBuckets bounds memory under high-cardinality client
+  // traffic. Expired buckets are pruned first. If the table is still full, new clients are
+  // rejected (fail closed) instead of evicting active buckets, which would reset their
+  // counters and accidentally grant unlimited requests. An optional aggregate cap also
+  // limits public workloads that arrive from many distinct client IPs.
+  const capacity = Number.isSafeInteger(maxBuckets) && maxBuckets > 0 ? maxBuckets : 10000;
+  const buckets = new Map();
+  const cleanupInterval = Math.max(1000, Math.min(windowMs, 60000));
+  let globalBucket = null;
+  function pruneExpired(current) {
+    for (const [key, value] of buckets) if (value.resetAt <= current) buckets.delete(key);
+  }
+  function retryAfter(current) {
+    let earliestReset = Infinity;
+    for (const bucket of buckets.values()) earliestReset = Math.min(earliestReset, bucket.resetAt);
+    return String(Math.max(1, Math.ceil(((Number.isFinite(earliestReset) ? earliestReset : current + windowMs) - current) / 1000)));
+  }
+  const cleanup = setInterval(() => pruneExpired(now()), cleanupInterval);
+  cleanup.unref?.();
+  function limiter(req, res, next) {
+    const current = now();
+    const key = req.ip || req.socket.remoteAddress || "unknown";
+    let bucket = buckets.get(key);
+    if (bucket && bucket.resetAt <= current) {
+      buckets.delete(key);
+      bucket = null;
+    }
+    if (bucket && bucket.count >= max) {
+      res.set("RateLimit-Limit", String(max));
+      res.set("RateLimit-Remaining", "0");
+      res.set("Retry-After", String(Math.max(1, Math.ceil((bucket.resetAt - current) / 1000))));
+      return res.status(429).json({ error: message });
+    }
+    if (!bucket) {
+      if (!bucket && buckets.size >= capacity) {
+        pruneExpired(current);
+        if (buckets.size >= capacity) {
+          res.set("RateLimit-Limit", String(max));
+          res.set("RateLimit-Remaining", "0");
+          res.set("Retry-After", retryAfter(current));
+          return res.status(429).json({ error: message });
+        }
+      }
+    }
+    if (globalMax !== undefined) {
+      if (!globalBucket || globalBucket.resetAt <= current) globalBucket = { count: 0, resetAt: current + windowMs };
+      if (globalBucket.count >= globalMax) {
+        res.set("RateLimit-Limit", String(globalMax));
+        res.set("RateLimit-Remaining", "0");
+        res.set("Retry-After", String(Math.max(1, Math.ceil((globalBucket.resetAt - current) / 1000))));
+        return res.status(429).json({ error: message });
+      }
+    }
+    if (!bucket) {
+      bucket = { count: 0, resetAt: current + windowMs };
+      buckets.set(key, bucket);
+    }
+    if (globalMax !== undefined) globalBucket.count += 1;
+    bucket.count += 1;
+    res.set("RateLimit-Limit", String(max));
+    res.set("RateLimit-Remaining", String(Math.max(0, max - bucket.count)));
+    return next();
+  }
+  limiter.bucketCount = () => buckets.size;
+  limiter.maxBuckets = capacity;
+  return limiter;
+}
 function safeErrorHandler(error,req,res,_next) { if(res.headersSent)return;if(error?.type==="entity.parse.failed"||error?.type==="entity.too.large")return res.status(error.type==="entity.too.large"?413:400).json({error:error.type==="entity.too.large"?"Request body is too large":"Malformed JSON request"});if(error?.message==="CORS origin denied")return res.status(403).json({error:"Origin not allowed"});return res.status(500).json({error:"Internal server error"}); }
 module.exports={createAuthMiddleware,requireAdmin,requireRoles,createRateLimiter,safeErrorHandler};

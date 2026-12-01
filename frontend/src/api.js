@@ -230,6 +230,10 @@ export const getAdminFarmerApplications = (params = {}) => {
 export const getAdminFarmerApplication = id => apiRequest(`/admin/farmer-applications/${encodeURIComponent(id)}`);
 export const reviewFarmerApplication = (id, action, feedback = "") => apiRequest(`/admin/farmer-applications/${encodeURIComponent(id)}/${action}`, { method: "POST", body: json(feedback ? { feedback } : {}) });
 export const getAdminStats = () => apiRequest("/admin/stats");
+export const getNearbyFarmers = (params = {}) => { const query = new URLSearchParams(Object.entries(params).filter(([, value]) => value !== undefined && value !== "")); return apiRequest(`/marketplace/farmers${query.size ? `?${query}` : ""}`, { auth: false }); };
+export const updateDirectoryVisibility = directoryConsent => apiRequest("/farmer-applications/me/directory-visibility", { method: "PATCH", body: json({ directory_consent: Boolean(directoryConsent) }) });
+export const getPriceComparison = (params = {}) => { const query = new URLSearchParams(Object.entries(params).filter(([, value]) => value !== undefined && value !== "")); return apiRequest(`/marketplace/price-comparison${query.size ? `?${query}` : ""}`, { auth: false }); };
+export const getProductOffers = (id, params = {}) => { const query = new URLSearchParams(Object.entries(params).filter(([, value]) => value !== undefined && value !== "")); return apiRequest(`/marketplace/products/${encodeURIComponent(id)}/offers${query.size ? `?${query}` : ""}`, { auth: false }); };
 export const getReviews = id => apiRequest(`/products/${encodeURIComponent(id)}/reviews`, {
   auth: false
 });

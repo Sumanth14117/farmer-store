@@ -41,6 +41,18 @@ const reviewRateLimitMax = boundedInteger("REVIEW_RATE_LIMIT_MAX", 10, 1, 10000)
 const reviewRateLimitWindowMs = boundedInteger("REVIEW_RATE_LIMIT_WINDOW_MS", 60 * 60 * 1000, 1000, 24 * 60 * 60 * 1000);
 const productWriteRateLimitMax = boundedInteger("PRODUCT_WRITE_RATE_LIMIT_MAX", 60, 1, 10000);
 const productWriteRateLimitWindowMs = boundedInteger("PRODUCT_WRITE_RATE_LIMIT_WINDOW_MS", 60 * 60 * 1000, 1000, 24 * 60 * 60 * 1000);
+// All authenticated farmer-application changes share one per-user bucket so callers
+// cannot avoid throttling by switching between create, submit and consent routes.
+const farmerApplicationWriteRateLimitMax = boundedInteger("FARMER_APPLICATION_WRITE_RATE_LIMIT_MAX", 20, 1, 10000);
+const farmerApplicationWriteRateLimitWindowMs = boundedInteger("FARMER_APPLICATION_WRITE_RATE_LIMIT_WINDOW_MS", 15 * 60 * 1000, 1000, 24 * 60 * 60 * 1000);
+// Public marketplace reads are cheap individually but can become catalogue scans. Keep the
+// default generous enough for normal browsing and configurable for deployment tuning.
+const marketplaceReadRateLimitMax = boundedInteger("MARKETPLACE_READ_RATE_LIMIT_MAX", 120, 1, 100000);
+const marketplaceReadRateLimitWindowMs = boundedInteger("MARKETPLACE_READ_RATE_LIMIT_WINDOW_MS", 60 * 1000, 1000, 24 * 60 * 60 * 1000);
+const marketplaceReadGlobalRateLimitMax = boundedInteger("MARKETPLACE_READ_RATE_LIMIT_GLOBAL_MAX", 12000, 1, 1000000);
+// Process-local bucket storage is bounded to avoid unbounded memory under high-cardinality
+// client-IP traffic. When full, new clients are rejected until expired buckets are pruned.
+const rateLimitMaxBuckets = boundedInteger("RATE_LIMIT_MAX_BUCKETS", 10000, 100, 1000000);
 module.exports = Object.freeze({
   jwtSecret,
   port: Number(process.env.PORT || 4000),
@@ -69,4 +81,10 @@ module.exports = Object.freeze({
   reviewRateLimitWindowMs,
   productWriteRateLimitMax,
   productWriteRateLimitWindowMs,
+  farmerApplicationWriteRateLimitMax,
+  farmerApplicationWriteRateLimitWindowMs,
+  marketplaceReadRateLimitMax,
+  marketplaceReadRateLimitWindowMs,
+  marketplaceReadGlobalRateLimitMax,
+  rateLimitMaxBuckets,
 });

@@ -1,6 +1,6 @@
-# Farmer Store 2.0 — M4 Product Management, Moderation and Release Preparation
+# Farmer Store 2.0 - M4 Product Management and M5.2 Locality Discovery
 
-A React and Express agricultural marketplace backed by SQLite. M4 completes farmer product management with admin moderation, server-authoritative inventory and checkout, hardened product image storage, and separate development and production deployment topologies while preserving existing marketplace records.
+A React and Express agricultural marketplace backed by SQLite. M4 completes farmer product management with admin moderation, server-authoritative inventory and checkout, hardened product image storage, and separate development and production deployment topologies while preserving existing marketplace records. M5.2 adds privacy-preserving locality/PIN farmer discovery and server-authoritative product price comparison on top of those records, with directory consent, bounded public reads and no public coordinate or distance oracle.
 
 ## Architecture
 
@@ -30,7 +30,9 @@ Copy `backend/.env.example` to `backend/.env` and replace the JWT placeholder wi
 | `CORS_ALLOWED_ORIGINS` | Comma-separated exact browser origins; development defaults to `http://localhost:5173`. |
 | `AUTH_RATE_LIMIT_MAX` | Login/signup requests allowed per IP per window; defaults to `10`. |
 | `AUTH_RATE_LIMIT_WINDOW_MS` | Rate-limit window in milliseconds; defaults to `900000`. |
-| `TRUST_PROXY` | Number of trusted reverse-proxy hops (`0`–`10`) used to resolve the client IP; empty/`0` (default) ignores `X-Forwarded-For`, which is correct for direct connections. Invalid values fail startup. |
+| `RATE_LIMIT_MAX_BUCKETS` | Maximum process-local rate-limit buckets; defaults to `10000` and is bounded to `100`–`1000000`. Expired buckets are pruned. If the table is full, new client keys are rejected rather than evicting active counters. |
+| `MARKETPLACE_READ_RATE_LIMIT_MAX` / `MARKETPLACE_READ_RATE_LIMIT_WINDOW_MS` | Public `/api/marketplace/*` reads allowed per client IP; defaults to `120` per `60000` ms. The production Compose topology forwards both values. |
+| `TRUST_PROXY` | Number of trusted reverse-proxy hops (`0`–`10`) used to resolve the client IP; empty/`0` (default) ignores `X-Forwarded-For`, which is correct for direct connections. Invalid values fail startup. The production Compose topology forwards this value. |
 | `ORDER_RATE_LIMIT_MAX` / `ORDER_RATE_LIMIT_WINDOW_MS` | Checkout requests allowed per authenticated user; defaults to `30` per `300000` ms. |
 | `REVIEW_RATE_LIMIT_MAX` / `REVIEW_RATE_LIMIT_WINDOW_MS` | Review submissions allowed per authenticated customer; defaults to `10` per `3600000` ms. |
 | `PRODUCT_WRITE_RATE_LIMIT_MAX` / `PRODUCT_WRITE_RATE_LIMIT_WINDOW_MS` | Farmer product writes (create, edit, resubmit, archive, image changes) per farmer; defaults to `60` per `3600000` ms. |
@@ -111,7 +113,7 @@ The backend binds to port 4000 and persists the development database through the
 - Database-backed catalogue listing with local image resolution and a fallback image.
 - Server-authoritative order pricing, delivery address persistence, idempotency keys, and owner-scoped order history.
 - Order-backed review creation: a customer can review only an approved, non-archived product that appears in one of their own orders; duplicates are rejected by the application and by a database unique index.
-- CORS allow-list, IP-based authentication limits, per-user checkout/review/product-write limits and per-farmer upload rate/quota limits, with explicit `TRUST_PROXY` client-IP resolution.
+- CORS allow-list, IP-based authentication and public-marketplace read limits, per-user checkout/review/product-write limits and per-farmer upload rate/quota limits, with explicit `TRUST_PROXY` client-IP resolution and bounded process-local limiter storage.
 - Farmer ownership, moderation, inventory, image and resubmission coverage in the backend test suite.
 
 ## Known limitations
@@ -119,7 +121,7 @@ The backend binds to port 4000 and persists the development database through the
 - No email verification, password-reset email or review notifications, payment gateway, delivery assignment/tracking, coupon management, managed external image hosting, or AI features. Product image upload is implemented with local storage.
 - Existing access JWTs from M1 do not contain a server session ID and are rejected after the upgrade; users sign in again with their existing password, with no password reset required.
 - Google OAuth has only been verified with a mocked identity provider in tests; configure Google credentials and perform a live OAuth check before launch.
-- All rate limits (authentication by client IP, checkout/reviews/product writes by authenticated user) are in-memory and per process; multiple backend replicas each enforce their own windows. A shared limiter is required before horizontal scaling.
+- All rate limits (authentication/public marketplace reads by client IP, checkout/reviews/product writes by authenticated user) are in-memory and per process; multiple backend replicas each enforce their own windows. `RATE_LIMIT_MAX_BUCKETS` bounds process memory, but a shared limiter is still required before horizontal scaling.
 - Reviews are **order-backed**, not fulfilment-verified: the schema records that an order was placed but has no payment, delivery or completion state, so a review proves an order exists, not that it was delivered.
 - Frontend product imagery is a set of project-created SVG illustrations with no third-party photographs; see [docs/ASSET_LICENSES.md](docs/ASSET_LICENSES.md). The original project source code and original SVG artwork are licensed under the MIT License (see [`LICENSE`](LICENSE)); third-party dependencies keep their own licences.
 - SQLite remains suitable for the current single-node deployment shape; a managed database may be needed as marketplace traffic and write concurrency grow.
@@ -449,7 +451,7 @@ npm run build
 npm audit --audit-level=low
 ```
 
-Browser workflows (builds the SPA, starts an isolated backend with a disposable database and upload directory, and drives the locally installed Chrome through nine farmer/admin/customer flows):
+Browser workflows (builds the SPA, starts an isolated backend with a disposable database and upload directory, and drives the locally installed Chrome through eleven farmer/admin/customer flows):
 
 ```bash
 cd e2e
@@ -510,3 +512,74 @@ All buckets are process-local, so these are per-instance limits. Limits are deli
 - Review eligibility is order-backed only; there is no payment or delivery state, so a review does not prove the product was received.
 - Trusted-proxy configuration is a static hop count per deployment; changing the topology requires restarting the backend with the correct `TRUST_PROXY` value.
 - Licensing: original project source code and original SVG assets are MIT-licensed ([`LICENSE`](LICENSE)). Third-party dependencies, external services and user-uploaded content are outside that licence and keep their own applicable terms. All distributed frontend images are project-created SVGs (`ORIGINAL`).
+
+## M5.2 locality discovery and price comparison
+
+M5.2 is an additive privacy and usability remediation built on the existing M3 farmer applications and M4 product listings. Customer discovery and comparison remain read-only; the only new write remains the owner-scoped farmer directory-visibility setting. M5.2 removes the public coordinate/distance oracle, applies discovery and comparison filters in SQL before bounded scans, normalizes incoming and stored product search keys without rewriting names, and resets directory consent when a rejected application is reopened.
+
+### Nearby farmers
+
+`GET /api/marketplace/farmers` requires a `location` (city, locality or six-digit PIN) and accepts `sort` (`proximity`, `name`, `newest`), `limit` and `offset`. Coordinate and distance parameters are rejected:
+
+- `latitude`, `longitude`, `maxDistanceBand`, `maxDistanceKm`, `distance` and `sort=distance` return `400` before any farm data is read.
+- Unknown query parameters return `400`.
+- The response shape is `{ farmers, total, limit, offset, mode: "locality", sorting, location_query, distance_available: false, notes }`.
+- Farmer location data is read only from **approved** farmer applications on **active** farmer accounts whose owner explicitly enabled public directory visibility. Only farms with at least one approved, available, in-stock, non-archived product are listed.
+- Locality searches match the public city/village, district or state; a six-digit PIN matches the public PIN exactly. `proximity.match` is `pincode`, `city`, `district` or `state`, with a human label such as `Same city or village`. This is an administrative-area match, not a measured distance.
+- Search and geographic constraints are applied in SQL before `LIMIT`/`OFFSET` and before the count. A narrow locality/PIN search therefore works when the public directory contains more than 2,000 consented farms, and `total` is the exact filtered count rather than a capped candidate count.
+- `location_basis` reports which public application field supplied the displayed location (`pincode`, `city`, `district`, `state` or `none`). Farmer coordinates are never selected, returned, accepted or used to sort.
+- Public fields are limited to farm display name, city/village, district, state, PIN code, `proximity`, product count and up to three visible product links. Street address, phone, email, latitude and longitude are never returned.
+- The endpoint is read-only (`GET`); unsupported methods fall through to the JSON 404. Every SQL value is bound as a parameter.
+
+### Public directory consent
+
+- The farmer application review step contains a required, unchecked consent checkbox. It explains that consent publishes the farm name, city/village, district, state and PIN code, and that street address, phone, email and exact coordinates are not displayed.
+- The server requires `directory_consent === 1` at submission; React validation is not trusted.
+- Migration 10 adds `directory_consent` (default 0) and `directory_consent_updated_at` to `farmer_applications`. Every existing farmer defaults to private, and the migration does not publish any existing application.
+- Reopening a **rejected** application with `POST /api/farmer-applications/` forces `directory_consent = 0`, clears `directory_consent_updated_at`, and records an immutable `reopened` event with the previous and new consent values. Client-supplied consent is ignored during this transition. The response includes `consent_reset: true`.
+- The farmer must explicitly accept consent again with `PATCH /api/farmer-applications/me` (for a draft) or `PATCH /api/farmer-applications/me/directory-visibility` (for an approved farmer). Submission without renewed consent returns `400` with `fields: ["public directory consent"]`.
+- Approved farmers can opt in or out from **Become a Farmer / Farmer status** using `PATCH /api/farmer-applications/me/directory-visibility` with `{ "directory_consent": true|false }`. The endpoint is authenticated, scoped to the owner's application, records a timestamp and an immutable application event, and returns 409 for non-approved farmers.
+- Opt-out removes the farm from discovery on the next request. It does not delete the account, application or products, and product listings remain available in the normal marketplace.
+- Consent metadata is not included in public marketplace responses.
+
+### Price comparison
+
+`GET /api/marketplace/price-comparison` (`q`, `sort`, `limit`, `offset`) and `GET /api/marketplace/products/:id/offers` return comparable offers from visible marketplace listings.
+
+- Offers are grouped only when the normalized product **name, category and unit** are identical. Similar names such as `Tomato` and `Tomatoes` remain separate, and different units are never converted or mixed.
+- Product-specific identity filters are applied in SQL **before** the bounded 5,000-row offer scan. More than 5,005 cheaper unrelated offers therefore cannot starve the requested product's comparison group.
+- The general comparison search filter is also applied in SQL before the bounded scan. The response includes `offers_truncated`, `total_is_lower_bound`, `offer_scan_limit` and `normalization` so a capped scan is never presented as an exact total. Each group returns at most 25 offers; the cheapest offer is calculated before pagination/truncation.
+- `GET /api/marketplace/products/:id/offers` returns `{ comparison, offers, total, limit, offset, offers_truncated, offer_scan_limit, matching }`; `comparison` contains `offer_count`, `offers_returned_total`, `farmer_count`, `farmer_count_is_lower_bound`, `cheapest_product_id` and `cheapest_price`.
+- Every offer shows product, farmer, price, unit and available quantity. Offers are sorted by price ascending and the lowest price is marked `is_cheapest`.
+- Prices and availability are read from SQLite (`price_minor`, `available`, `quantity`); request parameters cannot supply or override a price.
+- Pending, rejected, archived, out-of-stock and suspended-farmer listings are excluded. A hidden or unknown product returns 404 from the offers endpoint instead of revealing its existence.
+- Incoming and stored product comparison keys are NFKC-normalized, trimmed, whitespace-collapsed and locale-lowercased in JavaScript; originals are preserved. This supports the tested scripts and compatibility forms, but is not a claim of full Unicode caseless matching.
+- Ordering is deterministic: SQL orders by price/product or updated time, and JavaScript sorts add farm name, user ID, category, unit and identity tie-breakers.
+- The endpoints are read-only (`GET`); unsupported methods fall through to the JSON 404. All inputs are validated and every SQL value is bound as a parameter.
+
+### Public read rate limit
+
+`/api/marketplace/*` uses the existing process-local IP rate limiter before the router. Defaults are 120 requests per 60 seconds per IP, configurable with `MARKETPLACE_READ_RATE_LIMIT_MAX` and `MARKETPLACE_READ_RATE_LIMIT_WINDOW_MS`, plus a 12,000-request aggregate cap per window across client IPs, configurable with `MARKETPLACE_READ_RATE_LIMIT_GLOBAL_MAX`. The aggregate cap prevents IP rotation from bypassing all throttling on a single backend process. Requests over either limit receive `429`, a safe JSON error, `RateLimit-Limit`, `RateLimit-Remaining` and `Retry-After`. `req.ip` respects the existing `TRUST_PROXY` deployment setting; forwarded headers are ignored unless the configured proxy hop count makes them trustworthy.
+
+Limiter storage is bounded by `RATE_LIMIT_MAX_BUCKETS` (default 10,000). Expired buckets are pruned. When the table is full and no bucket has expired, a new client key is rejected with `429` rather than evicting an active bucket. This fails closed under high-cardinality traffic and preserves per-IP counting. Both per-IP and aggregate marketplace limits are process-local; multi-replica deployments require shared coordination. Production Compose forwards `TRUST_PROXY`, `RATE_LIMIT_MAX_BUCKETS`, and the marketplace rate-limit settings.
+
+### Farmer application write rate limit
+
+Authenticated applicant changes and admin review actions share one bounded, process-local write limiter keyed by the authenticated user ID. Creation/reopening, application edits, submission, directory opt-in/out, and admin approval/rejection/changes-requested actions all consume the same per-user quota, preventing route switching from resetting the allowance. Defaults are 20 writes per 15 minutes; deployments can tune `FARMER_APPLICATION_WRITE_RATE_LIMIT_MAX` and `FARMER_APPLICATION_WRITE_RATE_LIMIT_WINDOW_MS`. Over-limit requests return `429` with `RateLimit-Limit`, `RateLimit-Remaining` and `Retry-After`. Authentication and role checks run before this limiter, and read-only application views are not throttled. Storage uses the bounded `RATE_LIMIT_MAX_BUCKETS` capacity and rejects new keys rather than evicting active counters. Like the marketplace limiter, it is process-local; multi-replica deployments require shared coordination.
+
+### M5.2 data and tests
+
+Migration 11 additively stores derived normalized product-name and unit keys and indexes comparison identity; existing product names and units are not rewritten. Existing rows are backfilled in bounded batches. Migration 9 adds lookup indexes; migration 10 adds directory consent with existing applications private by default. Migration tests cover fresh databases, upgrades through migration 11, and rollback for migrations 10 and 11, plus the M3 backup path when configured, with `integrity_check` and `foreign_key_check`.
+
+The customer UI includes **Nearby farmers** (`/nearby`) and **Compare prices** (`/compare`), plus a comparable-offers table on product detail. Discovery uses a typed city/locality or PIN and does not request browser geolocation; no customer coordinates are stored. Loading, error, empty and result states are implemented, the form and cards are responsive without horizontal page overflow, and truncated comparison scans display an explicit lower-bound warning.
+
+M5.2 tests cover coordinate/distance rejection, repeated directional and binary-search probes across caller-supplied IP values, public response privacy, Unicode place validation, locality/PIN matching, directory consent enforcement, rejected-application consent reset and renewed submission, owner-scoped consent edits, narrow discovery against more than 2,000 consented farms, offer survival with more than 5,005 cheaper unrelated products, capped-scan lower-bound metadata, Unicode/whitespace search normalization including case-variant Cyrillic and full-width stored names, bounded limiter storage, expiry, active-bucket preservation and rate-limit headers. The browser suite remains eleven workflows and asserts coordinate-probe rejection, locality/PIN discovery, proximity wording and the absence of farm coordinates.
+
+### M5.2 limitations
+
+- There is no geocoding service: a typed place is matched against public farmer application text and is never converted into coordinates. Locality matching can return a broader district/state match; the `proximity` label tells the caller which administrative area matched.
+- SQLite's `lower()` is ASCII-only. Incoming search text is NFKC-normalized, trimmed, whitespace-collapsed and ASCII-case-folded, and stored names are not rewritten. Compatibility variants that exist only in the stored name, or non-ASCII case differences, may not match. A normalized-name column would require a future migration and backfill.
+- The 5,000-row offer scan is a safety bound, not a claim of unlimited scale. When it is reached, `offers_truncated` and `total_is_lower_bound` are true and the total is a lower bound; each group is also capped at 25 offers. This is appropriate for the current single-node SQLite deployment.
+- Rate-limit state is process-local. A multi-replica deployment needs a shared limiter. The bounded bucket table fails closed when full, so a legitimate new client can receive `429` until an existing bucket expires.
+- Discovery still reveals the public administrative area voluntarily published by a consented farmer and the existence/count of visible products. It does not reveal coordinates, street addresses, contact details or exact distances.
+- No customer location is persisted; repeat visits require entering the locality or PIN again.

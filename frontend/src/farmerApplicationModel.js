@@ -9,7 +9,7 @@ export const emptyFarmerApplication = {
   farm_name: "", full_name: "", contact_phone: "", farm_description: "", farm_address: "",
   state: "", district: "", city_village: "", pincode: "", latitude: "", longitude: "",
   farming_type: "", primary_crops: "", additional_crop_info: "", farm_size: "",
-  farm_size_unit: "", years_experience: "", farming_practices: "",
+  farm_size_unit: "", years_experience: "", farming_practices: "", directory_consent: false,
 };
 export function validateFarmerApplication(values) {
   const required = ["farm_name", "full_name", "contact_phone", "farm_description", "farm_address", "state", "district", "city_village", "pincode", "farming_type", "primary_crops", "farm_size", "farm_size_unit", "years_experience", "farming_practices"];
@@ -26,10 +26,11 @@ export function validateFarmerApplication(values) {
   if (latEmpty !== lonEmpty) errors.latitude = "Enter both coordinates or leave both blank";
   if (!latEmpty && (!Number.isFinite(Number(values.latitude)) || Number(values.latitude) < -90 || Number(values.latitude) > 90)) errors.latitude = "Latitude must be between -90 and 90";
   if (!lonEmpty && (!Number.isFinite(Number(values.longitude)) || Number(values.longitude) < -180 || Number(values.longitude) > 180)) errors.longitude = "Longitude must be between -180 and 180";
+  if (values.directory_consent !== true) errors.directory_consent = "Consent is required to publish a public directory listing";
   return errors;
 }
 export function applicationPayload(values) {
-  return { ...values, latitude: values.latitude === "" ? null : Number(values.latitude), longitude: values.longitude === "" ? null : Number(values.longitude), farm_size: values.farm_size === "" ? null : Number(values.farm_size), years_experience: values.years_experience === "" ? null : Number(values.years_experience), farming_type: values.farming_type || null, farm_size_unit: values.farm_size_unit || null };
+  return { ...values, directory_consent: values.directory_consent === true, latitude: values.latitude === "" ? null : Number(values.latitude), longitude: values.longitude === "" ? null : Number(values.longitude), farm_size: values.farm_size === "" ? null : Number(values.farm_size), years_experience: values.years_experience === "" ? null : Number(values.years_experience), farming_type: values.farming_type || null, farm_size_unit: values.farm_size_unit || null };
 }
 export const applicationStatusLabel = status => ({ draft: "Draft", pending: "Pending review", needs_changes: "Changes requested", approved: "Approved", rejected: "Rejected" }[status] || "Not started");
 export const applicationNextStep = status => ({ draft: "Complete the form and submit it for administrator review.", pending: "Your application is with an administrator. Your customer access remains unchanged until approval.", needs_changes: "Review the administrator feedback, update your application, then submit it again.", approved: "Farmer access is active. Sign in again if your current session was open during approval.", rejected: "Your application was not approved. Read the reason below; you may start a new revision." }[status] || "Start an application to request farmer verification.");

@@ -25,6 +25,7 @@ function createReviewRouter({ db, auth }) {
     name: "review",
     max: config.reviewRateLimitMax,
     windowMs: config.reviewRateLimitWindowMs,
+    maxBuckets: config.rateLimitMaxBuckets,
   });
   router.get("/", async (req, res) => {
     const productId = Number(req.params.productId);

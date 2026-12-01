@@ -90,6 +90,6 @@ jobs:
         run: npm ci
       # The suite drives the system Chrome that GitHub's ubuntu-latest image provides; no
       # Google OAuth credentials are required and the backend uses a disposable database.
-      - name: Run the nine browser workflows
+      - name: Run the browser workflows
         working-directory: e2e
         run: npm test

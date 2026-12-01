@@ -190,3 +190,41 @@ input, textarea, select { width: 100%; border: 1px solid #cbd6ca; border-radius:
 .dashboard-actions { display:flex; flex-wrap:wrap; gap:10px; }
 @media(max-width:1000px){.market-filters{grid-template-columns:repeat(3,minmax(130px,1fr))}.admin-product-layout{grid-template-columns:1fr}}
 @media(max-width:700px){.market-filters{grid-template-columns:1fr 1fr}.market-filters label:first-child{grid-column:1/-1}.product-detail{grid-template-columns:1fr}.admin-products .farmer-detail-list{grid-template-columns:1fr}.inline-category-form{align-items:stretch;flex-direction:column}.category-row{grid-template-columns:1fr auto}.category-row button{grid-column:1/-1;justify-self:start}.action-cell{min-width:138px}}
+
+/* M5 nearby farmer discovery and price comparison */
+.discovery-page, .compare-page { max-width: 1120px; }
+.discovery-form { display:grid; grid-template-columns:minmax(220px,1.5fr) minmax(180px,.8fr) auto; align-items:end; gap:14px; margin:20px 0 12px; padding:16px; border:1px solid #e0e7de; border-radius:14px; background:#fff; }
+.discovery-form label, .compare-form label { display:grid; gap:6px; color:#34483a; font-size:.86rem; font-weight:650; min-width:0; }
+.discovery-actions { display:flex; flex-wrap:wrap; gap:8px; }
+.discovery-actions .primary-button, .discovery-actions .secondary-button { white-space:nowrap; }
+.discovery-privacy { max-width:820px; line-height:1.6; }
+.nearby-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,300px),1fr)); gap:18px; margin-top:20px; }
+.nearby-card { min-width:0; padding:18px; border:1px solid #e0e7de; border-radius:14px; background:#fff; box-shadow:0 5px 18px rgba(32,49,38,.05); }
+.nearby-card h2 { margin-bottom:6px; font-size:1.15rem; overflow-wrap:anywhere; }
+.nearby-card-heading { display:flex; align-items:flex-start; justify-content:space-between; gap:12px; }
+.proximity-badge { flex:0 0 auto; padding:5px 9px; border-radius:99px; font-size:.78rem; font-weight:750; white-space:nowrap; background:#e2f2e4; color:#27643c; }
+.farmer-consent { margin:18px 0; padding:14px; border:1px solid #d8e5d7; border-radius:10px; background:#f7fbf6; }
+.farmer-consent h3 { margin:0 0 8px; }
+.farmer-consent p { max-width:760px; line-height:1.55; }
+.nearby-products { display:grid; gap:8px; margin:14px 0 0; padding:0; list-style:none; }
+.nearby-products li { display:flex; justify-content:space-between; gap:12px; padding-top:8px; border-top:1px solid #edf1eb; font-size:.9rem; min-width:0; }
+.nearby-products a { overflow-wrap:anywhere; }
+.nearby-products span { flex:0 0 auto; color:#27643c; font-weight:700; }
+.compare-form { display:grid; grid-template-columns:minmax(240px,1.6fr) minmax(180px,.8fr) auto; align-items:end; gap:14px; margin:20px 0 10px; padding:16px; border:1px solid #e0e7de; border-radius:14px; background:#fff; }
+.compare-groups { display:grid; gap:18px; margin-top:20px; }
+.compare-card { min-width:0; padding:18px; border:1px solid #e0e7de; border-radius:14px; background:#fff; }
+.compare-card-heading { display:flex; align-items:flex-start; justify-content:space-between; gap:14px; flex-wrap:wrap; }
+.compare-card-heading h2 { margin-bottom:4px; font-size:1.15rem; overflow-wrap:anywhere; }
+.compare-summary { display:flex; align-items:center; gap:10px; flex-wrap:wrap; color:#637066; font-size:.85rem; }
+.cheapest-label { padding:5px 9px; border-radius:99px; background:#e2f2e4; color:#27643c; font-weight:750; }
+.offer-table-wrap { width:100%; max-width:100%; margin-top:14px; overflow-x:auto; }
+.offer-table { width:100%; border-collapse:collapse; font-size:.9rem; }
+.offer-table th, .offer-table td { padding:10px 9px; border-bottom:1px solid #e8ede6; text-align:left; vertical-align:top; }
+.offer-table th { color:#637066; font-size:.76rem; text-transform:uppercase; letter-spacing:.04em; }
+.offer-table tr.cheapest-row { background:#f1f8ef; }
+.cheapest-pill { display:inline-block; margin-left:8px; padding:3px 8px; border-radius:99px; background:#27643c; color:#fff; font-size:.72rem; font-weight:750; }
+.detail-comparison { margin-top:26px; padding:clamp(16px,3vw,24px); border:1px solid #e0e7de; border-radius:14px; background:#fff; }
+.detail-comparison h2 { font-size:1.15rem; }
+.discovery-actions .primary-button, .compare-form .primary-button { min-height:44px; }
+@media (max-width:900px) { .discovery-form, .compare-form { grid-template-columns:1fr 1fr; } .discovery-form label:first-child, .discovery-actions, .compare-form label:first-child { grid-column:1/-1; } .discovery-form .discovery-actions { grid-column:1/-1; } }
+@media (max-width:700px) { .discovery-form, .compare-form { grid-template-columns:1fr; } .discovery-actions .primary-button, .discovery-actions .secondary-button { flex:1 1 100%; } .nearby-card-heading { flex-direction:column; } .proximity-badge { align-self:flex-start; } .offer-table th, .offer-table td { padding:8px 6px; } }
