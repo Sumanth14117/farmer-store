@@ -22,6 +22,7 @@ const { run, get, all, transaction, observeTransactionEnqueues } = require("../s
 let server, base;
 let customer, farmer, other, admin;
 let productId, archivedId;
+let defaultCategoryId;
 
 async function request(url, { token, method = "GET", body, form } = {}) {
   const headers = {};
@@ -51,7 +52,7 @@ function withTimeout(promise, message, ms = 5000) {
 }
 
 async function createProduct(token, overrides = {}) {
-  const body = { name: "Remediation Produce", description: "Freshly harvested", price: 30, unit: "kg", quantity: 5, available: true, location: "Farm" };
+  const body = { name: "Remediation Produce", description: "Freshly harvested", price: 30, unit: "kg", quantity: 5, available: true, location: "Farm", category_id: defaultCategoryId };
   Object.assign(body, overrides);
   const result = await request("/products/farmer", { token, method: "POST", body });
   assert.equal(result.response.status, 201);
@@ -81,6 +82,7 @@ async function orderProduct(token, productId, quantity = 1) {
 
 before(async () => {
   await db.ready;
+  defaultCategoryId = (await get(db, "SELECT id FROM product_categories WHERE active=1 AND parent_id IS NULL ORDER BY id LIMIT 1")).id;
   const app = createApp({ database: db, secret: process.env.JWT_SECRET, allowedOrigins: ["http://localhost:5173"] });
   server = app.listen(0, "127.0.0.1");
   await new Promise((resolve) => server.once("listening", resolve));
@@ -320,7 +322,7 @@ test("F-02: upload transaction first is serialized before archive and its file i
   let archivePromise;
   try {
     const png = await sharp({ create: { width: 8, height: 8, channels: 3, background: "#45a66b" } }).png().toBuffer();
-    const form = new FormData(); form.append("image", new Blob([png], { type: "image/png" }), "upload-first.png");
+    const form = new FormData(); form.append("image", new Blob([png], { type: "image/png" }), "upload-first.png"); form.append("rights_confirmed", "true");
     uploadPromise = request(`/products/mine/${id}/images`, { token: farmer.accessToken, method: "POST", form });
     await withTimeout(waitForQueue(1), "upload transaction was not enqueued");
     await withTimeout(insertReached, "upload did not reach its image insert");
@@ -359,7 +361,7 @@ test("F-02: archive transaction first rejects upload and removes its new file", 
   let archivePromise;
   try {
     const png = await sharp({ create: { width: 8, height: 8, channels: 3, background: "#35a76f" } }).png().toBuffer();
-    const form = new FormData(); form.append("image", new Blob([png], { type: "image/png" }), "archive-first.png");
+    const form = new FormData(); form.append("image", new Blob([png], { type: "image/png" }), "archive-first.png"); form.append("rights_confirmed", "true");
     uploadPromise = request(`/products/mine/${id}/images`, { token: farmer.accessToken, method: "POST", form });
     await withTimeout(fileWritten, "image file was not written before the barrier");
     archivePromise = request(`/products/mine/${id}`, { token: farmer.accessToken, method: "DELETE" });
@@ -381,7 +383,7 @@ test("F-02: failed archive transaction keeps image records and files until a com
   const id = await createProduct(farmer.accessToken, { name: "Archive Rollback Probe", quantity: 1 });
   assert.equal((await moderate(id, "approve")).response.status, 200);
   const png = await sharp({ create: { width: 8, height: 8, channels: 3, background: "#267a46" } }).png().toBuffer();
-  const form = new FormData(); form.append("image", new Blob([png], { type: "image/png" }), "rollback.png");
+  const form = new FormData(); form.append("image", new Blob([png], { type: "image/png" }), "rollback.png"); form.append("rights_confirmed", "true");
   const upload = await request(`/products/mine/${id}/images`, { token: farmer.accessToken, method: "POST", form });
   assert.equal(upload.response.status, 201);
   const key = upload.data.image.url.split("/").pop();
@@ -516,13 +518,16 @@ test("F-06: images of non-public listings are not long-lived cached", async () =
   const jpeg = await sharp({ create: { width: 12, height: 12, channels: 3, background: "#123456" } }).jpeg().toBuffer();
   const form = new FormData();
   form.append("image", new Blob([jpeg], { type: "image/jpeg" }), "photo.jpg");
+  form.append("rights_confirmed", "true");
   const upload = await request(`/products/mine/${id}/images`, { token: farmer.accessToken, method: "POST", form });
   assert.equal(upload.response.status, 201);
   const imageUrl = upload.data.image.url;
 
   // Pending product: no long-lived public cache.
   let served = await fetch(`${base.replace(/\/api$/, "")}${imageUrl}`);
-  assert.equal(served.status, 200);
+  assert.equal(served.status, 404, "pending images are not public");
+  served = await fetch(`${base.replace(/\/api$/, "")}${imageUrl}`, { headers: { Authorization: `Bearer ${farmer.accessToken}` } });
+  assert.equal(served.status, 200, "the owner can view pending images");
   assert.equal(served.headers.get("cache-control"), "no-store");
 
   // After approval the same image becomes publicly cacheable.
@@ -538,14 +543,17 @@ test("F-06: images of non-public listings are not long-lived cached", async () =
   assert.equal(served.status, 404);
 });
 
-test("F-06: pending images still load for farmer interfaces", async () => {
+test("F-06: pending images load for their owner but are hidden from anonymous users", async () => {
   const id = await createProduct(farmer.accessToken, { name: "Pending Image Probe", quantity: 1 });
   const png = await sharp({ create: { width: 8, height: 8, channels: 3, background: "#abcdef" } }).png().toBuffer();
   const form = new FormData();
   form.append("image", new Blob([png], { type: "image/png" }), "photo.png");
+  form.append("rights_confirmed", "true");
   const upload = await request(`/products/mine/${id}/images`, { token: farmer.accessToken, method: "POST", form });
   assert.equal(upload.response.status, 201);
-  const served = await fetch(`${base.replace(/\/api$/, "")}${upload.data.image.url}`);
+  const imageUrl = `${base.replace(/\/api$/, "")}${upload.data.image.url}`;
+  assert.equal((await fetch(imageUrl)).status, 404);
+  const served = await fetch(imageUrl, { headers: { Authorization: `Bearer ${farmer.accessToken}` } });
   assert.equal(served.status, 200);
   assert.equal(served.headers.get("content-type"), "image/png");
   assert.equal(served.headers.get("x-content-type-options"), "nosniff");

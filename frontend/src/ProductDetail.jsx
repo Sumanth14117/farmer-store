@@ -1,13 +1,15 @@
 import { useEffect, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import { getProduct, getProductOffers } from "./api";
-import { localProductImage } from "./productImages";
+import { galleryImageUrl, localProductImage } from "./productImages";
+import ImageAttribution from "./ImageAttribution";
 import { priceLabel } from "./marketplaceModel";
 
 export default function ProductDetail({ cart, setCart }) {
   const { id } = useParams();
   const [data, setData] = useState(null), [error, setError] = useState(null);
   const [offers, setOffers] = useState(null), [offerError, setOfferError] = useState(null);
+  const [activeImage, setActiveImage] = useState(0);
   const productId = data?.id;
 
   useEffect(() => {
@@ -15,6 +17,7 @@ export default function ProductDetail({ cart, setCart }) {
     getProduct(id).then((result) => {
       if (!active) return;
       setData(result.product);
+      setActiveImage(Math.max(0, (result.product.images || []).findIndex(image => image.is_primary)));
       setError(null);
     }).catch((requestError) => {
       if (!active) return;
@@ -53,16 +56,23 @@ export default function ProductDetail({ cart, setCart }) {
   const currentOffers = offers?.productId === currentProduct.id ? offers.result : null;
   const currentOfferError = offerError?.productId === currentProduct.id ? offerError.message : "";
   const otherFarmers = currentOffers?.offers?.filter((offer) => offer.product_id !== currentProduct.id) || [];
+  const gallery = currentProduct.images || [];
+  const selectedImage = gallery[activeImage] || currentProduct.primary_image;
 
   return <section className="content-page">
     <Link to="/store">← Back to marketplace</Link>
     <article className="product-detail">
-      <img src={localProductImage(currentProduct)} alt={currentProduct.name} onError={(event) => { event.currentTarget.src = "/images/fallback.svg"; }} />
+      <div className="product-gallery">
+        <img className="product-gallery-main" src={selectedImage ? gallery.length ? galleryImageUrl(selectedImage) : localProductImage(currentProduct) : localProductImage(currentProduct)} alt={`${currentProduct.name}${selectedImage?.alt ? ` — ${selectedImage.alt}` : ""}`} onError={(event) => { event.currentTarget.src = "/images/fallback.svg"; }} />
+        {gallery.length > 1 && <div className="product-gallery-thumbnails" aria-label="Product photographs">{gallery.map((image,index)=><button type="button" className={index===activeImage?"selected":""} key={`${image.source_type}-${image.id}`} onClick={()=>setActiveImage(index)} aria-label={`Show product photograph ${index+1}`} aria-pressed={index===activeImage}><img src={galleryImageUrl(image)} alt="" loading="lazy" onError={event=>{event.currentTarget.src="/images/fallback.svg"}} /></button>)}</div>}
+        <ImageAttribution image={selectedImage || currentProduct.primary_image} />
+      </div>
       <div>
         <p className="eyebrow">{currentProduct.category || "Farm fresh"}</p>
         <h1>{currentProduct.name}</h1>
         <p>{currentProduct.description || "Freshly offered by a local grower."}</p>
         {currentProduct.farmer_name && <p>Grown by {currentProduct.farmer_name}</p>}
+        {Object.keys(currentProduct.attributes || {}).length > 0 && <dl className="product-attributes">{Object.entries(currentProduct.attributes).map(([key,value])=><div key={key}><dt>{currentProduct.category_attribute_schema?.find(field=>field.key===key)?.label||key}</dt><dd>{Array.isArray(value)?value.join(", "):typeof value==="boolean"?value?"Yes":"No":String(value)}</dd></div>)}</dl>}
         <p className="product-price">₹{Number(currentProduct.price).toFixed(2)} <small>/ {currentProduct.unit || "kg"}</small></p>
         <p className="status-pill">Available now</p>
         <div><button className="primary-button" onClick={add}>Add to cart</button> <Link to="/cart">View cart ({cart.reduce((n, item) => n + (Number(item.qty) || 0), 0)})</Link></div>

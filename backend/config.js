@@ -70,6 +70,7 @@ module.exports = Object.freeze({
   googleClientId: process.env.GOOGLE_CLIENT_ID || "",
   googleClientSecret: process.env.GOOGLE_CLIENT_SECRET || "",
   googleCallbackUrl: process.env.GOOGLE_CALLBACK_URL || `http://localhost:${Number(process.env.PORT || 4000)}/api/auth/google/callback`,
+  pexelsApiKey: process.env.PEXELS_API_KEY || "",
   uploadMaxBytesPerFarmer,
   uploadMaxUploadsPerHour,
   uploadMinFreeBytes,

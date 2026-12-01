@@ -41,21 +41,19 @@ export const clearAccessToken = ({
   });
 };
 async function raw(path, options = {}) {
-  const headers = new Headers(options.headers || {});
-  if (options.body && !(options.body instanceof FormData)) headers.set("Content-Type", "application/json");
+  const { responseType, ...fetchOptions } = options;
+  const headers = new Headers(fetchOptions.headers || {});
+  if (fetchOptions.body && !(fetchOptions.body instanceof FormData)) headers.set("Content-Type", "application/json");
   if (accessToken) headers.set("Authorization", `Bearer ${accessToken}`);
-  if (csrfToken && ["POST", "PATCH", "DELETE", "PUT"].includes((options.method || "GET").toUpperCase())) headers.set("X-CSRF-Token", csrfToken);
+  if (csrfToken && ["POST", "PATCH", "DELETE", "PUT"].includes((fetchOptions.method || "GET").toUpperCase())) headers.set("X-CSRF-Token", csrfToken);
   const response = await fetch(`${API_BASE}${path}`, {
-    ...options,
+    ...fetchOptions,
     headers,
     credentials: "include"
   });
   let data = {};
-  try {
-    data = await response.json();
-  } catch {
-    data = {};
-  }
+  if (responseType === "blob" && response.ok) data = await response.blob();
+  else try { data = await response.json(); } catch { data = {}; }
   if (!response.ok) throw new ApiError(data.error || `Request failed (${response.status})`, response.status, data);
   return data;
 }
@@ -96,10 +94,11 @@ export async function apiRequest(path, options = {}) {
   const {
     auth = true,
     retry = true,
+    responseType,
     ...requestOptions
   } = options;
   try {
-    return await raw(path, requestOptions);
+    return await raw(path, { ...requestOptions, responseType });
   } catch (e) {
     if (e.status === 401 && auth && retry && !["/auth/login", "/auth/signup", "/auth/refresh", "/auth/logout", "/auth/csrf"].some(endpoint => path.startsWith(endpoint)) && typeof window !== "undefined") {
       try {
@@ -192,15 +191,17 @@ export const updateAdminStatus = (id, status) => apiRequest(`/admin/users/${id}/
 export const getProducts = (params = {}) => { const query = new URLSearchParams(Object.entries(params).filter(([, value]) => value !== undefined && value !== "")); return apiRequest(`/products${query.size ? `?${query}` : ""}`, { auth: false }); };
 export const getProduct = id => apiRequest(`/products/${encodeURIComponent(id)}`, { auth: false });
 export const getProductCategories = () => apiRequest("/products/categories", { auth: false });
+export const getProductImageBlob = storageKey => apiRequest(`/product-images/${encodeURIComponent(storageKey)}`, { responseType: "blob" });
 export const getMyProducts = (params = {}) => { const query = new URLSearchParams(Object.entries(params).filter(([, value]) => value !== undefined && value !== "")); return apiRequest(`/products/mine${query.size ? `?${query}` : ""}`); };
 export const getMyProduct = id => apiRequest(`/products/mine/${encodeURIComponent(id)}`);
 export const createProduct = body => apiRequest("/products/farmer", { method: "POST", body: json(body) });
 export const updateProduct = (id, body) => apiRequest(`/products/mine/${encodeURIComponent(id)}`, { method: "PATCH", body: json(body) });
 export const deleteProduct = id => apiRequest(`/products/mine/${encodeURIComponent(id)}`, { method: "DELETE" });
 export const resubmitProduct = id => apiRequest(`/products/mine/${encodeURIComponent(id)}/resubmit`, { method: "POST", body: "{}" });
-export const uploadProductImage = (id, file) => { const data = new FormData(); data.append("image", file); return apiRequest(`/products/mine/${encodeURIComponent(id)}/images`, { method: "POST", body: data }); };
-export const removeProductImage = (id, imageId) => apiRequest(`/products/mine/${encodeURIComponent(id)}/images/${encodeURIComponent(imageId)}`, { method: "DELETE" });
-export const setPrimaryProductImage = (id, imageId) => apiRequest(`/products/mine/${encodeURIComponent(id)}/images/${encodeURIComponent(imageId)}/primary`, { method: "PATCH", body: "{}" });
+export const uploadProductImage = (id, file) => { const data = new FormData(); data.append("image", file); data.append("rights_confirmed", "true"); return apiRequest(`/products/mine/${encodeURIComponent(id)}/images`, { method: "POST", body: data }); };
+export const removeProductImage = (id, imageId, sourceType = "upload") => apiRequest(sourceType === "provider" ? `/products/mine/${encodeURIComponent(id)}/external-images/${encodeURIComponent(imageId)}` : `/products/mine/${encodeURIComponent(id)}/images/${encodeURIComponent(imageId)}`, { method: "DELETE" });
+export const setPrimaryProductImage = (id, imageId, sourceType = "upload") => apiRequest(sourceType === "provider" ? `/products/mine/${encodeURIComponent(id)}/external-images/${encodeURIComponent(imageId)}/primary` : `/products/mine/${encodeURIComponent(id)}/images/${encodeURIComponent(imageId)}/primary`, { method: "PATCH", body: "{}" });
+export const reorderProductImages = (id, images) => apiRequest(`/products/mine/${encodeURIComponent(id)}/images/order`, { method: "PATCH", body: json({ images }) });
 export const getAdminProducts = (params = {}) => { const query = new URLSearchParams(Object.entries(params).filter(([, value]) => value !== undefined && value !== "")); return apiRequest(`/admin/products${query.size ? `?${query}` : ""}`); };
 export const getAdminProduct = id => apiRequest(`/admin/products/${encodeURIComponent(id)}`);
 export const getAdminProductHistory = id => apiRequest(`/admin/products/${encodeURIComponent(id)}/history`);
@@ -210,6 +211,14 @@ export const setLegacyProductInventory = (id, quantity) => apiRequest(`/admin/pr
 export const getAdminCategories = () => apiRequest("/admin/products/categories");
 export const createAdminCategory = body => apiRequest("/admin/products/categories", { method: "POST", body: json(body) });
 export const updateAdminCategory = (id, body) => apiRequest(`/admin/products/categories/${encodeURIComponent(id)}`, { method: "PATCH", body: json(body) });
+export const deleteAdminCategory = id => apiRequest(`/admin/products/categories/${encodeURIComponent(id)}`, { method: "DELETE" });
+export const searchPexelsImages = query => apiRequest(`/admin/image-sources/pexels/search?q=${encodeURIComponent(query)}`);
+export const selectPexelsProductImage = (productId, assetId) => apiRequest(`/admin/image-sources/products/${encodeURIComponent(productId)}/select`, { method: "POST", body: json({ asset_id: String(assetId) }) });
+export const selectPexelsCategoryImage = (categoryId, assetId) => apiRequest(`/admin/image-sources/categories/${encodeURIComponent(categoryId)}/select`, { method: "POST", body: json({ asset_id: String(assetId) }) });
+export const removeAdminCategoryImage = id => apiRequest(`/admin/image-sources/categories/${encodeURIComponent(id)}/image`, { method: "DELETE" });
+export const getAdminImageSources = (params = {}) => { const query = new URLSearchParams(Object.entries(params).filter(([, value]) => value !== undefined && value !== "")); return apiRequest(`/admin/image-sources/images${query.size ? `?${query}` : ""}`); };
+export const reviewAdminImageRights = (imageId, body) => apiRequest(`/admin/image-sources/uploads/${encodeURIComponent(imageId)}/rights`, { method: "PATCH", body: json(body) });
+export const reviewUploadedImageRights = (imageId, body) => apiRequest(`/admin/image-sources/uploads/${encodeURIComponent(imageId)}/rights`, { method: "PATCH", body: json(body) });
 export const getOrders = () => apiRequest("/orders");
 export const getOrder = id => apiRequest(`/orders/${encodeURIComponent(id)}`);
 export const placeOrder = (body, idempotencyKey) => apiRequest("/orders", {

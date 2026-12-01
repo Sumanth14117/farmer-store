@@ -1,4 +1,4 @@
-// Browser-level M4 workflow tests.
+// Browser-level Farmer Store regression and M6 workflow tests.
 //
 // Runs the real backend (isolated SQLite + upload directory), builds and serves
 // the real production frontend bundle, and drives the locally installed Chrome
@@ -31,6 +31,7 @@ const API = `http://127.0.0.1:${API_PORT}`;
 const WEB = `http://127.0.0.1:${WEB_PORT}`;
 const PASSWORD = "e2e-browser-password-123";
 const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), "farmer-store-e2e-"));
+const frontendDist = path.join(tempRoot, "frontend-dist");
 const artifacts = path.join(HERE, "artifacts");
 const children = [];
 let browser;
@@ -114,6 +115,94 @@ async function openRoleContext(email) {
   return { context, page };
 }
 
+async function assertTheme(page, preference, theme) {
+  await page.waitForFunction(({ expectedPreference, expectedTheme }) => (
+    document.documentElement.dataset.themePreference === expectedPreference &&
+    document.documentElement.dataset.theme === expectedTheme
+  ), { expectedPreference: preference, expectedTheme: theme });
+}
+
+async function verifyThemeBehavior({ customerPage, farmerPage, adminPage }) {
+  log("theme selector follows system settings, persists choices and remains accessible");
+  const guestContext = await browser.newContext({
+    viewport: { width: 1280, height: 900 },
+    colorScheme: "light"
+  });
+  try {
+    const page = await guestContext.newPage();
+    await page.goto(`${WEB}/login`);
+    const selector = page.getByLabel("Color theme");
+    assert.equal(await selector.inputValue(), "system");
+    await assertTheme(page, "system", "light");
+    assert.deepEqual(await selector.locator("option").allTextContents(), ["Light", "Dark", "System"]);
+
+    await selector.selectOption("dark");
+    await assertTheme(page, "dark", "dark");
+    assert.equal(await page.evaluate(() => getComputedStyle(document.body).backgroundColor), "rgb(17, 26, 22)");
+    assert.equal(await page.evaluate(() => localStorage.getItem("farmer-store-theme")), "dark");
+    await page.reload();
+    assert.equal(await page.getByLabel("Color theme").inputValue(), "dark");
+    await assertTheme(page, "dark", "dark");
+    await page.goto(`${WEB}/signup`);
+    assert.equal(await page.getByLabel("Color theme").inputValue(), "dark", "preference persists across unauthenticated routes");
+
+    await page.emulateMedia({ colorScheme: "light" });
+    await assertTheme(page, "dark", "dark");
+    await page.getByLabel("Color theme").selectOption("light");
+    await page.emulateMedia({ colorScheme: "dark" });
+    await assertTheme(page, "light", "light");
+    await page.getByLabel("Color theme").selectOption("system");
+    await assertTheme(page, "system", "dark");
+    await page.emulateMedia({ colorScheme: "light" });
+    await assertTheme(page, "system", "light");
+    assert.equal(await page.evaluate(() => getComputedStyle(document.body).backgroundColor), "rgb(247, 249, 245)");
+
+    await page.setViewportSize({ width: 768, height: 900 });
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth), true, "the theme control must not cause tablet overflow");
+    await page.setViewportSize({ width: 390, height: 844 });
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth), true, "the guest theme control must not cause mobile overflow");
+    const controlBounds = await page.getByLabel("Color theme").boundingBox();
+    assert.ok(controlBounds.x >= 0 && controlBounds.x + controlBounds.width <= 390, "theme selector must remain within the mobile viewport");
+  } finally {
+    await guestContext.close();
+  }
+
+  const restrictedContext = await browser.newContext();
+  try {
+    const page = await restrictedContext.newPage();
+    await page.addInitScript(() => {
+      Object.defineProperty(window, "localStorage", {
+        configurable: true,
+        get() {
+          throw new Error("localStorage unavailable");
+        }
+      });
+    });
+    await page.goto(`${WEB}/login`);
+    await page.getByLabel("Color theme").selectOption("dark");
+    await assertTheme(page, "dark", "dark");
+  } finally {
+    await restrictedContext.close();
+  }
+
+  await customerPage.goto(`${WEB}/store`);
+  await customerPage.getByLabel("Color theme").selectOption("dark");
+  await customerPage.goto(`${WEB}/cart`);
+  await assertTheme(customerPage, "dark", "dark");
+  await customerPage.setViewportSize({ width: 390, height: 844 });
+  assert.equal(await customerPage.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth), true, "the mobile customer navigation must not overflow");
+
+  await farmerPage.goto(`${WEB}/farmer/products`);
+  await farmerPage.getByLabel("Color theme").selectOption("light");
+  await farmerPage.goto(`${WEB}/farmer-application`);
+  await assertTheme(farmerPage, "light", "light");
+
+  await adminPage.goto(`${WEB}/admin/users`);
+  await adminPage.getByLabel("Color theme").selectOption("dark");
+  await adminPage.getByRole("heading", { name: "User management" }).waitFor();
+  await assertTheme(adminPage, "dark", "dark");
+}
+
 // Clicking Edit loads the product asynchronously; interacting before the editor
 // is populated would silently target the blank "Add a product" form.
 async function openFarmerEditor(page, name) {
@@ -158,9 +247,14 @@ async function main() {
   const png = await sharp({ create: { width: 320, height: 240, channels: 3, background: "#2f6b2f" } }).png().toBuffer();
 
   log("building the production frontend bundle");
-  const build = spawnSync("npm run build", {
+  const build = spawnSync(process.execPath, [
+    path.join(FRONTEND, "node_modules", "vite", "bin", "vite.js"),
+    "build",
+    "--outDir",
+    frontendDist,
+    "--emptyOutDir"
+  ], {
     cwd: FRONTEND,
-    shell: true,
     env: { ...process.env, VITE_API_BASE_URL: `${API}/api` },
     encoding: "utf8"
   });
@@ -196,6 +290,10 @@ async function main() {
   const farmer2 = await signup("E2E Farmer Two", "e2e-farmer2@example.test");
   const farmer3 = await signup("E2E Farmer Three", "e2e-farmer3@example.test");
   const admin = await signup("E2E Admin", "e2e-admin@example.test");
+  const publicCategories = await apiRequest("/products/categories");
+  assert.equal(publicCategories.status, 200);
+  const defaultCategoryId = publicCategories.data.categories.find((category) => category.active && category.parent_id === null)?.id;
+  assert.ok(defaultCategoryId, "E2E requires an active top-level product category");
   const db = new sqlite3.Database(dbPath);
   db.configure("busyTimeout", 5000);
   let readDb;
@@ -209,14 +307,14 @@ async function main() {
     await sql(db, "INSERT INTO farmer_applications(user_id,status,farm_name,full_name,state,district,city_village,pincode,latitude,longitude,directory_consent) VALUES(?,'approved','E2E Farm','E2E Farmer','Karnataka','Mysuru','Mysuru','570001',12.2958,76.6394,1)", [farmer.user.id]);
     await sql(db, "INSERT INTO farmer_applications(user_id,status,farm_name,full_name,state,district,city_village,pincode,latitude,longitude,directory_consent) VALUES(?,'approved','Second Farm','E2E Farmer Two','Karnataka','Mysuru','Mysuru','570002',12.3112,76.6521,1)", [farmer2.user.id]);
     await sql(db, "INSERT INTO farmer_applications(user_id,status,farm_name,full_name,state,district,city_village,pincode,latitude,longitude,directory_consent) VALUES(?,'approved','No Coordinates Farm','E2E Farmer Three','Karnataka','Mysuru','Mysuru','570003',NULL,NULL,1)", [farmer3.user.id]);
-    await sql(db, "INSERT INTO products(name,description,price,price_minor,unit,quantity,available,approval_status,owner_user_id,updated_at) VALUES('E2E No Coord Spinach','No coordinate test listing',40,4000,'kg',5,1,'approved',?,CURRENT_TIMESTAMP)", [farmer3.user.id]);
+    await sql(db, "INSERT INTO products(name,description,price,price_minor,unit,quantity,available,approval_status,owner_user_id,category_id,updated_at) VALUES('E2E No Coord Spinach','No coordinate test listing',40,4000,'kg',5,1,'approved',?,?,CURRENT_TIMESTAMP)", [farmer3.user.id, defaultCategoryId]);
   } finally {
     await new Promise((resolve) => db.close(resolve));
   }
   readDb = new sqlite3.Database(dbPath);
   readDb.configure("busyTimeout", 5000);
 
-  const productBody = (name, price, quantity, available) => ({ name, description: `${name} grown for the browser workflow test.`, price, unit: "kg", quantity, available, location: "E2E Farm" });
+  const productBody = (name, price, quantity, available) => ({ name, description: `${name} grown for the browser workflow test.`, price, unit: "kg", quantity, available, location: "E2E Farm", category_id: defaultCategoryId });
   const tomatoes = await apiRequest("/products/farmer", { token: farmer.accessToken, method: "POST", body: productBody("E2E Tomatoes", 20, 5, true) });
   assert.equal(tomatoes.status, 201, JSON.stringify(tomatoes.data));
   const cucumbers = await apiRequest("/products/farmer", { token: farmer.accessToken, method: "POST", body: productBody("E2E Cucumbers", 30, 4, true) });
@@ -230,7 +328,7 @@ async function main() {
 
   // Identical product name, category and unit from two different farmers, priced differently,
   // so the comparison page has a real cheapest offer to identify.
-  const compareBody = (price) => ({ name: "E2E Compare Spinach", description: "Comparison fixture grown for the browser workflow test.", price, unit: "kg", quantity: 6, available: true, location: "E2E Farm" });
+  const compareBody = (price) => ({ name: "E2E Compare Spinach", description: "Comparison fixture grown for the browser workflow test.", price, unit: "kg", quantity: 6, available: true, location: "E2E Farm", category_id: defaultCategoryId });
   const compareA = await apiRequest("/products/farmer", { token: farmer.accessToken, method: "POST", body: compareBody(40) });
   assert.equal(compareA.status, 201, JSON.stringify(compareA.data));
   const compareB = await apiRequest("/products/farmer", { token: farmer2.accessToken, method: "POST", body: compareBody(35) });
@@ -243,7 +341,7 @@ async function main() {
   log("starting the production frontend server", `port ${WEB_PORT}`);
   spawnService("frontend", process.execPath, ["server.js"], {
     cwd: FRONTEND,
-    env: { ...process.env, PORT: String(WEB_PORT), CSP_CONNECT_SRC: API, CSP_IMG_SRC: API }
+    env: { ...process.env, PORT: String(WEB_PORT), CSP_CONNECT_SRC: API, CSP_IMG_SRC: API, FRONTEND_DIST_DIR: frontendDist }
   });
   await waitFor(`${WEB}/healthz`);
 
@@ -260,6 +358,11 @@ async function main() {
   const adminSession = await openRoleContext("e2e-admin@example.test");
 
   try {
+    await verifyThemeBehavior({
+      customerPage: customerSession.page,
+      farmerPage: farmerSession.page,
+      adminPage: adminSession.page
+    });
     log("1/11 customer browses an approved product and completes checkout");
     const customerPage = customerSession.page;
     await customerPage.goto(`${WEB}/store`);
@@ -287,6 +390,16 @@ async function main() {
     await farmerPage.goto(`${WEB}/farmer/products`);
     await farmerPage.getByRole("button", { name: /Add product/ }).click();
     await farmerPage.getByLabel(/Product name/).fill("E2E Cucumbers Fresh");
+    const publicCategories = await apiRequest("/products/categories");
+    const vegetableCategory = publicCategories.data.categories.find((category) => category.slug === "vegetables");
+    assert.ok(vegetableCategory, "the seeded dynamic category taxonomy must be available");
+    await farmerPage.getByLabel("Category").selectOption(String(vegetableCategory.id));
+    const organicCheckbox = farmerPage.getByRole("checkbox", { name: /^Organic/ });
+    const farmingMethodSelect = farmerPage.getByLabel("Farming method", { exact: true });
+    assert.equal(await organicCheckbox.count(), 1, "Organic must have one accessible checkbox");
+    assert.equal(await farmingMethodSelect.count(), 1, "Farming method must have one accessible select");
+    await organicCheckbox.check();
+    await farmingMethodSelect.selectOption("Organic");
     await farmerPage.getByLabel(/Price/).fill("45");
     await farmerPage.getByLabel(/Unit/).fill("kg");
     await farmerPage.getByLabel(/Available quantity/).fill("7");
@@ -294,21 +407,26 @@ async function main() {
     await farmerPage.getByLabel(/Farm location/).fill("E2E Farm");
     await farmerPage.getByLabel(/Description/).fill("Crisp cucumbers with a browser-uploaded image.");
     await farmerPage.locator('input[type="file"]').setInputFiles({ name: "private-client-name.png", mimeType: "image/png", buffer: png });
+    await farmerPage.getByLabel(/I confirm that I have permission to submit these photographs/).check();
     await farmerPage.getByRole("button", { name: "Create product" }).click();
     await farmerPage.getByRole("status").filter({ hasText: /awaiting admin review/i }).waitFor();
     const createdRow = farmerPage.locator("tr", { hasText: "E2E Cucumbers Fresh" });
     await createdRow.waitFor();
     assert.match(await createdRow.textContent(), /pending/i);
     await openFarmerEditor(farmerPage, "E2E Cucumbers Fresh");
-    await farmerPage.waitForFunction(() => [...document.images].some((image) => image.src.includes("/api/product-images/") && image.complete && image.naturalWidth > 0));
+    await farmerPage.waitForFunction(() => [...document.querySelectorAll('.image-manager[aria-label="Product image gallery"] img')].some((image) => image.complete && image.naturalWidth > 0));
     const created = await apiRequest("/admin/products?limit=100&q=E2E%20Cucumbers%20Fresh", { token: admin.accessToken });
     const createdProduct = created.data.products.find((product) => product.name === "E2E Cucumbers Fresh");
     assert.ok(createdProduct, "created product must exist");
+    const savedAttributes = await sqlGet(readDb, "SELECT attributes_json FROM products WHERE id=?", [createdProduct.id]);
+    assert.deepEqual(JSON.parse(savedAttributes.attributes_json), { organic: true, farming_method: "Organic" });
     const imageRow = await sqlGet(readDb, "SELECT storage_key FROM product_images WHERE product_id=? ORDER BY id DESC LIMIT 1", [createdProduct.id]);
     assert.ok(imageRow?.storage_key, "the upload must be recorded against the product");
-    const publicImage = await fetch(`${API}/api/product-images/${imageRow.storage_key}`);
-    assert.equal(publicImage.status, 200, "the uploaded image must be served");
-    const storedBytes = Buffer.from(await publicImage.arrayBuffer());
+    const imageUrl = `${API}/api/product-images/${imageRow.storage_key}`;
+    assert.equal((await fetch(imageUrl)).status, 404, "pending images must not be public");
+    const privateImage = await fetch(imageUrl, { headers: { Authorization: `Bearer ${farmer.accessToken}` } });
+    assert.equal(privateImage.status, 200, "the owner can read a pending upload");
+    const storedBytes = Buffer.from(await privateImage.arrayBuffer());
     const metadata = await sharp(storedBytes).metadata();
     assert.equal(metadata.format, "png");
     assert.equal(metadata.exif, undefined, "uploaded metadata must be stripped");
@@ -488,7 +606,6 @@ const cleanup = async () => {
     }
   }
   fs.rmSync(tempRoot, { recursive: true, force: true });
-  fs.rmSync(path.join(FRONTEND, "dist"), { recursive: true, force: true });
 };
 
 main()

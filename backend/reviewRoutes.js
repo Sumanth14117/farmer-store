@@ -2,6 +2,7 @@ const express = require("express");
 const { get, all, run, transaction } = require("./sqlite");
 const config = require("./config");
 const { createWriteLimiter } = require("./writeLimits");
+const { PUBLIC_PRODUCT_PREDICATE } = require("./productVisibility");
 
 // Order-backed review eligibility. Orders record that a customer placed an order; the schema
 // has no payment, delivery or completion state, so this only proves an order exists, not that
@@ -31,12 +32,15 @@ function createReviewRouter({ db, auth }) {
     const productId = Number(req.params.productId);
     if (!Number.isSafeInteger(productId) || productId <= 0) return res.status(400).json({ error: "Invalid product ID" });
     try {
-      // Reviews are public content about public listings: pending, rejected and archived
-      // products are indistinguishable from missing ones so their review threads cannot be
-      // read through this endpoint (audit finding F-03).
-      const exists = await get(db, "SELECT id FROM products WHERE id = ? AND approval_status = 'approved' AND archived_at IS NULL", [productId]);
-      if (!exists) return res.status(404).json({ error: "Product not found" });
-      const reviews = await all(db, "SELECT id, rating, review, created_at AS createdAt FROM reviews WHERE product_id = ? ORDER BY created_at DESC, id DESC", [productId]);
+      const rows = await all(db, `SELECT r.id AS review_id,r.rating,r.review,r.created_at AS createdAt
+        FROM products p
+        LEFT JOIN users u ON u.id=p.owner_user_id
+        LEFT JOIN farmer_applications a ON a.user_id=u.id
+        LEFT JOIN reviews r ON r.product_id=p.id
+        WHERE p.id=? AND ${PUBLIC_PRODUCT_PREDICATE}
+        ORDER BY r.created_at DESC,r.id DESC`, [productId]);
+      if (!rows.length) return res.status(404).json({ error: "Product not found" });
+      const reviews = rows.filter((row) => row.review_id !== null).map(({ review_id, ...review }) => ({ id: review_id, ...review }));
       return res.json({ reviews });
     } catch {
       return res.status(500).json({ error: "Unable to load reviews" });
@@ -52,7 +56,10 @@ function createReviewRouter({ db, auth }) {
     if (req.user.role !== "customer") return res.status(403).json({ error: "Only customers may submit reviews" });
     try {
       const outcome = await transaction(db, async () => {
-        const product = await get(db, "SELECT id, name FROM products WHERE id = ? AND approval_status = 'approved' AND archived_at IS NULL", [productId]);
+        const product = await get(db, `SELECT p.id,p.name FROM products p
+          LEFT JOIN users u ON u.id=p.owner_user_id
+          LEFT JOIN farmer_applications a ON a.user_id=u.id
+          WHERE p.id=? AND ${PUBLIC_PRODUCT_PREDICATE}`, [productId]);
         if (!product) return { notFound: true };
         const purchased = await get(db, CUSTOMER_ORDERED_PRODUCT, [req.user.id, productId]);
         if (!purchased) return { notPurchased: true };

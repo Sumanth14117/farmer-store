@@ -41,9 +41,9 @@ COPY --chown=node:node package.json ./
 # update_local_images.js, update_more_images.js, check_images_local.js) stay in the
 # development repository but never enter the production image (audit finding F-05).
 COPY --chown=node:node index.js config.js db.js sqlite.js middleware.js \
-    authRoutes.js authSessions.js adminRoutes.js adminProductRoutes.js \
+    authRoutes.js authSessions.js adminRoutes.js adminProductRoutes.js adminCategoryRoutes.js adminImageSourceRoutes.js \
     farmerApplicationRoutes.js marketplaceRoutes.js productSearch.js orderRoutes.js productRoutes.js profileRoutes.js \
-    reviewRoutes.js productImageStorage.js uploadLimits.js writeLimits.js ./
+    reviewRoutes.js productImageStorage.js uploadLimits.js writeLimits.js catalogueSchema.js pexelsProvider.js productVisibility.js imageRights.js ./
 
 # JavaScript modules and package.json do not need execute bits; COPY preserves a 0755 mode.
 RUN chmod 0644 /app/*.js /app/package.json

@@ -1,0 +1,38 @@
+function activeCategoryAncestryPredicate(categoryIdExpression = "p.category_id") {
+  return `(
+    ${categoryIdExpression} IS NOT NULL
+    AND EXISTS (SELECT 1 FROM product_categories assigned_category WHERE assigned_category.id=${categoryIdExpression})
+    AND NOT EXISTS (
+      WITH RECURSIVE category_ancestors(id,parent_id,active,path,has_cycle) AS (
+        SELECT id,parent_id,active,printf('/%d/',id),0
+        FROM product_categories WHERE id=${categoryIdExpression}
+        UNION ALL
+        SELECT parent.id,parent.parent_id,parent.active,child.path || parent.id || '/',
+          CASE WHEN instr(child.path,printf('/%d/',parent.id))>0 THEN 1 ELSE 0 END
+        FROM product_categories parent
+        JOIN category_ancestors child ON parent.id=child.parent_id
+        WHERE child.has_cycle=0
+      )
+      SELECT 1 FROM category_ancestors
+      WHERE active<>1 OR has_cycle=1
+        OR (parent_id IS NOT NULL AND NOT EXISTS (
+          SELECT 1 FROM product_categories parent WHERE parent.id=category_ancestors.parent_id
+        ))
+    )
+  )`;
+}
+
+const ACTIVE_CATEGORY_ANCESTRY_PREDICATE = activeCategoryAncestryPredicate();
+
+const PUBLIC_PRODUCT_PREDICATE = `p.approval_status='approved'
+  AND p.available=1
+  AND p.quantity>0
+  AND p.archived_at IS NULL
+  AND (p.owner_user_id IS NULL OR (u.status='active' AND u.role='farmer' AND a.status='approved'))
+  AND ${ACTIVE_CATEGORY_ANCESTRY_PREDICATE}`;
+
+module.exports = {
+  ACTIVE_CATEGORY_ANCESTRY_PREDICATE,
+  PUBLIC_PRODUCT_PREDICATE,
+  activeCategoryAncestryPredicate
+};

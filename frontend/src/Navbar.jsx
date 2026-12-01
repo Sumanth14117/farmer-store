@@ -1,5 +1,6 @@
 import { Link, useNavigate } from "react-router-dom";
 import { useAuth } from "./useAuth";
+import ThemeSelector from "./ThemeSelector";
 export default function Navbar({
   cart,
   setCart
@@ -27,5 +28,6 @@ export default function Navbar({
       <Link to="/cart">Cart <span className="cart-count">{cartCount}</span></Link>
       <button type="button" className="nav-logout" onClick={handleLogout}>Sign out</button>
     </nav>
+    <ThemeSelector className="theme-control--navbar" />
   </header>;
 }

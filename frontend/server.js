@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url";
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.PORT || 8080);
 const HOST = process.env.HOST || "0.0.0.0";
-const DIST = path.resolve(HERE, "dist");
+const DIST = path.resolve(process.env.FRONTEND_DIST_DIR || path.join(HERE, "dist"));
 const INDEX = path.join(DIST, "index.html");
 const CONNECT_SRC = String(process.env.CSP_CONNECT_SRC || "").trim();
 const IMG_SRC = String(process.env.CSP_IMG_SRC || "").trim();
@@ -45,7 +45,7 @@ function securityHeaders() {
     "Permissions-Policy": "camera=(), microphone=(), geolocation=(self)",
     "Content-Security-Policy": [
       "default-src 'self'",
-      ["img-src", "'self'", "data:", "blob:", ...IMG_SRC.split(",").map((value) => value.trim()).filter(Boolean)].join(" "),
+      ["img-src", "'self'", "data:", "blob:", "https://images.pexels.com", ...IMG_SRC.split(",").map((value) => value.trim()).filter(Boolean)].join(" "),
       "style-src 'self' 'unsafe-inline'",
       "script-src 'self'",
       `connect-src ${connect}`,

@@ -1,6 +1,8 @@
 const express = require("express");
 const { all, get } = require("./sqlite");
 const { normalizeProductSearchText } = require("./productSearch");
+const { ACTIVE_CATEGORY_ANCESTRY_PREDICATE } = require("./productVisibility");
+const { publicImageRightsPredicate } = require("./imageRights");
 
 // M5.2 read-only discovery and comparison endpoints. Both features use the same marketplace
 // visibility rules as the product catalogue: approved, available, in stock, not archived,
@@ -13,10 +15,12 @@ const DISCOVERY_SORTS = new Set(["proximity", "name", "newest"]);
 const COORDINATE_PARAMETERS = new Set(["latitude", "longitude", "maxDistanceBand", "maxDistanceKm", "distance"]);
 const DISCOVERY_PARAMETERS = new Set(["location", "sort", "limit", "offset"]);
 
-const VISIBLE_PRODUCT = "p.approval_status='approved' AND p.available=1 AND p.quantity>0 AND p.archived_at IS NULL";
+const VISIBLE_PRODUCT = `p.approval_status='approved' AND p.available=1 AND p.quantity>0 AND p.archived_at IS NULL
+  AND ${ACTIVE_CATEGORY_ANCESTRY_PREDICATE}`;
 const OFFER_FROM = `products p LEFT JOIN product_categories c ON c.id=p.category_id
   LEFT JOIN users u ON u.id=p.owner_user_id LEFT JOIN farmer_applications a ON a.user_id=u.id
-  LEFT JOIN product_images im ON im.id=p.primary_image_id AND im.product_id=p.id`;
+  LEFT JOIN product_images im ON im.id=p.primary_image_id AND im.product_id=p.id AND ${publicImageRightsPredicate("im.rights_status")}
+  LEFT JOIN provider_images pi ON pi.id=p.primary_external_image_id AND pi.product_id=p.id`;
 const OFFER_WHERE = `p.owner_user_id IS NOT NULL AND ${VISIBLE_PRODUCT} AND u.status='active' AND u.role='farmer' AND a.status='approved'`;
 const DISCOVERY_WHERE = "a.status='approved' AND a.directory_consent=1 AND u.role='farmer' AND u.status='active'";
 
@@ -151,7 +155,7 @@ function makeOffer(row) {
     available: true,
     category: row.category_name || null,
     farmer_name: row.farmer_name || null,
-    image: row.primary_storage_key ? `/api/product-images/${encodeURIComponent(row.primary_storage_key)}` : null,
+    image: row.primary_external_image_url || (row.primary_storage_key ? `/api/product-images/${encodeURIComponent(row.primary_storage_key)}` : null),
     is_cheapest: false,
     price_rank: null,
   };
@@ -264,7 +268,8 @@ function createMarketplaceRouter({ db }) {
 
   async function visibleOffers(filterSql = "", filterParams = []) {
     const rows = await all(db, `SELECT p.id,p.name,p.price_minor,p.price,p.unit,p.quantity,p.category_id,c.name AS category_name,
-      p.owner_user_id,COALESCE(NULLIF(a.farm_name,''),u.name) AS farmer_name,im.storage_key AS primary_storage_key
+      p.owner_user_id,COALESCE(NULLIF(a.farm_name,''),u.name) AS farmer_name,im.storage_key AS primary_storage_key,
+      pi.image_url AS primary_external_image_url
       FROM ${OFFER_FROM}
       WHERE ${OFFER_WHERE}${filterSql}
       ORDER BY p.price_minor ASC,p.id ASC

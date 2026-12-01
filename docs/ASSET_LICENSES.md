@@ -1,13 +1,18 @@
 # Bundled asset licensing and attribution
 
-Inventory of every visual asset distributed with the frontend, checked on 2026-11-30 as part of
-M4.5.1. The goal of this file is to establish what may legally be published, not to make the
-repository look complete.
+Inventory of visual assets bundled with the frontend, checked on 2026-11-30 as part of M4.5.1,
+plus the M6 runtime image-source policy. The goal is to establish what may legally be published,
+not to make the repository look complete.
 
 ## Summary
 
-- **No third-party photographs remain in the distributed frontend.**
+- **No third-party photographs are bundled in the distributed frontend.**
 - Every distributed image is a **project-created original SVG illustration** (`ORIGINAL`).
+- M6 optionally displays administrator-selected Pexels photographs at runtime using the official
+  API and provider CDN. These images are not committed, bundled, or covered by the repository's
+  MIT licence; each selection stores its source, creator, attribution and licence metadata.
+- Farmer-uploaded photographs are stored separately and require a permission attestation. The
+  platform does not claim ownership or infer a verified licence from that attestation.
 - The 13 former JPEG photographs were **removed** because their provenance and redistribution
   rights could not be verified (see *Removed assets* below).
 - The unused `vite.svg` template logo was removed as well; it was not referenced by any page
@@ -81,6 +86,28 @@ contains them.
 npm dependencies remain under their own licences (for example the backend package metadata
 declares `ISC` for the package itself). Those licences cover the dependencies only and are not
 extended to this repository's source code or assets.
+
+## Runtime-selected photographs (M6)
+
+The optional Pexels integration uses the [official Pexels Photos API](https://www.pexels.com/api/documentation/)
+and displays selected photos from `images.pexels.com`. The current
+[Pexels licence](https://www.pexels.com/license/) states that its photos are free to use and
+attribution is appreciated; the API guidance asks applications to link prominently to Pexels and
+credit photographers when possible. The UI links to Pexels, the source photo and photographer.
+These provider terms can change, so operators must re-check the official pages before deployment.
+The database records Pexels as the source and stores the provider asset ID, image/source URLs,
+photographer, attribution and licence metadata, retrieval time, and selecting administrator.
+Provider metadata is not described as an independent legal verification.
+
+No Pexels photographs are included in the repository's bundled asset count. If a Pexels URL is
+unavailable, the application displays its project-created fallback. Provider API keys are
+server-only environment secrets (`PEXELS_API_KEY`) and are never exposed to frontend JavaScript.
+The app does not import images from arbitrary URLs.
+
+Farmer-submitted photographs remain user-provided content. The explicit upload permission
+attestation and any later administrator review are recorded separately from Pexels attribution;
+neither gives the platform an ownership claim. The platform's usage rights must follow the
+farmer's actual permission and applicable agreement.
 
 ## Source-code and original-asset licence
 

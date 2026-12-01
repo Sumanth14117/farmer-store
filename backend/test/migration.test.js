@@ -53,6 +53,14 @@ test("fresh database schema and existing backup migration are repeatable and pre
   assert.equal((await get(fresh, "SELECT COUNT(*) AS count FROM schema_migrations WHERE version = 9")).count, 1);
   assert.equal((await get(fresh, "SELECT COUNT(*) AS count FROM schema_migrations WHERE version = 10")).count, 1);
   assert.equal((await get(fresh, "SELECT COUNT(*) AS count FROM schema_migrations WHERE version = 11")).count, 1);
+  assert.equal((await get(fresh, "SELECT COUNT(*) AS count FROM schema_migrations WHERE version = 12")).count, 1);
+  assert.ok((await all(fresh, "PRAGMA table_info(products)")).some((column) => column.name === "category_id"));
+  assert.ok((await all(fresh, "PRAGMA table_info(products)")).some((column) => column.name === "attributes_json"));
+  for (const table of ["product_categories", "provider_images", "category_admin_events", "image_rights_events"]) {
+    assert.ok((await all(fresh, `PRAGMA table_info(${table})`)).length > 0);
+  }
+  assert.ok((await get(fresh, "SELECT COUNT(*) AS count FROM product_categories")).count >= 21);
+  assert.equal((await get(fresh, "SELECT COUNT(*) AS count FROM products")).count, 0, "M6 seeds reference categories only, never fictional product listings");
   assert.equal((await all(fresh, "PRAGMA index_list(products)")).some((index) => index.name === "idx_products_comparison"), true);
   assert.equal((await all(fresh, "PRAGMA index_list(farmer_applications)")).some((index) => index.name === "idx_farmer_applications_discovery"), true);
   assert.equal((await all(fresh, "PRAGMA index_list(farmer_applications)")).some((index) => index.name === "idx_farmer_applications_directory"), true);

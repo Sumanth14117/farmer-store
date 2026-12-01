@@ -1,6 +1,12 @@
 const path = require("node:path");
 const sqlite3 = require("sqlite3").verbose();
 const { normalizeProductSearchText } = require("./productSearch");
+const {
+  CATEGORY_ATTRIBUTE_SCHEMAS,
+  CATEGORY_SEEDS,
+  normalizeCategoryName,
+  slugifyCategory
+} = require("./catalogueSchema");
 
 function run(db, sql, params = []) {
   return new Promise((resolve, reject) => {
@@ -359,6 +365,147 @@ async function migrateDatabase(db) {
 
       await run(db, "CREATE INDEX IF NOT EXISTS idx_products_normalized_comparison ON products(normalized_name,category_id,normalized_unit,approval_status,available,price_minor)");
       await run(db, "INSERT INTO schema_migrations(version, name) VALUES(11, 'unicode-normalized-product-comparison-keys')");
+    }
+
+    if (!versions.has(12)) {
+      const categoryColumns = new Set((await all(db, "PRAGMA table_info(product_categories)")).map((row) => row.name));
+      const categoryAdditions = [
+        ["slug", "TEXT NOT NULL DEFAULT ''"],
+        ["parent_id", "INTEGER REFERENCES product_categories(id) ON DELETE RESTRICT"],
+        ["display_order", "INTEGER NOT NULL DEFAULT 0 CHECK (display_order >= 0)"],
+        ["attribute_schema_json", "TEXT NOT NULL DEFAULT '[]'"],
+        ["updated_at", "TEXT NOT NULL DEFAULT ''"]
+      ];
+      for (const [name, definition] of categoryAdditions) {
+        if (!categoryColumns.has(name)) await run(db, `ALTER TABLE product_categories ADD COLUMN ${name} ${definition}`);
+      }
+      await run(db, "UPDATE product_categories SET updated_at=created_at WHERE updated_at='' OR updated_at IS NULL");
+
+      const productsColumns = new Set((await all(db, "PRAGMA table_info(products)")).map((row) => row.name));
+      if (!productsColumns.has("attributes_json")) await run(db, "ALTER TABLE products ADD COLUMN attributes_json TEXT NOT NULL DEFAULT '{}'");
+      if (!productsColumns.has("primary_external_image_id")) await run(db, "ALTER TABLE products ADD COLUMN primary_external_image_id INTEGER REFERENCES provider_images(id) ON DELETE SET NULL");
+
+      const imageColumns = new Set((await all(db, "PRAGMA table_info(product_images)")).map((row) => row.name));
+      const imageAdditions = [
+        ["source_type", "TEXT NOT NULL DEFAULT 'legacy' CHECK (source_type IN ('legacy','farmer_upload'))"],
+        ["rights_status", "TEXT NOT NULL DEFAULT 'legacy_unverified' CHECK (rights_status IN ('legacy_unverified','farmer_attested','admin_verified','rejected'))"],
+        ["rights_asserted_by", "INTEGER REFERENCES users(id) ON DELETE RESTRICT"],
+        ["rights_asserted_at", "TEXT"],
+        ["rights_reviewed_by", "INTEGER REFERENCES users(id) ON DELETE RESTRICT"],
+        ["rights_reviewed_at", "TEXT"],
+        ["rights_source_url", "TEXT"],
+        ["rights_license_name", "TEXT"],
+        ["rights_license_url", "TEXT"],
+        ["rights_attribution_text", "TEXT"],
+        ["rights_attribution_url", "TEXT"]
+      ];
+      for (const [name, definition] of imageAdditions) {
+        if (!imageColumns.has(name)) await run(db, `ALTER TABLE product_images ADD COLUMN ${name} ${definition}`);
+      }
+
+      const existingCategories = await all(db, "SELECT id,name,slug FROM product_categories ORDER BY id");
+      const usedSlugs = new Set();
+      for (const category of existingCategories) {
+        const base = slugifyCategory(category.name);
+        let slug = base;
+        if (usedSlugs.has(slug)) slug = `${base.slice(0, 70)}-${category.id}`;
+        while (usedSlugs.has(slug)) slug = `${base.slice(0, 65)}-${category.id}-${usedSlugs.size}`;
+        usedSlugs.add(slug);
+        if (category.slug !== slug) await run(db, "UPDATE product_categories SET slug=? WHERE id=?", [slug, category.id]);
+      }
+      await run(db, "CREATE UNIQUE INDEX IF NOT EXISTS idx_product_categories_slug ON product_categories(slug)");
+
+      await run(db, `CREATE TABLE IF NOT EXISTS provider_images (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        product_id INTEGER REFERENCES products(id) ON DELETE CASCADE,
+        category_id INTEGER REFERENCES product_categories(id) ON DELETE CASCADE,
+        provider TEXT NOT NULL CHECK (provider IN ('pexels')),
+        provider_asset_id TEXT NOT NULL,
+        image_url TEXT NOT NULL,
+        source_url TEXT NOT NULL,
+        creator TEXT NOT NULL,
+        attribution_text TEXT NOT NULL,
+        attribution_url TEXT NOT NULL,
+        license_name TEXT NOT NULL,
+        license_url TEXT NOT NULL,
+        retrieved_at TEXT NOT NULL,
+        imported_by INTEGER NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
+        sort_order INTEGER NOT NULL DEFAULT 0 CHECK (sort_order >= 0),
+        created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        CHECK ((product_id IS NOT NULL AND category_id IS NULL) OR (product_id IS NULL AND category_id IS NOT NULL))
+      )`);
+      const updatedCategoryColumns = new Set((await all(db, "PRAGMA table_info(product_categories)")).map((row) => row.name));
+      if (!updatedCategoryColumns.has("image_external_id")) {
+        await run(db, "ALTER TABLE product_categories ADD COLUMN image_external_id INTEGER REFERENCES provider_images(id) ON DELETE SET NULL");
+      }
+      await run(db, "CREATE INDEX IF NOT EXISTS idx_provider_images_product ON provider_images(product_id,sort_order,id)");
+      await run(db, "CREATE INDEX IF NOT EXISTS idx_provider_images_category ON provider_images(category_id,id)");
+      await run(db, "CREATE INDEX IF NOT EXISTS idx_products_external_image ON products(primary_external_image_id)");
+      await run(db, "CREATE INDEX IF NOT EXISTS idx_product_categories_parent_order ON product_categories(parent_id,active,display_order,id)");
+      await run(db, "CREATE INDEX IF NOT EXISTS idx_products_attributes_category ON products(category_id,approval_status,available,id DESC)");
+
+      await run(db, `CREATE TABLE IF NOT EXISTS category_admin_events (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        category_id INTEGER NOT NULL,
+        admin_id INTEGER NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
+        action TEXT NOT NULL CHECK (action IN ('created','updated','deleted','image_selected','image_removed')),
+        before_json TEXT,
+        after_json TEXT,
+        created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+      )`);
+      await run(db, `CREATE TRIGGER IF NOT EXISTS category_admin_events_no_update
+        BEFORE UPDATE ON category_admin_events BEGIN SELECT RAISE(ABORT, 'category history is immutable'); END`);
+      await run(db, `CREATE TRIGGER IF NOT EXISTS category_admin_events_no_delete
+        BEFORE DELETE ON category_admin_events BEGIN SELECT RAISE(ABORT, 'category history is immutable'); END`);
+      await run(db, `CREATE TABLE IF NOT EXISTS image_rights_events (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        product_image_id INTEGER,
+        actor_user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
+        action TEXT NOT NULL CHECK (action IN ('farmer_attested','admin_reviewed')),
+        before_json TEXT,
+        after_json TEXT NOT NULL,
+        created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+      )`);
+      await run(db, `CREATE TRIGGER IF NOT EXISTS image_rights_events_no_update
+        BEFORE UPDATE ON image_rights_events BEGIN SELECT RAISE(ABORT, 'image rights history is immutable'); END`);
+      await run(db, `CREATE TRIGGER IF NOT EXISTS image_rights_events_no_delete
+        BEFORE DELETE ON image_rights_events BEGIN SELECT RAISE(ABORT, 'image rights history is immutable'); END`);
+      await run(db, `CREATE TABLE IF NOT EXISTS product_image_order_events (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        product_id INTEGER NOT NULL,
+        actor_user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
+        before_json TEXT NOT NULL,
+        after_json TEXT NOT NULL,
+        created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+      )`);
+      await run(db, `CREATE TRIGGER IF NOT EXISTS product_image_order_events_no_update
+        BEFORE UPDATE ON product_image_order_events BEGIN SELECT RAISE(ABORT, 'image ordering history is immutable'); END`);
+      await run(db, `CREATE TRIGGER IF NOT EXISTS product_image_order_events_no_delete
+        BEFORE DELETE ON product_image_order_events BEGIN SELECT RAISE(ABORT, 'image ordering history is immutable'); END`);
+
+      const categoryIds = new Map((await all(db, "SELECT id,name,normalized_name FROM product_categories")).map((row) => [row.normalized_name, row.id]));
+      for (const seed of CATEGORY_SEEDS) {
+        const normalized = normalizeCategoryName(seed.name);
+        let id = categoryIds.get(normalized);
+        if (!id) {
+          let slug = seed.slug;
+          let suffix = 1;
+          while ((await all(db, "SELECT id FROM product_categories WHERE slug=?", [slug])).length > 0) {
+            slug = `${seed.slug.slice(0, 72)}-${suffix++}`;
+          }
+          const schema = CATEGORY_ATTRIBUTE_SCHEMAS[seed.slug] || [];
+          const parentId = seed.parent ? categoryIds.get(normalizeCategoryName(seed.parent)) : null;
+          const inserted = await run(db, `INSERT INTO product_categories
+            (name,normalized_name,description,active,slug,parent_id,display_order,attribute_schema_json,updated_at)
+            VALUES(?,?,'',1,?,?,?,?,CURRENT_TIMESTAMP)`,
+          [seed.name, normalized, slug, parentId, seed.order, JSON.stringify(schema)]);
+          id = inserted.lastID;
+          categoryIds.set(normalized, id);
+        }
+      }
+      const fallbackCategory = categoryIds.get(normalizeCategoryName("Other Farm Products"));
+      await run(db, "UPDATE products SET category_id=? WHERE category_id IS NULL", [fallbackCategory]);
+      await run(db, "INSERT INTO schema_migrations(version, name) VALUES(12, 'dynamic-categories-attributes-and-image-sources')");
     }
 
     await run(db, "COMMIT");

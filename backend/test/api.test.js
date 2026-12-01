@@ -74,7 +74,9 @@ test("auth, authorization, product, checkout, ownership, and review API integrat
   assert.equal((await get(db, "SELECT COUNT(*) AS n FROM products WHERE name = 'Retired Product'")).n, 0);
   // Positive stock is required for a listing to be purchasable (the marketplace excludes
   // zero-stock products); the fixture needs enough units for the ordered quantities below.
-  const fixture = await run(db, "INSERT INTO products(name,description,price,price_minor,image,location,quantity,available,approval_status,updated_at) VALUES('Test Apples','Integration fixture',55.5,5550,'apple.jpg','Test farm',3,1,'approved',CURRENT_TIMESTAMP)");
+  const defaultCategory = await get(db, "SELECT id FROM product_categories WHERE active=1 AND parent_id IS NULL ORDER BY id LIMIT 1");
+  assert.ok(defaultCategory, "migration seeds an active product category");
+  const fixture = await run(db, "INSERT INTO products(name,description,price,price_minor,image,location,quantity,available,approval_status,category_id,updated_at) VALUES('Test Apples','Integration fixture',55.5,5550,'apple.jpg','Test farm',3,1,'approved',?,CURRENT_TIMESTAMP)", [defaultCategory.id]);
   productId = fixture.lastID;
   assert.equal((await request("/admin/stats", { token: adminToken })).response.status, 200);
   const catalogue = await request("/products");

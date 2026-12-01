@@ -8,24 +8,51 @@ const images = require("./productImageStorage");
 const config = require("./config");
 const { createUploadRateLimiter } = require("./uploadLimits");
 const { normalizeProductSearchText } = require("./productSearch");
+const { effectiveAttributeSchema, getPublicCategories } = require("./adminCategoryRoutes");
+const { validateAttributeValues, parseJson } = require("./catalogueSchema");
+const { PUBLIC_PRODUCT_PREDICATE } = require("./productVisibility");
+const { publicImageRightsPredicate } = require("./imageRights");
 
-const productFields = new Set(["name", "description", "category_id", "price", "unit", "quantity", "harvest_date", "available", "location"]);
+const productFields = new Set(["name", "description", "category_id", "price", "unit", "quantity", "harvest_date", "available", "location", "attributes"]);
 function makeProduct(row) {
   const safeLegacy = typeof row.image === "string" && /^[A-Za-z0-9._-]+$/.test(row.image) ? row.image : null;
-  const image = row.primary_storage_key ? `/api/product-images/${encodeURIComponent(row.primary_storage_key)}` : safeLegacy;
+  const localImage = row.primary_storage_key ? `/api/product-images/${encodeURIComponent(row.primary_storage_key)}` : null;
+  const image = row.primary_external_image_url || localImage || safeLegacy;
+  const primaryImage = row.primary_external_image_url ? {
+    url: row.primary_external_image_url,
+    provider: row.primary_external_provider,
+    creator: row.primary_external_creator,
+    source_url: row.primary_external_source_url,
+    attribution_text: row.primary_external_attribution_text,
+    attribution_url: row.primary_external_attribution_url,
+    license_name: row.primary_external_license_name,
+    license_url: row.primary_external_license_url
+  } : localImage ? {
+    url: localImage,
+    source_type: row.primary_image_source_type || "legacy",
+    rights_status: row.primary_image_rights_status || "legacy_unverified",
+    attribution_text: row.primary_image_attribution_text || null,
+    attribution_url: row.primary_image_attribution_url || null,
+    license_name: row.primary_image_license_name || null,
+    license_url: row.primary_image_license_url || null
+  } : safeLegacy ? { url: safeLegacy, source_type: "legacy" } : null;
   return { id: row.id, name: row.name, description: row.description || "", price: Number(row.price_minor ?? Math.round(Number(row.price) * 100)) / 100,
     location: row.location || "", image, unit: row.unit || "kg", quantity: Number(row.quantity || 0), available: Boolean(row.available),
-    category: row.category_name || null, category_id: row.category_id || null, farmer_name: row.farmer_name || null };
+    category: row.category_name || null, category_id: row.category_id || null, farmer_name: row.farmer_name || null,
+    attributes: parseJson(row.attributes_json || "{}", {}), primary_image: primaryImage };
 }
-const SNAPSHOT_FIELDS = ["id", "name", "description", "price", "price_minor", "location", "category_id", "unit", "quantity", "harvest_date", "available", "approval_status", "archived_at", "primary_image_id"];
+const SNAPSHOT_FIELDS = ["id", "name", "description", "price", "price_minor", "location", "category_id", "attributes_json", "unit", "quantity", "harvest_date", "available", "approval_status", "archived_at", "primary_image_id", "primary_external_image_id"];
 function productContentVersion(product, images) {
   const snapshot = Object.fromEntries(SNAPSHOT_FIELDS.map((key) => [key, product[key] ?? null]));
-  snapshot.images = images.map(({ id, storage_key, mime_type, file_size, sort_order }) => ({ id, storage_key, mime_type, file_size, sort_order }));
+  snapshot.images = images.map(({ id, source, storage_key, mime_type, file_size, sort_order, provider, provider_asset_id, image_url, source_url, creator, attribution_text, attribution_url, license_name, license_url, rights_status }) =>
+    ({ id, source, storage_key, mime_type, file_size, sort_order, provider, provider_asset_id, image_url, source_url, creator, attribution_text, attribution_url, license_name, license_url, rights_status }));
   return crypto.createHash("sha256").update(JSON.stringify(snapshot)).digest("hex");
 }
 async function recordProductContentSubmission(db, productId, actorUserId, changeType, previousStatus) {
-  const product = await get(db, `SELECT id,name,description,price,price_minor,location,category_id,unit,quantity,harvest_date,available,approval_status,archived_at,primary_image_id FROM products WHERE id=?`, [productId]);
-  const images = await all(db, "SELECT id,storage_key,mime_type,file_size,sort_order FROM product_images WHERE product_id=? ORDER BY sort_order,id", [productId]);
+  const product = await get(db, `SELECT id,name,description,price,price_minor,location,category_id,attributes_json,unit,quantity,harvest_date,available,approval_status,archived_at,primary_image_id,primary_external_image_id FROM products WHERE id=?`, [productId]);
+  const uploads = await all(db, "SELECT id,'upload' AS source,storage_key,mime_type,file_size,sort_order,rights_status FROM product_images WHERE product_id=? ORDER BY sort_order,id", [productId]);
+  const providers = await all(db, "SELECT id,'provider' AS source,sort_order,provider,provider_asset_id,image_url,source_url,creator,attribution_text,attribution_url,license_name,license_url FROM provider_images WHERE product_id=? ORDER BY sort_order,id", [productId]);
+  const images = [...uploads, ...providers];
   const snapshot = Object.fromEntries(SNAPSHOT_FIELDS.map((key) => [key, product[key] ?? null]));
   snapshot.images = images;
   await run(db, "INSERT INTO product_content_submissions(product_id,actor_user_id,change_type,previous_status,new_status,content_snapshot_json) VALUES(?,?,?,?,?,?)", [productId, actorUserId, changeType, previousStatus || null, product.approval_status, JSON.stringify(snapshot)]);
@@ -73,17 +100,40 @@ function parseProduct(body, partial = false) {
     if (date !== null && date !== "" && (typeof date !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(date) || Number.isNaN(Date.parse(`${date}T00:00:00Z`)) || new Date(`${date}T00:00:00Z`).toISOString().slice(0,10)!==date)) return { error: "Harvest date must use YYYY-MM-DD" };
     result.harvest_date = date || null;
   }
+  if (Object.hasOwn(body, "attributes")) {
+    if (!body.attributes || typeof body.attributes !== "object" || Array.isArray(body.attributes)) return { error: "Product attributes must be an object" };
+    result.attributes = body.attributes;
+  }
   return { value: result };
 }
 async function farmerEligible(db, userId) {
   return Boolean(await get(db, "SELECT u.id FROM users u JOIN farmer_applications a ON a.user_id=u.id WHERE u.id=? AND u.role='farmer' AND u.status='active' AND a.status='approved'", [userId]));
 }
 async function productRow(db, id) {
-  return get(db, `SELECT p.*,c.name AS category_name,im.storage_key AS primary_storage_key,
+  return get(db, `SELECT p.*,c.name AS category_name,
+    CASE WHEN im.rights_status='rejected' THEN NULL ELSE im.storage_key END AS primary_storage_key,
+    im.source_type AS primary_image_source_type,im.rights_status AS primary_image_rights_status,
+    im.rights_attribution_text AS primary_image_attribution_text,im.rights_attribution_url AS primary_image_attribution_url,
+    im.rights_license_name AS primary_image_license_name,im.rights_license_url AS primary_image_license_url,
+    pi.image_url AS primary_external_image_url,pi.provider AS primary_external_provider,pi.source_url AS primary_external_source_url,
+    pi.creator AS primary_external_creator,
+    pi.attribution_text AS primary_external_attribution_text,pi.attribution_url AS primary_external_attribution_url,
+    pi.license_name AS primary_external_license_name,pi.license_url AS primary_external_license_url,
     CASE WHEN p.owner_user_id IS NULL THEN NULL ELSE COALESCE(NULLIF(a.farm_name,''),u.name) END AS farmer_name
     FROM products p LEFT JOIN product_categories c ON c.id=p.category_id
     LEFT JOIN product_images im ON im.id=p.primary_image_id AND im.product_id=p.id
+    LEFT JOIN provider_images pi ON pi.id=p.primary_external_image_id AND pi.product_id=p.id
     LEFT JOIN users u ON u.id=p.owner_user_id LEFT JOIN farmer_applications a ON a.user_id=u.id WHERE p.id=?`, [id]);
+}
+async function validateCategoryAttributes(db, categoryId, attributes, { requireActive = true } = {}) {
+  if (categoryId === null || categoryId === undefined) {
+    if (!attributes || typeof attributes !== "object" || Array.isArray(attributes) || Object.keys(attributes).length) return { error: "Choose a category before adding category-specific attributes" };
+    return { value: {} };
+  }
+  const category = await get(db, "SELECT id,active FROM product_categories WHERE id=?", [categoryId]);
+  if (!category || (requireActive && !category.active)) return { error: "Choose an active category" };
+  const schema = await effectiveAttributeSchema(db, categoryId);
+  return validateAttributeValues(attributes || {}, schema);
 }
 function createProductRouter({ db, auth }) {
   const router = express.Router();
@@ -91,27 +141,72 @@ function createProductRouter({ db, auth }) {
   const uploadQuotaBytes = config.uploadMaxBytesPerFarmer;
   const uploadMinFreeBytes = config.uploadMinFreeBytes;
   router.get("/categories", async (_req, res) => {
-    try { return res.json({ categories: await all(db, "SELECT id,name,description FROM product_categories WHERE active=1 ORDER BY name COLLATE NOCASE") }); }
+    try { return res.json({ categories: await getPublicCategories(db) }); }
     catch { return res.status(500).json({ error: "Unable to load categories" }); }
   });
   router.get("/", async (req, res) => {
     const limitRaw = req.query.limit === undefined ? 24 : Number(req.query.limit), offset = req.query.offset === undefined ? 0 : Number(req.query.offset);
     if (!Number.isInteger(limitRaw) || limitRaw < 1 || !Number.isInteger(offset) || offset < 0 || offset > 100000) return res.status(400).json({ error: "Invalid pagination" });
-    const limit = Math.min(100, limitRaw), where = ["p.approval_status='approved'", "p.available=1", "p.quantity > 0", "p.archived_at IS NULL", "(p.owner_user_id IS NULL OR (u.status='active' AND u.role='farmer' AND a.status='approved'))"], params = [];
+    const limit = Math.min(100, limitRaw), where = [PUBLIC_PRODUCT_PREDICATE], params = [];
     const q = typeof req.query.q === "string" ? req.query.q.trim().slice(0, 100).toLocaleLowerCase() : "";
     if (q) { where.push("(instr(lower(p.name),?)>0 OR instr(lower(p.description),?)>0 OR instr(lower(COALESCE(c.name,'')),?)>0)"); params.push(q,q,q); }
-    if (req.query.category !== undefined && req.query.category !== "") { const category = Number(req.query.category); if (!Number.isSafeInteger(category) || category < 1) return res.status(400).json({ error: "Invalid category filter" }); where.push("p.category_id=?"); params.push(category); }
+    let categoryId = null;
+    if (req.query.category !== undefined && req.query.category !== "") {
+      categoryId = Number(req.query.category);
+      if (!Number.isSafeInteger(categoryId) || categoryId < 1) return res.status(400).json({ error: "Invalid category filter" });
+      where.push(`p.category_id IN (
+        WITH RECURSIVE descendants(id) AS (
+          SELECT id FROM product_categories WHERE id=? AND active=1
+            UNION SELECT child.id FROM product_categories child JOIN descendants d ON child.parent_id=d.id WHERE child.active=1
+        ) SELECT id FROM descendants
+      )`);
+      params.push(categoryId);
+    }
     for (const [key, op] of [["minPrice", ">="], ["maxPrice", "<="]]) if (req.query[key] !== undefined) { const v=Number(req.query[key]); if (!Number.isFinite(v)||v<0||v>10000000) return res.status(400).json({error:"Invalid price filter"}); where.push(`p.price_minor ${op} ?`); params.push(Math.round(v*100)); }
     if(req.query.minPrice!==undefined&&req.query.maxPrice!==undefined&&Number(req.query.minPrice)>Number(req.query.maxPrice))return res.status(400).json({error:"Minimum price cannot exceed maximum price"});
     if (req.query.availability !== undefined && req.query.availability !== "available") return res.status(400).json({error:"Only available products are listed in the marketplace"});
     if(req.query.sort!==undefined&&! ["price_asc","price_desc","name","newest"].includes(req.query.sort))return res.status(400).json({error:"Invalid sort option"});
+    if (req.query.farmer !== undefined) {
+      if (typeof req.query.farmer !== "string" || req.query.farmer.trim().length < 1 || req.query.farmer.length > 80) return res.status(400).json({ error: "Invalid farmer filter" });
+      where.push("instr(lower(COALESCE(NULLIF(a.farm_name,''),u.name,'')),?)>0");
+      params.push(req.query.farmer.trim().toLocaleLowerCase());
+    }
+    const attributeFilters = Object.keys(req.query).filter((key) => key.startsWith("attr_"));
+    if (attributeFilters.length > 8 || (attributeFilters.length && categoryId === null)) return res.status(400).json({ error: "Choose a category before filtering by its attributes" });
+    if (attributeFilters.length) {
+      const schema = await effectiveAttributeSchema(db, categoryId);
+      for (const parameter of attributeFilters) {
+        const key = parameter.slice(5);
+        const definition = schema.find((field) => field.key === key);
+        const value = req.query[parameter];
+        if (!definition || typeof value !== "string" || value.length > 200) return res.status(400).json({ error: "Invalid category attribute filter" });
+        const checked = validateAttributeValues({ [key]: definition.type === "multiselect" ? [...new Set(value.split(",").filter(Boolean))] : definition.type === "number" ? Number(value) : definition.type === "boolean" ? value === "true" ? true : value === "false" ? false : value : value }, [definition], { requireAll: false });
+        if (checked.error) return res.status(400).json({ error: checked.error });
+        const normalized = checked.value[key];
+        if (definition.type === "multiselect") {
+          if (!normalized.length) return res.status(400).json({ error: "Select at least one valid category attribute value" });
+          where.push(`EXISTS (SELECT 1 FROM json_each(p.attributes_json, ?) AS attribute_value WHERE attribute_value.value IN (${normalized.map(() => "?").join(",")}))`);
+          params.push(`$.${key}`, ...normalized);
+        } else {
+          where.push("json_extract(p.attributes_json,?)=?");
+          params.push(`$.${key}`, definition.type === "boolean" ? normalized ? 1 : 0 : normalized);
+        }
+      }
+    }
     const order = ({price_asc:"p.price_minor ASC,p.id DESC",price_desc:"p.price_minor DESC,p.id DESC",name:"p.name COLLATE NOCASE ASC,p.id DESC",newest:"p.id DESC"})[req.query.sort] || "p.id DESC";
-    const joins = `FROM products p LEFT JOIN product_categories c ON c.id=p.category_id LEFT JOIN users u ON u.id=p.owner_user_id LEFT JOIN farmer_applications a ON a.user_id=u.id LEFT JOIN product_images im ON im.id=p.primary_image_id AND im.product_id=p.id`;
+    const joins = `FROM products p LEFT JOIN product_categories c ON c.id=p.category_id LEFT JOIN users u ON u.id=p.owner_user_id LEFT JOIN farmer_applications a ON a.user_id=u.id LEFT JOIN product_images im ON im.id=p.primary_image_id AND im.product_id=p.id AND ${publicImageRightsPredicate("im.rights_status")} LEFT JOIN provider_images pi ON pi.id=p.primary_external_image_id AND pi.product_id=p.id`;
     const base = `${joins} WHERE ${where.join(" AND ")}`;
-    try { const total=(await get(db,`SELECT COUNT(*) AS total ${base}`,params)).total; const rows=await all(db,`SELECT p.*,c.name AS category_name,im.storage_key AS primary_storage_key,CASE WHEN p.owner_user_id IS NULL THEN NULL ELSE COALESCE(NULLIF(a.farm_name,''),u.name) END AS farmer_name ${base} ORDER BY ${order} LIMIT ? OFFSET ?`, [...params,limit,offset]); const products=rows.map(makeProduct); if(Object.keys(req.query).length===0)return res.json(products); return res.json({products,total,limit,offset}); }
+    try { const total=(await get(db,`SELECT COUNT(*) AS total ${base}`,params)).total; const rows=await all(db,`SELECT p.*,c.name AS category_name,im.storage_key AS primary_storage_key,
+      im.source_type AS primary_image_source_type,im.rights_status AS primary_image_rights_status,
+      im.rights_attribution_text AS primary_image_attribution_text,im.rights_attribution_url AS primary_image_attribution_url,
+      im.rights_license_name AS primary_image_license_name,im.rights_license_url AS primary_image_license_url,
+      pi.image_url AS primary_external_image_url,pi.provider AS primary_external_provider,pi.source_url AS primary_external_source_url,pi.creator AS primary_external_creator,
+      pi.attribution_text AS primary_external_attribution_text,pi.attribution_url AS primary_external_attribution_url,
+      pi.license_name AS primary_external_license_name,pi.license_url AS primary_external_license_url,
+      CASE WHEN p.owner_user_id IS NULL THEN NULL ELSE COALESCE(NULLIF(a.farm_name,''),u.name) END AS farmer_name ${base} ORDER BY ${order} LIMIT ? OFFSET ?`, [...params,limit,offset]); const products=rows.map(makeProduct); if(Object.keys(req.query).length===0)return res.json(products); return res.json({products,total,limit,offset}); }
     catch { return res.status(500).json({ error: "Unable to load products" }); }
   });
-  router.get("/:id", async (req,res,next)=>{if(req.params.id==="mine")return next();const id=Number(req.params.id);if(!Number.isSafeInteger(id)||id<1)return res.status(400).json({error:"Invalid product ID"});try{const row=await get(db,`SELECT p.*,c.name AS category_name,im.storage_key AS primary_storage_key,CASE WHEN p.owner_user_id IS NULL THEN NULL ELSE COALESCE(NULLIF(a.farm_name,''),u.name) END AS farmer_name FROM products p LEFT JOIN product_categories c ON c.id=p.category_id LEFT JOIN product_images im ON im.id=p.primary_image_id AND im.product_id=p.id LEFT JOIN users u ON u.id=p.owner_user_id LEFT JOIN farmer_applications a ON a.user_id=u.id WHERE p.id=? AND p.archived_at IS NULL AND p.approval_status='approved' AND p.available=1 AND p.quantity > 0 AND (p.owner_user_id IS NULL OR (u.status='active' AND u.role='farmer' AND a.status='approved'))`,[id]);if(!row)return res.status(404).json({error:"Product not found"});return res.json({product:makeProduct(row)});}catch{return res.status(500).json({error:"Unable to load product"});}});
+  router.get("/:id", async (req,res,next)=>{if(req.params.id==="mine")return next();const id=Number(req.params.id);if(!Number.isSafeInteger(id)||id<1)return res.status(400).json({error:"Invalid product ID"});try{const row=await get(db,`SELECT p.*,c.name AS category_name,im.storage_key AS primary_storage_key,im.source_type AS primary_image_source_type,im.rights_status AS primary_image_rights_status,im.rights_attribution_text AS primary_image_attribution_text,im.rights_attribution_url AS primary_image_attribution_url,im.rights_license_name AS primary_image_license_name,im.rights_license_url AS primary_image_license_url,pi.image_url AS primary_external_image_url,pi.provider AS primary_external_provider,pi.source_url AS primary_external_source_url,pi.creator AS primary_external_creator,pi.attribution_text AS primary_external_attribution_text,pi.attribution_url AS primary_external_attribution_url,pi.license_name AS primary_external_license_name,pi.license_url AS primary_external_license_url,CASE WHEN p.owner_user_id IS NULL THEN NULL ELSE COALESCE(NULLIF(a.farm_name,''),u.name) END AS farmer_name FROM products p LEFT JOIN product_categories c ON c.id=p.category_id LEFT JOIN product_images im ON im.id=p.primary_image_id AND im.product_id=p.id AND ${publicImageRightsPredicate("im.rights_status")} LEFT JOIN provider_images pi ON pi.id=p.primary_external_image_id AND pi.product_id=p.id LEFT JOIN users u ON u.id=p.owner_user_id LEFT JOIN farmer_applications a ON a.user_id=u.id WHERE p.id=? AND ${PUBLIC_PRODUCT_PREDICATE}`,[id]);if(!row)return res.status(404).json({error:"Product not found"});const uploads=await all(db,`SELECT id,'upload' AS source_type,storage_key,mime_type,file_size,sort_order,rights_status,rights_attribution_text,rights_attribution_url,rights_license_name,rights_license_url,CASE WHEN id=? THEN 1 ELSE 0 END AS is_primary FROM product_images WHERE product_id=? AND ${publicImageRightsPredicate()} ORDER BY sort_order,id`,[row.primary_image_id,id]);const providerImages=await all(db,"SELECT id,'provider' AS source_type,image_url,provider,provider_asset_id,source_url,creator,attribution_text,attribution_url,license_name,license_url,sort_order,CASE WHEN id=? THEN 1 ELSE 0 END AS is_primary FROM provider_images WHERE product_id=? ORDER BY sort_order,id",[row.primary_external_image_id,id]);return res.json({product:{...makeProduct(row),category_attribute_schema:await effectiveAttributeSchema(db,row.category_id),images:[...uploads,...providerImages].sort((a,b)=>a.sort_order-b.sort_order||a.id-b.id)}});}catch{return res.status(500).json({error:"Unable to load product"});}});
 
   // Retired in M4: this legacy path created ownerless listings that bypassed moderation
   // and inventory. Creation now goes through the farmer workflow so every listing is
@@ -127,13 +222,13 @@ function createProductRouter({ db, auth }) {
     const rawLimit=req.query.limit===undefined?25:Number(req.query.limit),offset=req.query.offset===undefined?0:Number(req.query.offset);
     if(!Number.isInteger(rawLimit)||rawLimit<1||!Number.isInteger(offset)||offset<0||offset>100000)return res.status(400).json({error:"Invalid pagination"});
     const limit=Math.min(100,rawLimit);
-    try { const total=(await get(db,"SELECT COUNT(*) AS total FROM products WHERE owner_user_id=? AND archived_at IS NULL",[req.user.id])).total;const rows=await all(db,`SELECT p.*,c.name AS category_name,im.storage_key AS primary_storage_key,COALESCE(NULLIF(a.farm_name,''),u.name) AS farmer_name FROM products p LEFT JOIN product_categories c ON c.id=p.category_id LEFT JOIN product_images im ON im.id=p.primary_image_id AND im.product_id=p.id LEFT JOIN users u ON u.id=p.owner_user_id LEFT JOIN farmer_applications a ON a.user_id=u.id WHERE p.owner_user_id=? AND p.archived_at IS NULL ORDER BY p.updated_at DESC,p.id DESC LIMIT ? OFFSET ?`,[req.user.id,limit,offset]);const summary=await get(db,`SELECT COUNT(*) AS total,SUM(CASE WHEN approval_status='approved' THEN 1 ELSE 0 END) AS approved,SUM(CASE WHEN approval_status='pending' THEN 1 ELSE 0 END) AS pending,SUM(CASE WHEN approval_status='rejected' THEN 1 ELSE 0 END) AS rejected,SUM(CASE WHEN available=0 THEN 1 ELSE 0 END) AS unavailable FROM products WHERE owner_user_id=? AND archived_at IS NULL`,[req.user.id]);return res.json({products:rows.map(row=>({...makeProduct(row),approval_status:row.approval_status,moderation_reason:row.moderation_reason,harvest_date:row.harvest_date,updated_at:row.updated_at})),total,limit,offset,summary:Object.fromEntries(Object.entries(summary).map(([key,value])=>[key,Number(value||0)]))}); }
+    try { const total=(await get(db,"SELECT COUNT(*) AS total FROM products WHERE owner_user_id=? AND archived_at IS NULL",[req.user.id])).total;const rows=await all(db,`SELECT p.*,c.name AS category_name,im.storage_key AS primary_storage_key,im.source_type AS primary_image_source_type,im.rights_status AS primary_image_rights_status,im.rights_attribution_text AS primary_image_attribution_text,im.rights_attribution_url AS primary_image_attribution_url,im.rights_license_name AS primary_image_license_name,im.rights_license_url AS primary_image_license_url,pi.image_url AS primary_external_image_url,pi.provider AS primary_external_provider,pi.source_url AS primary_external_source_url,pi.creator AS primary_external_creator,pi.attribution_text AS primary_external_attribution_text,pi.attribution_url AS primary_external_attribution_url,pi.license_name AS primary_external_license_name,pi.license_url AS primary_external_license_url,COALESCE(NULLIF(a.farm_name,''),u.name) AS farmer_name FROM products p LEFT JOIN product_categories c ON c.id=p.category_id LEFT JOIN product_images im ON im.id=p.primary_image_id AND im.product_id=p.id AND im.rights_status<>'rejected' LEFT JOIN provider_images pi ON pi.id=p.primary_external_image_id AND pi.product_id=p.id LEFT JOIN users u ON u.id=p.owner_user_id LEFT JOIN farmer_applications a ON a.user_id=u.id WHERE p.owner_user_id=? AND p.archived_at IS NULL ORDER BY p.updated_at DESC,p.id DESC LIMIT ? OFFSET ?`,[req.user.id,limit,offset]);const summary=await get(db,`SELECT COUNT(*) AS total,SUM(CASE WHEN approval_status='approved' THEN 1 ELSE 0 END) AS approved,SUM(CASE WHEN approval_status='pending' THEN 1 ELSE 0 END) AS pending,SUM(CASE WHEN approval_status='rejected' THEN 1 ELSE 0 END) AS rejected,SUM(CASE WHEN available=0 THEN 1 ELSE 0 END) AS unavailable FROM products WHERE owner_user_id=? AND archived_at IS NULL`,[req.user.id]);return res.json({products:rows.map(row=>({...makeProduct(row),approval_status:row.approval_status,moderation_reason:row.moderation_reason,harvest_date:row.harvest_date,updated_at:row.updated_at})),total,limit,offset,summary:Object.fromEntries(Object.entries(summary).map(([key,value])=>[key,Number(value||0)]))}); }
     catch { return res.status(500).json({error:"Unable to load your products"}); }
   });
   router.post("/farmer", productWriteLimit, async (req,res) => {
     const parsed=parseProduct(req.body); if(parsed.error) return res.status(400).json({error:parsed.error}); const p=parsed.value;
-    try { if(p.category_id && !await get(db,"SELECT id FROM product_categories WHERE id=? AND active=1",[p.category_id])) return res.status(400).json({error:"Choose an active category"});
-      const inserted=await run(db,"INSERT INTO products(owner_user_id,name,normalized_name,description,price,price_minor,location,category_id,unit,normalized_unit,quantity,harvest_date,available,approval_status,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,'pending',CURRENT_TIMESTAMP)",[req.user.id,p.name,normalizeProductSearchText(p.name),p.description,p.price,p.price_minor,p.location,p.category_id,p.unit,normalizeProductSearchText(p.unit||"kg"),p.quantity,p.harvest_date||null,p.available]);
+    try { const attributes=await validateCategoryAttributes(db,p.category_id,p.attributes||{});if(attributes.error)return res.status(400).json({error:attributes.error});
+      const inserted=await run(db,"INSERT INTO products(owner_user_id,name,normalized_name,description,price,price_minor,location,category_id,attributes_json,unit,normalized_unit,quantity,harvest_date,available,approval_status,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,'pending',CURRENT_TIMESTAMP)",[req.user.id,p.name,normalizeProductSearchText(p.name),p.description,p.price,p.price_minor,p.location,p.category_id,JSON.stringify(attributes.value),p.unit,normalizeProductSearchText(p.unit||"kg"),p.quantity,p.harvest_date||null,p.available]);
       return res.status(201).json({product:{...makeProduct(await productRow(db,inserted.lastID)),approval_status:"pending",moderation_reason:null}});
     } catch { return res.status(500).json({error:"Unable to create product"}); }
   });
@@ -159,7 +254,7 @@ function createProductRouter({ db, auth }) {
       return res.json({product:{...makeProduct(row),approval_status:row.approval_status,moderation_reason:row.moderation_reason}});
     } catch { return res.status(500).json({error:"Unable to resubmit product"}); }
   });
-  router.get("/mine/:id", async (req,res) => { const id=Number(req.params.id); if(!Number.isSafeInteger(id)||id<1)return res.status(400).json({error:"Invalid product ID"}); try { const row=await get(db,"SELECT * FROM products WHERE id=? AND owner_user_id=? AND archived_at IS NULL",[id,req.user.id]); if(!row)return res.status(404).json({error:"Product not found"}); const hydrated=await productRow(db,id); const product={...makeProduct(hydrated),primary_image_id:row.primary_image_id,approval_status:row.approval_status,moderation_reason:row.moderation_reason,harvest_date:row.harvest_date,images:await all(db,"SELECT id,storage_key,mime_type,file_size,sort_order,CASE WHEN id=? THEN 1 ELSE 0 END AS is_primary FROM product_images WHERE product_id=? ORDER BY sort_order,id",[row.primary_image_id,id])}; return res.json({product}); } catch{return res.status(500).json({error:"Unable to load product"});} });
+  router.get("/mine/:id", async (req,res) => { const id=Number(req.params.id); if(!Number.isSafeInteger(id)||id<1)return res.status(400).json({error:"Invalid product ID"}); try { const row=await get(db,"SELECT * FROM products WHERE id=? AND owner_user_id=? AND archived_at IS NULL",[id,req.user.id]); if(!row)return res.status(404).json({error:"Product not found"}); const hydrated=await productRow(db,id); const uploads=await all(db,"SELECT id,'upload' AS source_type,storage_key,mime_type,file_size,sort_order,rights_status,rights_attribution_text,rights_attribution_url,rights_license_name,rights_license_url,CASE WHEN id=? THEN 1 ELSE 0 END AS is_primary FROM product_images WHERE product_id=? ORDER BY sort_order,id",[row.primary_image_id,id]);const providerImages=await all(db,"SELECT id,'provider' AS source_type,image_url,provider,provider_asset_id,source_url,creator,attribution_text,attribution_url,license_name,license_url,sort_order,CASE WHEN id=? THEN 1 ELSE 0 END AS is_primary FROM provider_images WHERE product_id=? ORDER BY sort_order,id",[row.primary_external_image_id,id]);const product={...makeProduct(hydrated),primary_image_id:row.primary_image_id,primary_external_image_id:row.primary_external_image_id,approval_status:row.approval_status,moderation_reason:row.moderation_reason,harvest_date:row.harvest_date,category_attribute_schema:await effectiveAttributeSchema(db,row.category_id),images:[...uploads,...providerImages].sort((a,b)=>a.sort_order-b.sort_order||a.id-b.id)}; return res.json({product}); } catch{return res.status(500).json({error:"Unable to load product"});} });
   // The product read, the moderation-status decision and the write all happen inside one
   // serialized transaction. If the status were read outside it, an administrator approval
   // landing between the read and the update would be silently overwritten, leaving approved
@@ -173,13 +268,22 @@ function createProductRouter({ db, auth }) {
     if (!Object.keys(p).length) return res.status(400).json({ error: "Provide fields to update" });
     try {
       const outcome = await transaction(db, async () => {
-        const existing = await get(db, "SELECT id,approval_status,quantity,updated_at FROM products WHERE id=? AND owner_user_id=? AND archived_at IS NULL", [id, req.user.id]);
+        const existing = await get(db, "SELECT id,approval_status,quantity,category_id,attributes_json,updated_at FROM products WHERE id=? AND owner_user_id=? AND archived_at IS NULL", [id, req.user.id]);
         if (!existing) return { status: 404, error: "Product not found" };
         if (p.available === 1 && (p.quantity === undefined ? Number(existing.quantity) <= 0 : Number(p.quantity) <= 0)) return { status: 400, error: "Set a positive quantity before marking the product available" };
-        if (p.category_id && !await get(db, "SELECT id FROM product_categories WHERE id=? AND active=1", [p.category_id])) return { status: 400, error: "Choose an active category" };
-        const keys = Object.keys(p);
+        const categoryId = Object.hasOwn(p, "category_id") ? p.category_id : existing.category_id;
+        const attributeValues = Object.hasOwn(p, "attributes") ? p.attributes : parseJson(existing.attributes_json || "{}", {});
+        const attributes = await validateCategoryAttributes(db, categoryId, attributeValues, {
+          requireActive: Object.hasOwn(p, "category_id") && p.category_id !== existing.category_id
+        });
+        if (attributes.error) return { status: 400, error: attributes.error };
+        const keys = Object.keys(p).filter((key) => key !== "attributes");
         const assigns = keys.map((key) => `${key}=?`);
         const params = keys.map((key) => p[key]);
+        if (Object.hasOwn(p, "attributes") || (Object.hasOwn(p, "category_id") && p.category_id !== existing.category_id)) {
+          assigns.push("attributes_json=?");
+          params.push(JSON.stringify(attributes.value));
+        }
         if (Object.hasOwn(p, "name")) {
           assigns.push("normalized_name=?");
           params.push(normalizeProductSearchText(p.name));
@@ -188,7 +292,7 @@ function createProductRouter({ db, auth }) {
           assigns.push("normalized_unit=?");
           params.push(normalizeProductSearchText(p.unit || "kg"));
         }
-        const important = ["name", "description", "category_id", "price_minor", "unit", "harvest_date", "location"].some((key) => Object.hasOwn(p, key));
+        const important = ["name", "description", "category_id", "attributes", "price_minor", "unit", "harvest_date", "location"].some((key) => Object.hasOwn(p, key));
         // Approved listings keep returning to review on content edits; rejected and pending
         // listings keep their current status and reason until an explicit resubmission.
         if (important && existing.approval_status === "approved") {
@@ -250,7 +354,7 @@ function createProductRouter({ db, auth }) {
     let file;
     try {
       if(!await get(db,"SELECT id FROM products WHERE id=? AND owner_user_id=? AND archived_at IS NULL",[id,req.user.id]))return res.status(404).json({error:"Product not found"});
-      if((await get(db,"SELECT COUNT(*) AS n FROM product_images WHERE product_id=?",[id])).n>=8)return res.status(409).json({error:"A product can have at most 8 images"});
+      if((await get(db,"SELECT (SELECT COUNT(*) FROM product_images WHERE product_id=?)+(SELECT COUNT(*) FROM provider_images WHERE product_id=?) AS n",[id,id])).n>=8)return res.status(409).json({error:"A product can have at most 8 images"});
       const limited=uploadLimits.check(req.user.id);
       if(!limited.allowed){res.set("Retry-After",String(Math.max(1,Math.ceil(limited.retryAfterMs/1000))));return res.status(429).json({error:"Too many image uploads. Try again later."});}
       const existingBytes=await images.aggregateBytes(db,req.user.id);
@@ -261,14 +365,16 @@ function createProductRouter({ db, auth }) {
       if(existingBytes+parsed.file.buffer.length>uploadQuotaBytes)return res.status(409).json({error:"Storage quota exceeded. Remove unused images before uploading more."});
       file=await images.writeImage(parsed.file,{minFreeBytes:uploadMinFreeBytes});
       const result=await transaction(db,async()=>{
-        const product=await get(db,"SELECT id,primary_image_id,approval_status FROM products WHERE id=? AND owner_user_id=? AND archived_at IS NULL",[id,req.user.id]);
+        const product=await get(db,"SELECT id,primary_image_id,primary_external_image_id,approval_status FROM products WHERE id=? AND owner_user_id=? AND archived_at IS NULL",[id,req.user.id]);
         if(!product)throw Object.assign(new Error("product_unavailable"),{code:"PRODUCT_UNAVAILABLE"});
-        const count=await get(db,"SELECT COUNT(*) AS n FROM product_images WHERE product_id=?",[id]);
+        const count=await get(db,"SELECT (SELECT COUNT(*) FROM product_images WHERE product_id=?)+(SELECT COUNT(*) FROM provider_images WHERE product_id=?) AS n",[id,id]);
         if(count.n>=8)throw Object.assign(new Error("image_limit"),{code:"IMAGE_LIMIT"});
         const used=await images.aggregateBytes(db,req.user.id);
         if(used+file.size>uploadQuotaBytes)throw Object.assign(new Error("quota"),{code:"QUOTA"});
-        const inserted=await run(db,"INSERT INTO product_images(product_id,storage_key,original_name,mime_type,file_size,sort_order) VALUES(?,?,?,?,?,?)",[id,file.key,parsed.file.originalName,file.mimeType,file.size,count.n]);
-        if(!product.primary_image_id)await run(db,"UPDATE products SET primary_image_id=?,updated_at=CURRENT_TIMESTAMP WHERE id=? AND owner_user_id=? AND archived_at IS NULL",[inserted.lastID,id,req.user.id]);
+        const assertedAt=new Date().toISOString();
+        const inserted=await run(db,"INSERT INTO product_images(product_id,storage_key,original_name,mime_type,file_size,sort_order,source_type,rights_status,rights_asserted_by,rights_asserted_at) VALUES(?,?,?,?,?,?,'farmer_upload','farmer_attested',?,?)",[id,file.key,parsed.file.originalName,file.mimeType,file.size,count.n,req.user.id,assertedAt]);
+        if(!product.primary_image_id&&!product.primary_external_image_id)await run(db,"UPDATE products SET primary_image_id=?,updated_at=CURRENT_TIMESTAMP WHERE id=? AND owner_user_id=? AND archived_at IS NULL",[inserted.lastID,id,req.user.id]);
+        await run(db,"INSERT INTO image_rights_events(product_image_id,actor_user_id,action,after_json) VALUES(?,?,'farmer_attested',?)",[inserted.lastID,req.user.id,JSON.stringify({rights_status:"farmer_attested",rights_asserted_by:req.user.id,rights_asserted_at:assertedAt})]);
         if(product.approval_status==="approved")await run(db,"UPDATE products SET approval_status='pending',moderation_reason=NULL,reviewed_by=NULL,reviewed_at=NULL,updated_at=CURRENT_TIMESTAMP WHERE id=? AND owner_user_id=? AND archived_at IS NULL AND approval_status='approved'",[id,req.user.id]);
         await recordProductContentSubmission(db,id,req.user.id,"image_added",product.approval_status);
         return {id:inserted.lastID};
@@ -285,8 +391,132 @@ function createProductRouter({ db, auth }) {
       return res.status(500).json({error:"Unable to save image"});
     }
   });
-  router.delete("/mine/:id/images/:imageId",productWriteLimit,async(req,res)=>{const id=Number(req.params.id),imageId=Number(req.params.imageId); if(!Number.isSafeInteger(id)||id<1||!Number.isSafeInteger(imageId)||imageId<1)return res.status(400).json({error:"Invalid image"});try{const result=await transaction(db,async()=>{const product=await get(db,"SELECT id,approval_status FROM products WHERE id=? AND owner_user_id=? AND archived_at IS NULL",[id,req.user.id]);if(!product)return null;const image=await get(db,"SELECT id,storage_key FROM product_images WHERE id=? AND product_id=?",[imageId,id]);if(!image)return false;await run(db,"UPDATE products SET primary_image_id=(SELECT id FROM product_images WHERE product_id=? AND id<>? ORDER BY sort_order,id LIMIT 1) WHERE id=? AND primary_image_id=?",[id,imageId,id,imageId]);await run(db,"DELETE FROM product_images WHERE id=? AND product_id=?",[imageId,id]);if(product.approval_status==="approved")await run(db,"UPDATE products SET approval_status='pending',moderation_reason=NULL,reviewed_by=NULL,reviewed_at=NULL,updated_at=CURRENT_TIMESTAMP WHERE id=? AND owner_user_id=? AND archived_at IS NULL AND approval_status='approved'",[id,req.user.id]);else await run(db,"UPDATE products SET updated_at=CURRENT_TIMESTAMP WHERE id=? AND owner_user_id=? AND archived_at IS NULL",[id,req.user.id]);await recordProductContentSubmission(db,id,req.user.id,"image_removed",product.approval_status);return image;});if(result===null)return res.status(404).json({error:"Product not found"});if(result===false)return res.status(404).json({error:"Image not found"});await images.removeImage(result.storage_key);return res.status(204).end();}catch{return res.status(500).json({error:"Unable to remove image"});}});
-  router.patch("/mine/:id/images/:imageId/primary",productWriteLimit,async(req,res)=>{const id=Number(req.params.id),imageId=Number(req.params.imageId);if(!Number.isSafeInteger(id)||id<1||!Number.isSafeInteger(imageId)||imageId<1)return res.status(400).json({error:"Invalid image"});try{const result=await transaction(db,async()=>{const product=await get(db,"SELECT id,approval_status,primary_image_id FROM products WHERE id=? AND owner_user_id=? AND archived_at IS NULL",[id,req.user.id]);if(!product)return null;if(!await get(db,"SELECT id FROM product_images WHERE id=? AND product_id=?",[imageId,id]))return false;if(Number(product.primary_image_id)===imageId)return {unchanged:true};await run(db,"UPDATE products SET primary_image_id=?,approval_status=CASE WHEN approval_status='approved' THEN 'pending' ELSE approval_status END,moderation_reason=CASE WHEN approval_status='approved' THEN NULL ELSE moderation_reason END,reviewed_by=CASE WHEN approval_status='approved' THEN NULL ELSE reviewed_by END,reviewed_at=CASE WHEN approval_status='approved' THEN NULL ELSE reviewed_at END,updated_at=CURRENT_TIMESTAMP WHERE id=? AND owner_user_id=? AND archived_at IS NULL",[imageId,id,req.user.id]);await recordProductContentSubmission(db,id,req.user.id,"primary_image_changed",product.approval_status);return {ok:true};});if(!result)return res.status(404).json({error:"Product not found"});if(result===false)return res.status(404).json({error:"Product or image not found"});return res.json({ok:true});}catch{return res.status(500).json({error:"Unable to select primary image"});}});
+  router.delete("/mine/:id/images/:imageId",productWriteLimit,async(req,res)=>{
+    const id=Number(req.params.id),imageId=Number(req.params.imageId);
+    if(!Number.isSafeInteger(id)||id<1||!Number.isSafeInteger(imageId)||imageId<1)return res.status(400).json({error:"Invalid image"});
+    try {
+      const result=await transaction(db,async()=>{
+        const product=await get(db,"SELECT id,approval_status,primary_image_id FROM products WHERE id=? AND owner_user_id=? AND archived_at IS NULL",[id,req.user.id]);
+        if(!product)return null;
+        const image=await get(db,"SELECT id,storage_key FROM product_images WHERE id=? AND product_id=?",[imageId,id]);
+        if(!image)return false;
+        if(Number(product.primary_image_id)===imageId){
+          const nextUpload=await get(db,"SELECT id FROM product_images WHERE product_id=? AND id<>? AND rights_status<>'rejected' ORDER BY sort_order,id LIMIT 1",[id,imageId]);
+          const nextProvider=nextUpload?null:await get(db,"SELECT id FROM provider_images WHERE product_id=? ORDER BY sort_order,id LIMIT 1",[id]);
+          await run(db,"UPDATE products SET primary_image_id=?,primary_external_image_id=?,updated_at=CURRENT_TIMESTAMP WHERE id=? AND owner_user_id=?",
+            [nextUpload?.id||null,nextProvider?.id||null,id,req.user.id]);
+        }
+        await run(db,"DELETE FROM product_images WHERE id=? AND product_id=?",[imageId,id]);
+        if(product.approval_status==="approved")await run(db,"UPDATE products SET approval_status='pending',moderation_reason=NULL,reviewed_by=NULL,reviewed_at=NULL,updated_at=CURRENT_TIMESTAMP WHERE id=? AND owner_user_id=? AND archived_at IS NULL AND approval_status='approved'",[id,req.user.id]);
+        else await run(db,"UPDATE products SET updated_at=CURRENT_TIMESTAMP WHERE id=? AND owner_user_id=? AND archived_at IS NULL",[id,req.user.id]);
+        await recordProductContentSubmission(db,id,req.user.id,"image_removed",product.approval_status);
+        return image;
+      });
+      if(result===null)return res.status(404).json({error:"Product not found"});
+      if(result===false)return res.status(404).json({error:"Image not found"});
+      await images.removeImage(result.storage_key);
+      return res.status(204).end();
+    }catch{return res.status(500).json({error:"Unable to remove image"});}
+  });
+  router.delete("/mine/:id/external-images/:imageId",productWriteLimit,async(req,res)=>{
+    const id=Number(req.params.id),imageId=Number(req.params.imageId);
+    if(!Number.isSafeInteger(id)||id<1||!Number.isSafeInteger(imageId)||imageId<1)return res.status(400).json({error:"Invalid image"});
+    try{
+      const result=await transaction(db,async()=>{
+        const product=await get(db,"SELECT id,approval_status,primary_external_image_id FROM products WHERE id=? AND owner_user_id=? AND archived_at IS NULL",[id,req.user.id]);
+        if(!product)return null;
+        const image=await get(db,"SELECT id FROM provider_images WHERE id=? AND product_id=?",[imageId,id]);
+        if(!image)return false;
+        if(Number(product.primary_external_image_id)===imageId){
+          const nextProvider=await get(db,"SELECT id FROM provider_images WHERE product_id=? AND id<>? ORDER BY sort_order,id LIMIT 1",[id,imageId]);
+          const nextUpload=nextProvider?null:await get(db,"SELECT id FROM product_images WHERE product_id=? AND rights_status<>'rejected' ORDER BY sort_order,id LIMIT 1",[id]);
+          await run(db,"UPDATE products SET primary_external_image_id=?,primary_image_id=?,updated_at=CURRENT_TIMESTAMP WHERE id=? AND owner_user_id=?",
+            [nextProvider?.id||null,nextUpload?.id||null,id,req.user.id]);
+        }
+        await run(db,"DELETE FROM provider_images WHERE id=? AND product_id=?",[imageId,id]);
+        if(product.approval_status==="approved")await run(db,"UPDATE products SET approval_status='pending',moderation_reason=NULL,reviewed_by=NULL,reviewed_at=NULL,updated_at=CURRENT_TIMESTAMP WHERE id=? AND owner_user_id=? AND archived_at IS NULL AND approval_status='approved'",[id,req.user.id]);
+        else await run(db,"UPDATE products SET updated_at=CURRENT_TIMESTAMP WHERE id=? AND owner_user_id=? AND archived_at IS NULL",[id,req.user.id]);
+        await recordProductContentSubmission(db,id,req.user.id,"image_removed",product.approval_status);
+        return true;
+      });
+      if(result===null)return res.status(404).json({error:"Product not found"});
+      if(result===false)return res.status(404).json({error:"Image not found"});
+      return res.status(204).end();
+    }catch{return res.status(500).json({error:"Unable to remove provider image"});}
+  });
+  router.patch("/mine/:id/images/order",productWriteLimit,async(req,res)=>{
+    const id=Number(req.params.id),order=req.body?.images;
+    if(!Number.isSafeInteger(id)||id<1||!Array.isArray(order)||order.length>16||Object.keys(req.body||{}).some(key=>key!=="images"))return res.status(400).json({error:"Provide the complete ordered image list"});
+    const normalized=[];
+    for(const entry of order){
+      if(!entry||typeof entry!=="object"||!["upload","provider"].includes(entry.source_type)||!Number.isSafeInteger(entry.id)||entry.id<1)return res.status(400).json({error:"Invalid image ordering"});
+      normalized.push({source_type:entry.source_type,id:entry.id});
+    }
+    if(new Set(normalized.map(entry=>`${entry.source_type}:${entry.id}`)).size!==normalized.length)return res.status(400).json({error:"Image order contains duplicates"});
+    try{
+      const result=await transaction(db,async()=>{
+        const product=await get(db,"SELECT id,approval_status FROM products WHERE id=? AND owner_user_id=? AND archived_at IS NULL",[id,req.user.id]);
+        if(!product)return null;
+        const uploads=await all(db,"SELECT id FROM product_images WHERE product_id=?",[id]);
+        const providers=await all(db,"SELECT id FROM provider_images WHERE product_id=?",[id]);
+        const expected=[...uploads.map(row=>`upload:${row.id}`),...providers.map(row=>`provider:${row.id}`)].sort();
+        const actual=normalized.map(entry=>`${entry.source_type}:${entry.id}`).sort();
+        if(expected.length!==actual.length||expected.some((value,index)=>value!==actual[index]))return false;
+        const previous=[];
+        for(let index=0;index<normalized.length;index++){
+          const entry=normalized[index];
+          const table=entry.source_type==="upload"?"product_images":"provider_images";
+          const image=await get(db,`SELECT id,sort_order FROM ${table} WHERE id=? AND product_id=?`,[entry.id,id]);
+          previous.push({source_type:entry.source_type,id:entry.id,sort_order:image.sort_order});
+          await run(db,`UPDATE ${table} SET sort_order=? WHERE id=? AND product_id=?`,[index,entry.id,id]);
+        }
+        await run(db,"INSERT INTO product_image_order_events(product_id,actor_user_id,before_json,after_json) VALUES(?,?,?,?)",[id,req.user.id,JSON.stringify(previous),JSON.stringify(normalized)]);
+        if(product.approval_status==="approved")await run(db,"UPDATE products SET approval_status='pending',moderation_reason=NULL,reviewed_by=NULL,reviewed_at=NULL,updated_at=CURRENT_TIMESTAMP WHERE id=? AND owner_user_id=? AND archived_at IS NULL AND approval_status='approved'",[id,req.user.id]);
+        else await run(db,"UPDATE products SET updated_at=CURRENT_TIMESTAMP WHERE id=? AND owner_user_id=? AND archived_at IS NULL",[id,req.user.id]);
+        await recordProductContentSubmission(db,id,req.user.id,"content_edit",product.approval_status);
+        return true;
+      });
+      if(result===null)return res.status(404).json({error:"Product not found"});
+      if(result===false)return res.status(409).json({error:"Image list changed. Reload before reordering."});
+      return res.json({ok:true});
+    }catch{return res.status(500).json({error:"Unable to reorder images"});}
+  });
+  router.patch("/mine/:id/images/:imageId/primary",productWriteLimit,async(req,res)=>{
+    const id=Number(req.params.id),imageId=Number(req.params.imageId);
+    if(!Number.isSafeInteger(id)||id<1||!Number.isSafeInteger(imageId)||imageId<1)return res.status(400).json({error:"Invalid image"});
+    try{
+      const result=await transaction(db,async()=>{
+        const product=await get(db,"SELECT id,approval_status,primary_image_id FROM products WHERE id=? AND owner_user_id=? AND archived_at IS NULL",[id,req.user.id]);
+        if(!product)return null;
+        if(!await get(db,"SELECT id FROM product_images WHERE id=? AND product_id=? AND rights_status<>'rejected'",[imageId,id]))return false;
+        if(Number(product.primary_image_id)===imageId)return {unchanged:true};
+        await run(db,"UPDATE products SET primary_image_id=?,primary_external_image_id=NULL,approval_status=CASE WHEN approval_status='approved' THEN 'pending' ELSE approval_status END,moderation_reason=CASE WHEN approval_status='approved' THEN NULL ELSE moderation_reason END,reviewed_by=CASE WHEN approval_status='approved' THEN NULL ELSE reviewed_by END,reviewed_at=CASE WHEN approval_status='approved' THEN NULL ELSE reviewed_at END,updated_at=CURRENT_TIMESTAMP WHERE id=? AND owner_user_id=? AND archived_at IS NULL",[imageId,id,req.user.id]);
+        await recordProductContentSubmission(db,id,req.user.id,"primary_image_changed",product.approval_status);
+        return {ok:true};
+      });
+      if(!result)return res.status(404).json({error:"Product not found"});
+      if(result===false)return res.status(404).json({error:"Product or image not found"});
+      return res.json({ok:true});
+    }catch{return res.status(500).json({error:"Unable to select primary image"});}
+  });
+  router.patch("/mine/:id/external-images/:imageId/primary",productWriteLimit,async(req,res)=>{
+    const id=Number(req.params.id),imageId=Number(req.params.imageId);
+    if(!Number.isSafeInteger(id)||id<1||!Number.isSafeInteger(imageId)||imageId<1)return res.status(400).json({error:"Invalid image"});
+    try{
+      const result=await transaction(db,async()=>{
+        const product=await get(db,"SELECT id,approval_status,primary_external_image_id FROM products WHERE id=? AND owner_user_id=? AND archived_at IS NULL",[id,req.user.id]);
+        if(!product)return null;
+        if(!await get(db,"SELECT id FROM provider_images WHERE id=? AND product_id=?",[imageId,id]))return false;
+        if(Number(product.primary_external_image_id)===imageId)return {unchanged:true};
+        await run(db,"UPDATE products SET primary_external_image_id=?,primary_image_id=NULL,approval_status=CASE WHEN approval_status='approved' THEN 'pending' ELSE approval_status END,moderation_reason=CASE WHEN approval_status='approved' THEN NULL ELSE moderation_reason END,reviewed_by=CASE WHEN approval_status='approved' THEN NULL ELSE reviewed_by END,reviewed_at=CASE WHEN approval_status='approved' THEN NULL ELSE reviewed_at END,updated_at=CURRENT_TIMESTAMP WHERE id=? AND owner_user_id=? AND archived_at IS NULL",[imageId,id,req.user.id]);
+        await recordProductContentSubmission(db,id,req.user.id,"primary_image_changed",product.approval_status);
+        return {ok:true};
+      });
+      if(!result)return res.status(404).json({error:"Product not found"});
+      if(result===false)return res.status(404).json({error:"Product or image not found"});
+      return res.json({ok:true});
+    }catch{return res.status(500).json({error:"Unable to select primary image"});}
+  });
   return router;
 }
-module.exports={createProductRouter,makeProduct,parseProduct,farmerEligible,productRow,productContentVersion};
+module.exports={createProductRouter,makeProduct,parseProduct,farmerEligible,productRow,productContentVersion,recordProductContentSubmission,validateCategoryAttributes};

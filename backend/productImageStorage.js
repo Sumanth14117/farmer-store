@@ -32,6 +32,8 @@ function parseMultipartFile(buffer, contentType) {
   if (!markerText || markerText.length > 70 || /[^\x20-\x7e]/.test(markerText)) return { error: "Expected a multipart image upload" };
   const marker = Buffer.from(`--${markerText}`);
   const parts = [];
+  let rightsConfirmed = false;
+  let rightsConfirmationSeen = false;
   let cursor = 0;
   while ((cursor = buffer.indexOf(marker, cursor)) !== -1) {
     cursor += marker.length;
@@ -42,19 +44,28 @@ function parseMultipartFile(buffer, contentType) {
     const headers = buffer.toString("latin1", cursor, headerEnd);
     const nextBoundary = buffer.indexOf(Buffer.concat([Buffer.from("\r\n"), marker]), headerEnd + 4);
     if (nextBoundary < 0) return { error: "Malformed image upload" };
-    const disposition = /content-disposition:\s*form-data;[^\r\n]*name="image"[^\r\n]*/i.exec(headers);
-    if (disposition) {
+    const disposition = /content-disposition:\s*form-data;[^\r\n]*/i.exec(headers);
+    if (!disposition) return { error: "Malformed image upload" };
+    const fieldName = /\bname="([^"]+)"/i.exec(disposition[0])?.[1];
+    if (fieldName === "rights_confirmed" && !/filename=/i.test(disposition[0])) {
+      if (rightsConfirmationSeen) return { error: "Duplicate image rights confirmation" };
+      rightsConfirmationSeen = true;
+      const value = buffer.toString("utf8", headerEnd + 4, nextBoundary);
+      if (value !== "true") return { error: "Confirm that you have permission to submit this photograph" };
+      rightsConfirmed = true;
+    } else if (fieldName === "image") {
       if (/filename\*=/i.test(disposition[0])) return { error: "Unsupported image filename" };
       const body = buffer.subarray(headerEnd + 4, nextBoundary);
       if (body.length > MAX_IMAGE_BYTES) return { error: "Image must be 5 MB or smaller" };
       parts.push({ body, headers, filename: /filename="([^"]*)"/i.exec(disposition[0])?.[1] || "image" });
-    }
+    } else return { error: "Unsupported image upload field" };
     cursor = nextBoundary + 2;
   }
   if (parts.length !== 1) return { error: "Upload exactly one image file" };
   const detected = detectImage(parts[0].body);
   if (!detected) return { error: "Only JPEG, PNG and WebP images are supported" };
-  return { file: { buffer: parts[0].body, mimeType: detected, originalName: path.basename(parts[0].filename).replace(/[\x00-\x1f\x7f]/g, "").slice(0, 180) || "image" } };
+  if (!rightsConfirmed) return { error: "Confirm that you have permission to submit this photograph" };
+  return { file: { buffer: parts[0].body, mimeType: detected, originalName: path.basename(parts[0].filename).replace(/[\x00-\x1f\x7f]/g, "").slice(0, 180) || "image" }, rightsConfirmed };
 }
 function readRequest(req, limit = MAX_IMAGE_BYTES + 64 * 1024) {
   return new Promise((resolve, reject) => {
