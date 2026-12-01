@@ -128,7 +128,7 @@ The backend binds to port 4000 and persists the development database through the
 - Upload quotas and rate limits are enforced per authenticated farmer, but the hourly window is process-local: multiple backend replicas each allow their own window.
 - Product image storage is local disk. A shared durable volume is required if the backend is ever scaled beyond one host.
 - Delivery-partner workflows (assignment, tracking, status transitions) are not implemented; the `delivery_partner` role exists for administration only.
-- Browser-driven responsive checks were run manually at the documented viewports; there is no automated browser test suite in CI.
+- Browser-driven responsive checks were run manually at the documented viewports. Automated Playwright browser workflows are also included in CI; all nine workflows passed in the M4 pull-request run.
 
 
 ## M2 authentication and roles
