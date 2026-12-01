@@ -324,6 +324,9 @@ async function main() {
     await rejectRow.getByRole("button", { name: "Inspect" }).click();
     await adminPage.getByLabel(/Rejection reason/).fill(reason);
     await adminPage.getByRole("button", { name: "Reject product" }).click();
+    // The click dispatches the async React handler; wait for its success state before
+    // reading the API so this assertion cannot race the moderation request.
+    await adminPage.getByRole("status").filter({ hasText: "Product rejected." }).waitFor();
     const rejected = await apiRequest(`/admin/products/${cucumbers.data.product.id}`, { token: admin.accessToken });
     assert.equal(rejected.data.product.approval_status, "rejected");
     assert.equal(rejected.data.product.moderation_reason, reason);
