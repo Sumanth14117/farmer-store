@@ -1,0 +1,29 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 933" role="img" aria-labelledby="tomatoesTitle">
+  <title id="tomatoesTitle">Illustration of three ripe tomatoes</title>
+  <rect width="1280" height="933" fill="#eef4e6"/>
+  <ellipse cx="640" cy="820" rx="430" ry="52" fill="#dbe7cd"/>
+  <g>
+    <circle cx="430" cy="560" r="190" fill="#d94a3d"/>
+    <circle cx="430" cy="560" r="190" fill="url(#tomatoShade)"/>
+    <path d="M430 372c-34 0-58 20-58 20s30 18 58 18 58-18 58-18-24-20-58-20z" fill="#3f7d3a"/>
+    <path d="M430 410l-30-52m30 52l34-50m-34 50v46" stroke="#3f7d3a" stroke-width="16" stroke-linecap="round" fill="none"/>
+  </g>
+  <g>
+    <circle cx="820" cy="600" r="170" fill="#e2574a"/>
+    <circle cx="820" cy="600" r="170" fill="url(#tomatoShade)"/>
+    <path d="M820 430c-30 0-52 18-52 18s27 16 52 16 52-16 52-16-22-18-52-18z" fill="#3f7d3a"/>
+    <path d="M820 464l-26-46m26 46l30-44m-30 44v42" stroke="#3f7d3a" stroke-width="14" stroke-linecap="round" fill="none"/>
+  </g>
+  <g>
+    <circle cx="640" cy="300" r="130" fill="#cf4436"/>
+    <path d="M640 170c-24 0-44 15-44 15s23 14 44 14 44-14 44-14-20-15-44-15z" fill="#3f7d3a"/>
+    <path d="M640 199l-22-38m22 38l26-36m-26 36v36" stroke="#3f7d3a" stroke-width="12" stroke-linecap="round" fill="none"/>
+  </g>
+  <defs>
+    <radialGradient id="tomatoShade" cx="35%" cy="30%" r="80%">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.35"/>
+      <stop offset="60%" stop-color="#ffffff" stop-opacity="0"/>
+      <stop offset="100%" stop-color="#7d1b13" stop-opacity="0.28"/>
+    </radialGradient>
+  </defs>
+</svg>

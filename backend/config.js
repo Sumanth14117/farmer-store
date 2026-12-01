@@ -12,6 +12,35 @@ const cookieSecure = process.env.COOKIE_SECURE === "true" || process.env.NODE_EN
 const refreshTokenLifetimeMs = Number(process.env.REFRESH_TOKEN_LIFETIME_MS || 30 * 24 * 60 * 60 * 1000);
 if (!Number.isSafeInteger(refreshTokenLifetimeMs) || refreshTokenLifetimeMs < 60 * 60 * 1000 || refreshTokenLifetimeMs > 90 * 24 * 60 * 60 * 1000) throw new Error("REFRESH_TOKEN_LIFETIME_MS must be between 1 hour and 90 days.");
 if (sameSite === "none" && !cookieSecure) throw new Error("SameSite=None cookies require COOKIE_SECURE=true.");
+function boundedInteger(name, fallback, min, max) {
+  const raw = process.env[name];
+  const value = raw === undefined || raw === "" ? fallback : Number(raw);
+  if (!Number.isSafeInteger(value) || value < min || value > max) throw new Error(`${name} must be an integer between ${min} and ${max}.`);
+  return value;
+}
+// Upload controls. Quotas are enforced per authenticated farmer id on the server;
+// the hourly window is process-local (see README known limitations).
+const uploadMaxBytesPerFarmer = boundedInteger("UPLOAD_MAX_BYTES_PER_FARMER", 100 * 1024 * 1024, 1024, 10 * 1024 * 1024 * 1024);
+const uploadMaxUploadsPerHour = boundedInteger("UPLOAD_MAX_UPLOADS_PER_HOUR", 30, 1, 10000);
+const uploadMinFreeBytes = boundedInteger("UPLOAD_MIN_FREE_BYTES", 50 * 1024 * 1024, 0, 10 * 1024 * 1024 * 1024);
+const healthTimeoutMs = boundedInteger("HEALTH_TIMEOUT_MS", 1500, 100, 30000);
+// Explicit reverse-proxy trust: the number of proxy hops trusted for req.ip. Empty/0 (the
+// default) ignores X-Forwarded-For entirely, which is correct for direct connections.
+const trustProxy = (() => {
+  const raw = (process.env.TRUST_PROXY || "").trim();
+  if (raw === "") return 0;
+  if (!/^\d+$/.test(raw)) throw new Error("TRUST_PROXY must be the number of trusted reverse-proxy hops (0-10), or empty for direct connections.");
+  const hops = Number(raw);
+  if (!Number.isSafeInteger(hops) || hops > 10) throw new Error("TRUST_PROXY must be an integer between 0 and 10.");
+  return hops;
+})();
+// Targeted write limits (process-local; see README known limitations).
+const orderRateLimitMax = boundedInteger("ORDER_RATE_LIMIT_MAX", 30, 1, 10000);
+const orderRateLimitWindowMs = boundedInteger("ORDER_RATE_LIMIT_WINDOW_MS", 5 * 60 * 1000, 1000, 24 * 60 * 60 * 1000);
+const reviewRateLimitMax = boundedInteger("REVIEW_RATE_LIMIT_MAX", 10, 1, 10000);
+const reviewRateLimitWindowMs = boundedInteger("REVIEW_RATE_LIMIT_WINDOW_MS", 60 * 60 * 1000, 1000, 24 * 60 * 60 * 1000);
+const productWriteRateLimitMax = boundedInteger("PRODUCT_WRITE_RATE_LIMIT_MAX", 60, 1, 10000);
+const productWriteRateLimitWindowMs = boundedInteger("PRODUCT_WRITE_RATE_LIMIT_WINDOW_MS", 60 * 60 * 1000, 1000, 24 * 60 * 60 * 1000);
 module.exports = Object.freeze({
   jwtSecret,
   port: Number(process.env.PORT || 4000),
@@ -29,4 +58,15 @@ module.exports = Object.freeze({
   googleClientId: process.env.GOOGLE_CLIENT_ID || "",
   googleClientSecret: process.env.GOOGLE_CLIENT_SECRET || "",
   googleCallbackUrl: process.env.GOOGLE_CALLBACK_URL || `http://localhost:${Number(process.env.PORT || 4000)}/api/auth/google/callback`,
+  uploadMaxBytesPerFarmer,
+  uploadMaxUploadsPerHour,
+  uploadMinFreeBytes,
+  healthTimeoutMs,
+  trustProxy,
+  orderRateLimitMax,
+  orderRateLimitWindowMs,
+  reviewRateLimitMax,
+  reviewRateLimitWindowMs,
+  productWriteRateLimitMax,
+  productWriteRateLimitWindowMs,
 });

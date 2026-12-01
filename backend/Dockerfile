@@ -1,5 +1,5 @@
-# backend/Dockerfile — build sqlite3 inside container and use Node 20
-FROM node:20-bullseye
+# backend/Dockerfile — build sqlite3 inside container and use Node 22 on Debian 12 Bookworm
+FROM node:22-bookworm
 
 WORKDIR /app
 
@@ -22,9 +22,15 @@ RUN npm ci --unsafe-perm
 # copy rest of source
 COPY . .
 
-# (optional) force rebuild sqlite3 from source (safe)
+# force rebuild sqlite3 from source when needed; npm ci remains authoritative, so a
+# failure here is tolerated only because the binding is verified on the next line
 RUN npm rebuild sqlite3 --build-from-source || true
 
+# fail the build early (instead of at runtime) if the native sqlite3 binding cannot load
+RUN node -e "require('sqlite3').verbose()"
+
 EXPOSE 4000
+
+HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 CMD node -e "fetch('http://127.0.0.1:4000/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"
 
 CMD ["npm", "start"]

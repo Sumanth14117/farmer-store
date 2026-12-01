@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 225 225" role="img" aria-labelledby="onionTitle">
+  <title id="onionTitle">Illustration of a red onion</title>
+  <rect width="225" height="225" fill="#f4eee8"/>
+  <ellipse cx="112" cy="205" rx="80" ry="9" fill="#e3d7cb"/>
+  <path d="M112 96c-42 0-70 34-70 66 0 26 30 40 70 40s70-14 70-40c0-32-28-66-70-66z" fill="#a9557e"/>
+  <path d="M112 96c-26 0-44 30-44 60 0 20 18 34 44 34s44-14 44-34c0-30-18-60-44-60z" fill="#c06f95" opacity="0.65"/>
+  <path d="M112 96c-14 0-24 22-24 46" stroke="#8c3f66" stroke-width="5" fill="none" opacity="0.5"/>
+  <path d="M112 96c14 0 24 22 24 46" stroke="#8c3f66" stroke-width="5" fill="none" opacity="0.5"/>
+  <path d="M112 96V52m0 44l-16-38m16 38l18-34" stroke="#4d8a3f" stroke-width="9" stroke-linecap="round" fill="none"/>
+  <path d="M96 60c-10-10-10-22-10-22M128 62c10-10 8-22 8-22" stroke="#4d8a3f" stroke-width="6" stroke-linecap="round" fill="none"/>
+</svg>

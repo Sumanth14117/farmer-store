@@ -8,6 +8,8 @@ node_modules/
 # SQLite database
 backend/db.sqlite
 *.db
+/backend/uploads/
+/backend/var/uploads/
 
 # Logs
 npm-debug.log
@@ -88,3 +90,6 @@ private-quarantine/
 **/private-quarantine/
 # Sensitive saved page; keep it out of future untracked additions
 /frontend/public/images/download.htm
+
+# Browser test failure screenshots
+/e2e/artifacts/

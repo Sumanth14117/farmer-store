@@ -1,0 +1,95 @@
+name: CI
+
+# Verification only: no deployment, no release tagging, no pushes to master.
+on:
+  pull_request:
+  push:
+    branches:
+      - master
+      - main
+      - feature/farmer-store-m4-product-management
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  backend:
+    name: Backend tests, lint and migrations
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: backend/package-lock.json
+      - name: Install dependencies
+        working-directory: backend
+        run: npm ci
+      - name: Syntax checks and lint
+        working-directory: backend
+        run: npm run lint && node --check writeLimits.js
+      # Tests create disposable SQLite databases under the runner's temp directory. The
+      # legacy-backup migration assertions are skipped when M3_BACKUP_DB is not configured;
+      # the private backup is never committed or used as a writable test database.
+      - name: Tests (unit, integration and migrations)
+        working-directory: backend
+        run: npm test
+      - name: Whitespace check
+        run: git diff --check
+
+  frontend:
+    name: Frontend tests, lint and production build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: Install dependencies
+        working-directory: frontend
+        run: npm ci
+      - name: Tests
+        working-directory: frontend
+        run: npm test
+      - name: Lint
+        working-directory: frontend
+        run: npm run lint
+      - name: Production build (same-origin /api)
+        working-directory: frontend
+        run: npm run build
+
+  e2e:
+    name: Browser workflows
+    runs-on: ubuntu-latest
+    needs: backend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: |
+            backend/package-lock.json
+            frontend/package-lock.json
+            e2e/package-lock.json
+      - name: Install backend dependencies
+        working-directory: backend
+        run: npm ci
+      - name: Install frontend dependencies
+        working-directory: frontend
+        run: npm ci
+      - name: Install workflow dependencies
+        working-directory: e2e
+        run: npm ci
+      # The suite drives the system Chrome that GitHub's ubuntu-latest image provides; no
+      # Google OAuth credentials are required and the backend uses a disposable database.
+      - name: Run the nine browser workflows
+        working-directory: e2e
+        run: npm test

@@ -1,0 +1,430 @@
+// Browser-level M4 workflow tests.
+//
+// Runs the real backend (isolated SQLite + upload directory), builds and serves
+// the real production frontend bundle, and drives the locally installed Chrome
+// (or Edge) through the complete farmer / admin / customer workflows.
+//
+//   cd e2e && npm test
+//
+// No browser binaries are downloaded: playwright-core attaches to a system
+// browser through its channel. Everything is disposable and removed at the end.
+import { chromium } from "playwright-core";
+import { spawn, spawnSync } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import assert from "node:assert/strict";
+import { createRequire } from "node:module";
+import { fileURLToPath } from "node:url";
+
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+const ROOT = path.resolve(HERE, "..");
+const BACKEND = path.join(ROOT, "backend");
+const FRONTEND = path.join(ROOT, "frontend");
+const backendRequire = createRequire(path.join(BACKEND, "package.json"));
+const sqlite3 = backendRequire("sqlite3");
+const sharp = backendRequire("sharp");
+
+const API_PORT = Number(process.env.E2E_API_PORT || 4310);
+const WEB_PORT = Number(process.env.E2E_WEB_PORT || 4311);
+const API = `http://127.0.0.1:${API_PORT}`;
+const WEB = `http://127.0.0.1:${WEB_PORT}`;
+const PASSWORD = "e2e-browser-password-123";
+const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), "farmer-store-e2e-"));
+const artifacts = path.join(HERE, "artifacts");
+const children = [];
+let browser;
+
+function log(step, detail = "") {
+  console.log(`[e2e] ${step}${detail ? ` — ${detail}` : ""}`);
+}
+
+function spawnService(name, command, args, options) {
+  const child = spawn(command, args, { ...options, stdio: ["ignore", "pipe", "pipe"] });
+  const output = [];
+  child.stdout.on("data", (chunk) => output.push(chunk.toString()));
+  child.stderr.on("data", (chunk) => output.push(chunk.toString()));
+  child.on("exit", (code) => {
+    if (code && !child.killed) console.error(`[e2e] ${name} exited with ${code}\n${output.join("")}`);
+  });
+  child.output = () => output.join("");
+  children.push(child);
+  return child;
+}
+
+async function waitFor(url, { timeout = 40000, expect = (response) => response.ok } = {}) {
+  const deadline = Date.now() + timeout;
+  let last = "no response";
+  while (Date.now() < deadline) {
+    try {
+      const response = await fetch(url, { signal: AbortSignal.timeout(3000) });
+      if (expect(response)) return response;
+      last = `HTTP ${response.status}`;
+    } catch (error) {
+      last = error.message;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 400));
+  }
+  throw new Error(`Timed out waiting for ${url} (${last})`);
+}
+
+function sql(db, statement, params = []) {
+  return new Promise((resolve, reject) => db.run(statement, params, function (error) {
+    if (error) reject(error);
+    else resolve({ lastID: this.lastID, changes: this.changes });
+  }));
+}
+
+function sqlGet(db, statement, params = []) {
+  return new Promise((resolve, reject) => db.get(statement, params, (error, row) => error ? reject(error) : resolve(row)));
+}
+
+async function apiRequest(pathname, { token, method = "GET", body } = {}) {
+  const headers = {};
+  if (token) headers.Authorization = `Bearer ${token}`;
+  if (body !== undefined) headers["Content-Type"] = "application/json";
+  const response = await fetch(`${API}/api${pathname}`, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) });
+  let data = null;
+  try { data = await response.json(); } catch { data = null; }
+  return { status: response.status, data };
+}
+
+async function signup(name, email) {
+  const result = await apiRequest("/auth/signup", { method: "POST", body: { name, email, password: PASSWORD } });
+  assert.equal(result.status, 201, `signup ${email} failed: ${JSON.stringify(result.data)}`);
+  return result.data;
+}
+
+async function login(page, email) {
+  await page.goto(`${WEB}/login`);
+  await page.getByLabel("Email").fill(email);
+  await page.getByLabel("Password").fill(PASSWORD);
+  await page.getByRole("button", { name: "Sign in" }).click();
+  await page.waitForURL(/\/store$/, { timeout: 20000 });
+}
+
+async function openRoleContext(email) {
+  const context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
+  const page = await context.newPage();
+  page.setDefaultTimeout(20000);
+  page.on("pageerror", (error) => console.error(`[e2e] page error: ${error.message}`));
+  // The application confirms moderation, resubmission and destructive actions.
+  page.on("dialog", (dialog) => dialog.accept());
+  await login(page, email);
+  return { context, page };
+}
+
+// Clicking Edit loads the product asynchronously; interacting before the editor
+// is populated would silently target the blank "Add a product" form.
+async function openFarmerEditor(page, name) {
+  const row = page.locator("tr").filter({ has: page.getByText(name, { exact: true }) });
+  await row.getByRole("button", { name: "Edit" }).click();
+  await page.getByRole("heading", { name: "Edit product" }).waitFor();
+  await page.waitForFunction((expected) => {
+    const input = document.querySelector("#product-editor input");
+    return Boolean(input) && input.value === expected;
+  }, name);
+}
+
+async function productFromApi(query) {
+  const response = await fetch(`${API}/api/products?limit=100&q=${encodeURIComponent(query)}`);
+  assert.equal(response.status, 200);
+  const body = await response.json();
+  return body.products.find((product) => product.name === query);
+}
+
+// Moderation is content-version guarded since M4.4: read the current version from the admin
+// detail endpoint immediately before each decision and never reuse a stale value.
+async function productContentVersion(productId, token) {
+  const detail = await apiRequest(`/admin/products/${productId}`, { token });
+  assert.equal(detail.status, 200, JSON.stringify(detail.data));
+  const version = detail.data?.product?.content_version;
+  assert.match(String(version), /^[0-9a-f]{64}$/, "admin detail must expose a sha256 content version");
+  return version;
+}
+async function moderationRequest(productId, action, { token, reason } = {}) {
+  const contentVersion = await productContentVersion(productId, token);
+  return apiRequest(`/admin/products/${productId}/${action}`, {
+    token,
+    method: "POST",
+    body: { content_version: contentVersion, ...(reason ? { reason } : {}) },
+  });
+}
+
+async function main() {
+  fs.mkdirSync(artifacts, { recursive: true });
+  const dbPath = path.join(tempRoot, "e2e.sqlite");
+  const uploadDir = path.join(tempRoot, "uploads");
+  const png = await sharp({ create: { width: 320, height: 240, channels: 3, background: "#2f6b2f" } }).png().toBuffer();
+
+  log("building the production frontend bundle");
+  const build = spawnSync("npm run build", {
+    cwd: FRONTEND,
+    shell: true,
+    env: { ...process.env, VITE_API_BASE_URL: `${API}/api` },
+    encoding: "utf8"
+  });
+  if (build.status !== 0) throw new Error(`frontend build failed:\n${build.stdout}\n${build.stderr}`);
+
+  log("starting the isolated backend", `port ${API_PORT}`);
+  const backend = spawnService("backend", process.execPath, ["index.js"], {
+    cwd: BACKEND,
+    env: {
+      ...process.env,
+      NODE_ENV: "production",
+      PORT: String(API_PORT),
+      DB_FILE: dbPath,
+      UPLOAD_DIR: uploadDir,
+      ENV_FILE: path.join(tempRoot, "absent.env"),
+      JWT_SECRET: "e2e-browser-test-secret-never-use-in-production-123456",
+      CORS_ALLOWED_ORIGINS: WEB,
+      FRONTEND_BASE_URL: WEB,
+      COOKIE_SECURE: "false",
+      SESSION_COOKIE_SAME_SITE: "lax",
+      UPLOAD_MIN_FREE_BYTES: "0",
+      HEALTH_TIMEOUT_MS: "2000",
+      GOOGLE_CLIENT_ID: "",
+      GOOGLE_CLIENT_SECRET: "",
+      GOOGLE_CALLBACK_URL: ""
+    }
+  });
+  await waitFor(`${API}/health`);
+
+  log("seeding users, applications and products through the public API");
+  const customer = await signup("E2E Customer", "e2e-customer@example.test");
+  const farmer = await signup("E2E Farmer", "e2e-farmer@example.test");
+  const farmer2 = await signup("E2E Farmer Two", "e2e-farmer2@example.test");
+  const admin = await signup("E2E Admin", "e2e-admin@example.test");
+  const db = new sqlite3.Database(dbPath);
+  db.configure("busyTimeout", 5000);
+  let readDb;
+  try {
+    await sql(db, "UPDATE users SET role='farmer' WHERE id IN (?, ?)", [farmer.user.id, farmer2.user.id]);
+    await sql(db, "UPDATE users SET role='admin', is_admin=1 WHERE id=?", [admin.user.id]);
+    await sql(db, "INSERT INTO farmer_applications(user_id,status,farm_name,full_name) VALUES(?,'approved','E2E Farm','E2E Farmer')", [farmer.user.id]);
+    await sql(db, "INSERT INTO farmer_applications(user_id,status,farm_name,full_name) VALUES(?,'approved','Second Farm','E2E Farmer Two')", [farmer2.user.id]);
+  } finally {
+    await new Promise((resolve) => db.close(resolve));
+  }
+  readDb = new sqlite3.Database(dbPath);
+  readDb.configure("busyTimeout", 5000);
+
+  const productBody = (name, price, quantity, available) => ({ name, description: `${name} grown for the browser workflow test.`, price, unit: "kg", quantity, available, location: "E2E Farm" });
+  const tomatoes = await apiRequest("/products/farmer", { token: farmer.accessToken, method: "POST", body: productBody("E2E Tomatoes", 20, 5, true) });
+  assert.equal(tomatoes.status, 201, JSON.stringify(tomatoes.data));
+  const cucumbers = await apiRequest("/products/farmer", { token: farmer.accessToken, method: "POST", body: productBody("E2E Cucumbers", 30, 4, true) });
+  assert.equal(cucumbers.status, 201, JSON.stringify(cucumbers.data));
+  const zeroStock = await apiRequest("/products/farmer", { token: farmer.accessToken, method: "POST", body: productBody("E2E Zero Stock", 25, 0, false) });
+  assert.equal(zeroStock.status, 201, JSON.stringify(zeroStock.data));
+  // One product starts approved and one starts pending, so both the customer and the
+  // moderation paths are exercised against realistic queue states.
+  const approvedSeed = await moderationRequest(tomatoes.data.product.id, "approve", { token: admin.accessToken });
+  assert.equal(approvedSeed.status, 200, JSON.stringify(approvedSeed.data));
+
+  log("starting the production frontend server", `port ${WEB_PORT}`);
+  spawnService("frontend", process.execPath, ["server.js"], {
+    cwd: FRONTEND,
+    env: { ...process.env, PORT: String(WEB_PORT), CSP_CONNECT_SRC: API, CSP_IMG_SRC: API }
+  });
+  await waitFor(`${WEB}/healthz`);
+
+  log("launching the system browser");
+  try {
+    browser = await chromium.launch({ channel: "chrome", headless: true });
+  } catch (error) {
+    log("Chrome channel unavailable, falling back to Edge", error.message.split("\n")[0]);
+    browser = await chromium.launch({ channel: "msedge", headless: true });
+  }
+
+  const customerSession = await openRoleContext("e2e-customer@example.test");
+  const farmerSession = await openRoleContext("e2e-farmer@example.test");
+  const adminSession = await openRoleContext("e2e-admin@example.test");
+
+  try {
+    log("1/9 customer browses an approved product and completes checkout");
+    const customerPage = customerSession.page;
+    await customerPage.goto(`${WEB}/store`);
+    await customerPage.getByRole("link", { name: "View E2E Tomatoes" }).click();
+    await customerPage.getByRole("button", { name: "Add to cart" }).click();
+    await customerPage.getByRole("link", { name: /View cart/ }).click();
+    await customerPage.getByRole("button", { name: "Continue to checkout" }).click();
+    await customerPage.getByLabel("Full name").fill("E2E Buyer");
+    await customerPage.getByLabel("Phone number").fill("+91 90000 00000");
+    await customerPage.getByLabel("Street and house number").fill("1 Test Lane");
+    await customerPage.getByLabel("City").fill("Mysuru");
+    await customerPage.getByLabel("Postal code").fill("570001");
+    await customerPage.getByRole("button", { name: "Place order" }).click();
+    await customerPage.waitForURL(/\/success\?id=\d+/, { timeout: 20000 });
+    await customerPage.getByRole("heading", { name: "Thank you!" }).waitFor();
+    const confirmation = await customerPage.getByText(/^Order #\d+/).textContent();
+    assert.match(confirmation, /^Order #\d+/);
+    const orderId = Number(confirmation.match(/\d+/)[0]);
+    const stock = await sqlGet(readDb, "SELECT quantity FROM products WHERE id=?", [tomatoes.data.product.id]);
+    assert.equal(stock.quantity, 4, "checkout must decrement inventory transactionally");
+    log("checkout confirmed", `order ${orderId}, tomatoes stock ${stock.quantity}`);
+
+    log("2/9 farmer creates a product and uploads an image");
+    const farmerPage = farmerSession.page;
+    await farmerPage.goto(`${WEB}/farmer/products`);
+    await farmerPage.getByRole("button", { name: /Add product/ }).click();
+    await farmerPage.getByLabel(/Product name/).fill("E2E Cucumbers Fresh");
+    await farmerPage.getByLabel(/Price/).fill("45");
+    await farmerPage.getByLabel(/Unit/).fill("kg");
+    await farmerPage.getByLabel(/Available quantity/).fill("7");
+    await farmerPage.getByLabel(/Harvest date/).fill("2026-11-20");
+    await farmerPage.getByLabel(/Farm location/).fill("E2E Farm");
+    await farmerPage.getByLabel(/Description/).fill("Crisp cucumbers with a browser-uploaded image.");
+    await farmerPage.locator('input[type="file"]').setInputFiles({ name: "private-client-name.png", mimeType: "image/png", buffer: png });
+    await farmerPage.getByRole("button", { name: "Create product" }).click();
+    await farmerPage.getByRole("status").filter({ hasText: /awaiting admin review/i }).waitFor();
+    const createdRow = farmerPage.locator("tr", { hasText: "E2E Cucumbers Fresh" });
+    await createdRow.waitFor();
+    assert.match(await createdRow.textContent(), /pending/i);
+    await openFarmerEditor(farmerPage, "E2E Cucumbers Fresh");
+    await farmerPage.waitForFunction(() => [...document.images].some((image) => image.src.includes("/api/product-images/") && image.complete && image.naturalWidth > 0));
+    const created = await apiRequest("/admin/products?limit=100&q=E2E%20Cucumbers%20Fresh", { token: admin.accessToken });
+    const createdProduct = created.data.products.find((product) => product.name === "E2E Cucumbers Fresh");
+    assert.ok(createdProduct, "created product must exist");
+    const imageRow = await sqlGet(readDb, "SELECT storage_key FROM product_images WHERE product_id=? ORDER BY id DESC LIMIT 1", [createdProduct.id]);
+    assert.ok(imageRow?.storage_key, "the upload must be recorded against the product");
+    const publicImage = await fetch(`${API}/api/product-images/${imageRow.storage_key}`);
+    assert.equal(publicImage.status, 200, "the uploaded image must be served");
+    const storedBytes = Buffer.from(await publicImage.arrayBuffer());
+    const metadata = await sharp(storedBytes).metadata();
+    assert.equal(metadata.format, "png");
+    assert.equal(metadata.exif, undefined, "uploaded metadata must be stripped");
+
+    log("3/9 admin approves the newly created product");
+    const adminPage = adminSession.page;
+    await adminPage.goto(`${WEB}/admin/products`);
+    await adminPage.getByLabel("Search products or farmers").fill("E2E Cucumbers Fresh");
+    await adminPage.getByLabel("Review status").selectOption("");
+    await adminPage.getByRole("button", { name: "Search / refresh" }).click();
+    await adminPage.getByRole("button", { name: "Inspect" }).first().click();
+    await adminPage.getByRole("button", { name: "Approve product" }).click();
+    let approvedProduct = null;
+    for (let attempt = 0; attempt < 30; attempt += 1) {
+      approvedProduct = await productFromApi("E2E Cucumbers Fresh");
+      if (approvedProduct) break;
+      await new Promise((resolve) => setTimeout(resolve, 300));
+    }
+    assert.ok(approvedProduct, "approved product must appear in the public marketplace API");
+
+    log("4/9 customer sees the approved product");
+    await customerPage.goto(`${WEB}/store`);
+    await customerPage.getByRole("link", { name: "View E2E Cucumbers Fresh" }).waitFor();
+
+    log("5/9 admin rejects another product with a reason");
+    const reason = "Please add clearer harvest and storage details.";
+    await adminPage.goto(`${WEB}/admin/products`);
+    await adminPage.getByLabel("Search products or farmers").fill("E2E Cucumbers");
+    await adminPage.getByLabel("Review status").selectOption("");
+    await adminPage.getByRole("button", { name: "Search / refresh" }).click();
+    const rejectRow = adminPage.locator("tr").filter({ has: adminPage.getByText("E2E Cucumbers", { exact: true }) });
+    await rejectRow.getByRole("button", { name: "Inspect" }).click();
+    await adminPage.getByLabel(/Rejection reason/).fill(reason);
+    await adminPage.getByRole("button", { name: "Reject product" }).click();
+    // The click dispatches the async React handler; wait for its success state before
+    // reading the API so this assertion cannot race the moderation request.
+    await adminPage.getByRole("status").filter({ hasText: "Product rejected." }).waitFor();
+    const rejected = await apiRequest(`/admin/products/${cucumbers.data.product.id}`, { token: admin.accessToken });
+    assert.equal(rejected.data.product.approval_status, "rejected");
+    assert.equal(rejected.data.product.moderation_reason, reason);
+
+    log("6/9 farmer edits the rejected product and resubmits it");
+    await farmerPage.goto(`${WEB}/farmer/products`);
+    const rejectedRow = farmerPage.locator("tr").filter({ has: farmerPage.getByText("E2E Cucumbers", { exact: true }) });
+    await rejectedRow.waitFor();
+    assert.match(await rejectedRow.textContent(), /Feedback: Please add clearer harvest/);
+    await openFarmerEditor(farmerPage, "E2E Cucumbers");
+    await farmerPage.getByLabel(/Description/).fill("Harvested this morning and stored at 4°C; delivery within 24 hours.");
+    await farmerPage.getByRole("button", { name: "Save changes" }).click();
+    const stillRejected = farmerPage.getByRole("status").filter({ hasText: /still rejected/i });
+    await stillRejected.waitFor();
+    await farmerPage.goto(`${WEB}/farmer/products`);
+    const afterEdit = farmerPage.locator("tr").filter({ has: farmerPage.getByText("E2E Cucumbers", { exact: true }) });
+    assert.match(await afterEdit.textContent(), /Feedback: Please add clearer harvest/, "the rejection reason must stay visible after editing");
+    await afterEdit.getByRole("button", { name: "Resubmit" }).click();
+    await farmerPage.getByRole("status").filter({ hasText: /resubmitted for admin review/i }).waitFor();
+    const resubmitted = await apiRequest(`/admin/products/${cucumbers.data.product.id}`, { token: admin.accessToken });
+    assert.equal(resubmitted.data.product.approval_status, "pending");
+    assert.equal(resubmitted.data.product.moderation_reason, null);
+
+    log("7/9 admin approves the resubmitted product and history keeps the resubmission");
+    await adminPage.goto(`${WEB}/admin/products`);
+    await adminPage.getByLabel("Search products or farmers").fill("E2E Cucumbers");
+    await adminPage.getByLabel("Review status").selectOption("");
+    await adminPage.getByRole("button", { name: "Search / refresh" }).click();
+    await adminPage.locator("tr").filter({ has: adminPage.getByText("E2E Cucumbers", { exact: true }) }).getByRole("button", { name: "Inspect" }).click();
+    await adminPage.getByText("Resubmitted by the farmer for review").waitFor({ timeout: 15000 });
+    const historyText = await adminPage.locator(".farmer-history").textContent();
+    assert.match(historyText, /Resubmitted by the farmer for review/);
+    assert.match(historyText, /Please add clearer harvest and storage details/);
+    await adminPage.getByRole("button", { name: "Approve product" }).click();
+    let finalProduct = null;
+    for (let attempt = 0; attempt < 30; attempt += 1) {
+      finalProduct = await productFromApi("E2E Cucumbers");
+      if (finalProduct) break;
+      await new Promise((resolve) => setTimeout(resolve, 300));
+    }
+    assert.ok(finalProduct, "the resubmitted product must be live after approval");
+
+    log("8/9 a zero-stock product cannot become purchasable");
+    await farmerPage.goto(`${WEB}/farmer/products`);
+    await openFarmerEditor(farmerPage, "E2E Zero Stock");
+    if (!(await farmerPage.getByLabel(/Available for purchase/).isChecked())) await farmerPage.getByLabel(/Available for purchase/).check();
+    await farmerPage.getByRole("button", { name: "Save changes" }).click();
+    await farmerPage.getByRole("alert").filter({ hasText: /positive quantity/i }).waitFor();
+    await customerPage.goto(`${WEB}/store`);
+    await customerPage.getByPlaceholder("Tomatoes, grains…").fill("E2E Zero Stock");
+    await customerPage.getByRole("button", { name: "Apply filters" }).click();
+    await customerPage.getByText(/No products match/).waitFor();
+
+    log("9/9 another farmer cannot read or modify these products");
+    const otherContext = await browser.newContext({ viewport: { width: 1280, height: 900 } });
+    const otherPage = await otherContext.newPage();
+    otherPage.setDefaultTimeout(20000);
+    await login(otherPage, "e2e-farmer2@example.test");
+    await otherPage.goto(`${WEB}/farmer/products`);
+    assert.equal(await otherPage.getByText("E2E Tomatoes").count(), 0);
+    assert.equal(await otherPage.getByText("E2E Cucumbers").count(), 0);
+    const foreignUpdate = await apiRequest(`/products/mine/${tomatoes.data.product.id}`, { token: farmer2.accessToken, method: "PATCH", body: { price: 1 } });
+    assert.equal(foreignUpdate.status, 404, "a farmer must not update another farmer's product");
+    const foreignDelete = await apiRequest(`/products/mine/${tomatoes.data.product.id}`, { token: farmer2.accessToken, method: "DELETE" });
+    assert.equal(foreignDelete.status, 404, "a farmer must not delete another farmer's product");
+    await otherContext.close();
+
+    console.log("\n[e2e] PASS — all 9 browser workflows completed");
+  } catch (error) {
+    for (const [name, session] of Object.entries({ customer: customerSession, farmer: farmerSession, admin: adminSession })) {
+      try { await session.page.screenshot({ path: path.join(artifacts, `failure-${name}.png`), fullPage: true }); } catch {}
+    }
+    throw error;
+  } finally {
+    for (const session of [customerSession, farmerSession, adminSession]) await session.context.close().catch(() => {});
+    if (readDb) await new Promise((resolve) => readDb.close(resolve)).catch(() => {});
+  }
+}
+
+const cleanup = async () => {
+  await browser?.close().catch(() => {});
+  for (const child of children) {
+    if (child.exitCode === null) {
+      child.kill();
+      if (process.platform === "win32" && child.pid) {
+        spawnSync("taskkill", ["/pid", String(child.pid), "/T", "/F"], { stdio: "ignore" });
+      }
+    }
+  }
+  fs.rmSync(tempRoot, { recursive: true, force: true });
+  fs.rmSync(path.join(FRONTEND, "dist"), { recursive: true, force: true });
+};
+
+main()
+  .then(async () => { await cleanup(); process.exit(0); })
+  .catch(async (error) => {
+    console.error(error);
+    console.error("[e2e] screenshots (if any) were written to", artifacts);
+    await cleanup();
+    process.exit(1);
+  });

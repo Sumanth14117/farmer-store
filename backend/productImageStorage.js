@@ -1,0 +1,146 @@
+const fs = require("node:fs/promises");
+const path = require("node:path");
+const os = require("node:os");
+const crypto = require("node:crypto");
+const sharp = require("sharp");
+
+const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
+const MAX_INPUT_PIXELS = 40 * 1000 * 1000;
+const DEFAULT_MIN_FREE_BYTES = 50 * 1024 * 1024;
+const IMAGE_TYPES = new Map([["jpeg", "image/jpeg"], ["png", "image/png"], ["webp", "image/webp"]]);
+function storageDirectory() {
+  return path.resolve(process.env.UPLOAD_DIR || path.join(os.homedir(), ".farmer-store", "uploads"));
+}
+function detectImage(buffer) {
+  if (buffer.length >= 12 && buffer[0] === 0xff && buffer[1] === 0xd8 && buffer.at(-2) === 0xff && buffer.at(-1) === 0xd9) {
+    let cursor=2,hasFrame=false,valid=true;
+    while(cursor<buffer.length-2){if(buffer[cursor++]!==0xff){valid=false;break;}while(cursor<buffer.length&&buffer[cursor]===0xff)cursor++;const marker=buffer[cursor++];if(marker===0xd9)break;if(marker===0xd8||marker===0x01||(marker>=0xd0&&marker<=0xd7))continue;if(cursor+2>buffer.length){valid=false;break;}const length=buffer.readUInt16BE(cursor);if(length<2||cursor+length>buffer.length){valid=false;break;}if([0xc0,0xc1,0xc2,0xc3,0xc5,0xc6,0xc7,0xc9,0xca,0xcb,0xcd,0xce,0xcf].includes(marker)){if(length<8||buffer.readUInt16BE(cursor+3)===0||buffer.readUInt16BE(cursor+5)===0){valid=false;break;}hasFrame=true;}if(marker===0xda){if(hasFrame&&buffer.at(-2)===0xff&&buffer.at(-1)===0xd9)return IMAGE_TYPES.get("jpeg");valid=false;break;}cursor+=length;}
+    if(valid&&hasFrame)return IMAGE_TYPES.get("jpeg");
+  }
+  if (buffer.length >= 45 && buffer.subarray(0, 8).equals(Buffer.from([137,80,78,71,13,10,26,10]))) {
+    let cursor=8,seenHeader=false;
+    while(cursor+12<=buffer.length){const length=buffer.readUInt32BE(cursor);if(length>buffer.length-cursor-12)return null;const type=buffer.toString("ascii",cursor+4,cursor+8);if(!seenHeader&&(type!=="IHDR"||length!==13))return null;if(type==="IHDR")seenHeader=true;if(type==="IEND")return seenHeader&&length===0&&cursor+12===buffer.length?IMAGE_TYPES.get("png"):null;cursor+=12+length;}
+  }
+  if (buffer.length >= 20 && buffer.toString("ascii", 0, 4) === "RIFF" && buffer.toString("ascii", 8, 12) === "WEBP" && buffer.readUInt32LE(4) === buffer.length-8) {
+    const chunk=buffer.toString("ascii",12,16),length=buffer.readUInt32LE(16);if(["VP8 ","VP8L","VP8X"].includes(chunk)&&length<=buffer.length-20)return IMAGE_TYPES.get("webp");
+  }
+  return null;
+}
+function parseMultipartFile(buffer, contentType) {
+  const boundary = /boundary=(?:"([^"]+)"|([^;]+))/i.exec(contentType || "");
+  const markerText = boundary && (boundary[1] || boundary[2]).trim();
+  if (!markerText || markerText.length > 70 || /[^\x20-\x7e]/.test(markerText)) return { error: "Expected a multipart image upload" };
+  const marker = Buffer.from(`--${markerText}`);
+  const parts = [];
+  let cursor = 0;
+  while ((cursor = buffer.indexOf(marker, cursor)) !== -1) {
+    cursor += marker.length;
+    if (buffer.subarray(cursor, cursor + 2).equals(Buffer.from("--"))) break;
+    if (buffer.subarray(cursor, cursor + 2).equals(Buffer.from("\r\n"))) cursor += 2;
+    const headerEnd = buffer.indexOf(Buffer.from("\r\n\r\n"), cursor);
+    if (headerEnd < 0) return { error: "Malformed image upload" };
+    const headers = buffer.toString("latin1", cursor, headerEnd);
+    const nextBoundary = buffer.indexOf(Buffer.concat([Buffer.from("\r\n"), marker]), headerEnd + 4);
+    if (nextBoundary < 0) return { error: "Malformed image upload" };
+    const disposition = /content-disposition:\s*form-data;[^\r\n]*name="image"[^\r\n]*/i.exec(headers);
+    if (disposition) {
+      if (/filename\*=/i.test(disposition[0])) return { error: "Unsupported image filename" };
+      const body = buffer.subarray(headerEnd + 4, nextBoundary);
+      if (body.length > MAX_IMAGE_BYTES) return { error: "Image must be 5 MB or smaller" };
+      parts.push({ body, headers, filename: /filename="([^"]*)"/i.exec(disposition[0])?.[1] || "image" });
+    }
+    cursor = nextBoundary + 2;
+  }
+  if (parts.length !== 1) return { error: "Upload exactly one image file" };
+  const detected = detectImage(parts[0].body);
+  if (!detected) return { error: "Only JPEG, PNG and WebP images are supported" };
+  return { file: { buffer: parts[0].body, mimeType: detected, originalName: path.basename(parts[0].filename).replace(/[\x00-\x1f\x7f]/g, "").slice(0, 180) || "image" } };
+}
+function readRequest(req, limit = MAX_IMAGE_BYTES + 64 * 1024) {
+  return new Promise((resolve, reject) => {
+    const chunks = [];let size = 0,tooLarge=false;
+    req.on("data", chunk => {
+      size += chunk.length;
+      if (size > limit) { tooLarge=true; chunks.length=0; return; }
+      if(!tooLarge)chunks.push(chunk);
+    });
+    req.on("end", () => tooLarge?reject(Object.assign(new Error("too_large"),{code:"TOO_LARGE"})):resolve(Buffer.concat(chunks, size)));
+    req.on("error", reject);
+  });
+}
+
+// Re-encodes the image so EXIF/GPS/IPTC/XMP and other embedded metadata are removed,
+// applies the EXIF orientation to the pixels, and bounds decoding work so malformed
+// files, decompression bombs and oversized dimensions cannot exhaust the process.
+async function normaliseImage(buffer, mimeType) {
+  const format = mimeType === "image/jpeg" ? "jpeg" : mimeType === "image/png" ? "png" : "webp";
+  try {
+    if (detectImage(buffer) !== mimeType) throw Object.assign(new Error("signature"), { code: "INVALID_IMAGE" });
+    let pipeline = sharp(buffer, { failOn: "error", limitInputPixels: MAX_INPUT_PIXELS, sequentialRead: true }).rotate();
+    pipeline = format === "jpeg" ? pipeline.jpeg({ quality: 82, progressive: true })
+      : format === "png" ? pipeline.png({ compressionLevel: 9 })
+      : pipeline.webp({ quality: 82, effort: 4 });
+    const result = await pipeline.toBuffer({ resolveWithObject: true });
+    if (result.info.format !== format) throw Object.assign(new Error("format"), { code: "INVALID_IMAGE" });
+    if (result.data.length > MAX_IMAGE_BYTES) throw Object.assign(new Error("size"), { code: "TOO_LARGE" });
+    if (detectImage(result.data) !== mimeType) throw Object.assign(new Error("output_signature"), { code: "INVALID_IMAGE" });
+    return { buffer: result.data, mimeType, size: result.data.length, width: result.info.width, height: result.info.height };
+  } catch (error) {
+    if (error.code === "TOO_LARGE" || error.code === "INVALID_IMAGE") throw error;
+    throw Object.assign(new Error("invalid_image"), { code: "INVALID_IMAGE" });
+  }
+}
+
+async function ensureFreeSpace(directory, requiredBytes, minFreeBytes = DEFAULT_MIN_FREE_BYTES) {
+  let stats;
+  try {
+    stats = await fs.statfs(directory);
+  } catch (error) {
+    if (error.code === "ENOENT") return;
+    throw error;
+  }
+  const available = Number(stats.bavail) * Number(stats.bsize);
+  if (!Number.isFinite(available)) return;
+  if (available - requiredBytes < minFreeBytes) throw Object.assign(new Error("disk_full"), { code: "DISK_FULL" });
+}
+
+function aggregateBytes(db, userId) {
+  return new Promise((resolve, reject) => db.get(
+    "SELECT COALESCE(SUM(im.file_size),0) AS bytes FROM product_images im JOIN products p ON p.id=im.product_id WHERE p.owner_user_id=?",
+    [userId],
+    (error, row) => error ? reject(error) : resolve(Number(row?.bytes || 0))
+  ));
+}
+
+async function writeImage(file, { minFreeBytes = DEFAULT_MIN_FREE_BYTES } = {}) {
+  if (!file || !Buffer.isBuffer(file.buffer) || file.buffer.length < 1 || file.buffer.length > MAX_IMAGE_BYTES) {
+    throw Object.assign(new Error("invalid_size"), { code: "TOO_LARGE" });
+  }
+  const type = detectImage(file.buffer);
+  if (!type || type !== file.mimeType) throw Object.assign(new Error("unsupported"), { code: "INVALID_IMAGE" });
+  const normalised = await normaliseImage(file.buffer, type);
+  const ext = type === "image/jpeg" ? ".jpg" : type === "image/png" ? ".png" : ".webp";
+  const key = `${crypto.randomUUID()}${ext}`;
+  const directory = storageDirectory();
+  await fs.mkdir(directory, { recursive: true, mode: 0o750 });
+  await ensureFreeSpace(directory, normalised.size, minFreeBytes);
+  const target = path.join(directory, key);
+  await fs.writeFile(target, normalised.buffer, { flag: "wx", mode: 0o640 });
+  return { key, path: target, mimeType: type, size: normalised.size, width: normalised.width, height: normalised.height };
+}
+async function removeImage(key) {
+  if (typeof key !== "string" || !/^[0-9a-f-]{36}\.(jpg|png|webp)$/.test(key)) return false;
+  try { await fs.unlink(path.join(storageDirectory(), key)); return true; } catch (error) { if (error.code === "ENOENT") return false; throw error; }
+}
+async function imagePath(key) {
+  if (typeof key !== "string" || !/^[0-9a-f-]{36}\.(jpg|png|webp)$/.test(key)) return null;
+  const candidate = path.resolve(storageDirectory(), key);
+  if (path.dirname(candidate) !== storageDirectory()) return null;
+  try { return (await fs.lstat(candidate)).isFile() ? candidate : null; } catch { return null; }
+}
+async function cleanupOrphanedImages(db) {
+  const directory=storageDirectory();let entries;try{entries=await fs.readdir(directory,{withFileTypes:true});}catch(error){if(error.code==="ENOENT")return 0;throw error;}let removed=0;
+  for(const entry of entries){if(!entry.isFile()||!/^[0-9a-f-]{36}\.(jpg|png|webp)$/.test(entry.name))continue;const used=await new Promise((resolve,reject)=>db.get("SELECT 1 AS found FROM product_images WHERE storage_key=? LIMIT 1",[entry.name],(error,row)=>error?reject(error):resolve(Boolean(row))));if(!used){await fs.unlink(path.join(directory,entry.name)).catch(error=>{if(error.code!=="ENOENT")throw error});removed++;}}
+  return removed;
+}
+module.exports = { MAX_IMAGE_BYTES, MAX_INPUT_PIXELS, storageDirectory, detectImage, parseMultipartFile, readRequest, normaliseImage, ensureFreeSpace, aggregateBytes, writeImage, removeImage, imagePath, cleanupOrphanedImages };

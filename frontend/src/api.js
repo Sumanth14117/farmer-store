@@ -1,5 +1,9 @@
-const configuredBase = import.meta.env?.VITE_API_BASE_URL || "http://localhost:4000/api";
-export const API_BASE = configuredBase.replace(/\/+$/, "");
+import { resolveApiBase } from "./apiConfig.js";
+
+// Production never falls back to a development URL: a missing VITE_API_BASE_URL means
+// same-origin "/api", and an invalid value throws while the bundle is evaluated.
+const configuredBase = resolveApiBase(import.meta.env?.VITE_API_BASE_URL, Boolean(import.meta.env?.PROD));
+export const API_BASE = configuredBase;
 export class ApiError extends Error {
   constructor(message, status, data) {
     super(message);
@@ -185,9 +189,27 @@ export const updateAdminStatus = (id, status) => apiRequest(`/admin/users/${id}/
     status
   })
 });
-export const getProducts = () => apiRequest("/products", {
-  auth: false
-});
+export const getProducts = (params = {}) => { const query = new URLSearchParams(Object.entries(params).filter(([, value]) => value !== undefined && value !== "")); return apiRequest(`/products${query.size ? `?${query}` : ""}`, { auth: false }); };
+export const getProduct = id => apiRequest(`/products/${encodeURIComponent(id)}`, { auth: false });
+export const getProductCategories = () => apiRequest("/products/categories", { auth: false });
+export const getMyProducts = (params = {}) => { const query = new URLSearchParams(Object.entries(params).filter(([, value]) => value !== undefined && value !== "")); return apiRequest(`/products/mine${query.size ? `?${query}` : ""}`); };
+export const getMyProduct = id => apiRequest(`/products/mine/${encodeURIComponent(id)}`);
+export const createProduct = body => apiRequest("/products/farmer", { method: "POST", body: json(body) });
+export const updateProduct = (id, body) => apiRequest(`/products/mine/${encodeURIComponent(id)}`, { method: "PATCH", body: json(body) });
+export const deleteProduct = id => apiRequest(`/products/mine/${encodeURIComponent(id)}`, { method: "DELETE" });
+export const resubmitProduct = id => apiRequest(`/products/mine/${encodeURIComponent(id)}/resubmit`, { method: "POST", body: "{}" });
+export const uploadProductImage = (id, file) => { const data = new FormData(); data.append("image", file); return apiRequest(`/products/mine/${encodeURIComponent(id)}/images`, { method: "POST", body: data }); };
+export const removeProductImage = (id, imageId) => apiRequest(`/products/mine/${encodeURIComponent(id)}/images/${encodeURIComponent(imageId)}`, { method: "DELETE" });
+export const setPrimaryProductImage = (id, imageId) => apiRequest(`/products/mine/${encodeURIComponent(id)}/images/${encodeURIComponent(imageId)}/primary`, { method: "PATCH", body: "{}" });
+export const getAdminProducts = (params = {}) => { const query = new URLSearchParams(Object.entries(params).filter(([, value]) => value !== undefined && value !== "")); return apiRequest(`/admin/products${query.size ? `?${query}` : ""}`); };
+export const getAdminProduct = id => apiRequest(`/admin/products/${encodeURIComponent(id)}`);
+export const getAdminProductHistory = id => apiRequest(`/admin/products/${encodeURIComponent(id)}/history`);
+export const moderateProduct = (id, action, reason, contentVersion) => apiRequest(`/admin/products/${encodeURIComponent(id)}/${action}`, { method: "POST", body: json({ ...(reason ? { reason } : {}), content_version: contentVersion }) });
+export const setAdminProductAvailability = (id, available) => apiRequest(`/admin/products/${encodeURIComponent(id)}/availability`, { method: "PATCH", body: json({ available }) });
+export const setLegacyProductInventory = (id, quantity) => apiRequest(`/admin/products/${encodeURIComponent(id)}/legacy-inventory`, { method: "PATCH", body: json({ quantity }) });
+export const getAdminCategories = () => apiRequest("/admin/products/categories");
+export const createAdminCategory = body => apiRequest("/admin/products/categories", { method: "POST", body: json(body) });
+export const updateAdminCategory = (id, body) => apiRequest(`/admin/products/categories/${encodeURIComponent(id)}`, { method: "PATCH", body: json(body) });
 export const getOrders = () => apiRequest("/orders");
 export const getOrder = id => apiRequest(`/orders/${encodeURIComponent(id)}`);
 export const placeOrder = (body, idempotencyKey) => apiRequest("/orders", {

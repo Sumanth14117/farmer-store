@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 275 183" role="img" aria-labelledby="bananaTitle">
+  <title id="bananaTitle">Illustration of a bunch of bananas</title>
+  <rect width="275" height="183" fill="#fbf4dc"/>
+  <ellipse cx="138" cy="168" rx="105" ry="9" fill="#ece0bc"/>
+  <path d="M64 46c52 0 96 30 122 78 7 13-4 25-17 19-38-18-72-26-111-24-14 1-20-12-11-22 5-6 11-9 17-9z" fill="#f2c43f"/>
+  <path d="M64 46c52 0 96 30 122 78 7 13-4 25-17 19-30-14-57-22-87-24" fill="none" stroke="#d9a92b" stroke-width="5"/>
+  <path d="M76 76c40 2 74 16 100 44" stroke="#ffe38a" stroke-width="9" fill="none" stroke-linecap="round" opacity="0.8"/>
+  <path d="M84 58c2-12 16-16 26-10" stroke="#6f7d32" stroke-width="9" stroke-linecap="round" fill="none"/>
+  <path d="M186 128c14 8 26 4 30-6" stroke="#d9a92b" stroke-width="7" stroke-linecap="round" fill="none"/>
+  <path d="M64 46c-8-2-16 2-20 10" stroke="#6f7d32" stroke-width="8" stroke-linecap="round" fill="none"/>
+</svg>
