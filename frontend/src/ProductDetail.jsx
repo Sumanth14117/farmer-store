@@ -1,12 +1,16 @@
 import { useEffect, useState } from "react";
 import { Link, useParams } from "react-router-dom";
-import { getProduct, getProductOffers } from "./api";
+import { getProduct, getProductOffers, getRecentlyViewedToken, recordRecentlyViewed } from "./api";
 import { galleryImageUrl, localProductImage } from "./productImages";
 import ImageAttribution from "./ImageAttribution";
 import { priceLabel } from "./marketplaceModel";
+import { useAuth } from "./useAuth";
+import { useWishlist } from "./useWishlist";
 
 export default function ProductDetail({ cart, setCart }) {
   const { id } = useParams();
+  const { user } = useAuth();
+  const { savedIds, pending, toggle } = useWishlist();
   const [data, setData] = useState(null), [error, setError] = useState(null);
   const [offers, setOffers] = useState(null), [offerError, setOfferError] = useState(null);
   const [activeImage, setActiveImage] = useState(0);
@@ -26,6 +30,15 @@ export default function ProductDetail({ cart, setCart }) {
     });
     return () => { active = false; };
   }, [id]);
+
+  useEffect(() => {
+    if (user?.role !== "customer" || !productId) return undefined;
+    let active = true;
+    getRecentlyViewedToken(productId)
+      .then(({ view_token }) => { if (active) return recordRecentlyViewed(productId, view_token); })
+      .catch(() => {});
+    return () => { active = false; };
+  }, [productId, user?.id, user?.role]);
 
   useEffect(() => {
     if (!productId) return undefined;
@@ -75,6 +88,7 @@ export default function ProductDetail({ cart, setCart }) {
         {Object.keys(currentProduct.attributes || {}).length > 0 && <dl className="product-attributes">{Object.entries(currentProduct.attributes).map(([key,value])=><div key={key}><dt>{currentProduct.category_attribute_schema?.find(field=>field.key===key)?.label||key}</dt><dd>{Array.isArray(value)?value.join(", "):typeof value==="boolean"?value?"Yes":"No":String(value)}</dd></div>)}</dl>}
         <p className="product-price">₹{Number(currentProduct.price).toFixed(2)} <small>/ {currentProduct.unit || "kg"}</small></p>
         <p className="status-pill">Available now</p>
+        {user?.role === "customer" && <button type="button" className={`wishlist-button${savedIds.has(Number(currentProduct.id)) ? " is-saved" : ""}`} disabled={pending.has(Number(currentProduct.id))} aria-pressed={savedIds.has(Number(currentProduct.id))} aria-label={savedIds.has(Number(currentProduct.id)) ? `Remove ${currentProduct.name} from wishlist` : `Save ${currentProduct.name} to wishlist`} onClick={() => toggle(currentProduct)}>{savedIds.has(Number(currentProduct.id)) ? "♥ Saved to wishlist" : "♡ Save to wishlist"}</button>}
         <div><button className="primary-button" onClick={add}>Add to cart</button> <Link to="/cart">View cart ({cart.reduce((n, item) => n + (Number(item.qty) || 0), 0)})</Link></div>
       </div>
     </article>

@@ -41,6 +41,7 @@ const { createAdminCategoryRouter } = require("./adminCategoryRoutes");
 const { createAdminImageSourceRouter } = require("./adminImageSourceRoutes");
 const { createMarketplaceRouter } = require("./marketplaceRoutes");
 const { createWriteLimiter } = require("./writeLimits");
+const { createCustomerExperienceRouter } = require("./customerExperienceRoutes");
 const productImages = require("./productImageStorage");
 const { createPexelsProvider } = require("./pexelsProvider");
 const { PUBLIC_PRODUCT_PREDICATE } = require("./productVisibility");
@@ -83,6 +84,24 @@ function createApp(options = {}) {
       name: "farmer application writes",
       max: config.farmerApplicationWriteRateLimitMax,
       windowMs: config.farmerApplicationWriteRateLimitWindowMs,
+      maxBuckets: config.rateLimitMaxBuckets
+    }),
+    wishlistWriteLimit = options.wishlistWriteLimit || createWriteLimiter({
+      name: "wishlist and history writes",
+      max: config.productWriteRateLimitMax,
+      windowMs: config.productWriteRateLimitWindowMs,
+      maxBuckets: config.rateLimitMaxBuckets
+    }),
+    viewTokenLimit = options.viewTokenLimit || createWriteLimiter({
+      name: "product view token issuance",
+      max: config.viewTokenRateLimitMax,
+      windowMs: config.viewTokenRateLimitWindowMs,
+      maxBuckets: config.rateLimitMaxBuckets
+    }),
+    viewActivityLimit = options.viewActivityLimit || createWriteLimiter({
+      name: "product view recording",
+      max: config.viewActivityRateLimitMax,
+      windowMs: config.viewActivityRateLimitWindowMs,
       maxBuckets: config.rateLimitMaxBuckets
     }),
     app = express();
@@ -144,6 +163,14 @@ function createApp(options = {}) {
   app.use("/api/admin/products/categories", createAdminCategoryRouter({ db, auth }));
   app.use("/api/admin/image-sources", createAdminImageSourceRouter({ db, auth, pexelsProvider, rateLimitMaxBuckets: config.rateLimitMaxBuckets }));
   app.use("/api/admin/products", createAdminProductRouter({ db, auth }));
+  app.use("/api/customer-experience", createCustomerExperienceRouter({
+    db,
+    auth,
+    wishlistWriteLimit,
+    viewTokenLimit,
+    viewActivityLimit,
+    tokenCleanupIntervalMs: options.tokenCleanupIntervalMs
+  }));
   app.get("/api/product-images/:key", (req, res, next) => req.get("authorization") ? auth(req, res, next) : next(), async (req, res) => {
     res.set("Cache-Control", "no-store");
     if (!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\.(jpg|png|webp)$/i.test(req.params.key)) {

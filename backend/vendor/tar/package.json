@@ -1,0 +1,10 @@
+{
+  "name": "tar",
+  "version": "8.0.2",
+  "private": true,
+  "description": "Compatibility adapter that exposes tar 8 with the stream extraction API expected by node-gyp 12.",
+  "main": "index.js",
+  "dependencies": {
+    "tar-real": "npm:tar@8.0.2"
+  }
+}

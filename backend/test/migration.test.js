@@ -54,6 +54,14 @@ test("fresh database schema and existing backup migration are repeatable and pre
   assert.equal((await get(fresh, "SELECT COUNT(*) AS count FROM schema_migrations WHERE version = 10")).count, 1);
   assert.equal((await get(fresh, "SELECT COUNT(*) AS count FROM schema_migrations WHERE version = 11")).count, 1);
   assert.equal((await get(fresh, "SELECT COUNT(*) AS count FROM schema_migrations WHERE version = 12")).count, 1);
+  assert.equal((await get(fresh, "SELECT COUNT(*) AS count FROM schema_migrations WHERE version = 13")).count, 1);
+  assert.equal((await get(fresh, "SELECT COUNT(*) AS count FROM schema_migrations WHERE version = 14")).count, 1);
+  assert.ok((await all(fresh, "PRAGMA table_info(product_view_tokens)")).length > 0, "M8 remediation must add the single-use token table");
+  assert.equal((await all(fresh, "PRAGMA index_list(product_view_tokens)")).some(index => index.name === "idx_product_view_tokens_customer_expiry"), true);
+  for (const table of ["customer_wishlist", "customer_recent_views", "product_view_activity", "featured_products"]) {
+    assert.ok((await all(fresh, `PRAGMA table_info(${table})`)).length > 0, `${table} must be added transactionally by M8`);
+  }
+  assert.equal((await all(fresh, "PRAGMA index_list(customer_wishlist)")).some(index => index.name === "sqlite_autoindex_customer_wishlist_1"), true, "wishlist account/product pair must be unique");
   assert.ok((await all(fresh, "PRAGMA table_info(products)")).some((column) => column.name === "category_id"));
   assert.ok((await all(fresh, "PRAGMA table_info(products)")).some((column) => column.name === "attributes_json"));
   for (const table of ["product_categories", "provider_images", "category_admin_events", "image_rights_events"]) {
@@ -74,6 +82,39 @@ test("fresh database schema and existing backup migration are repeatable and pre
   assert.ok(freshOrders.some((column) => column.name === "address"));
   assert.equal((await get(fresh, "PRAGMA integrity_check")).integrity_check, "ok");
   await fresh.closeAsync();
+
+  const upgrade14 = createDatabase(path.join(tempRoot, "upgrade-13-to-14.sqlite"));
+  await upgrade14.ready;
+  await run(upgrade14, "DROP INDEX IF EXISTS idx_product_view_tokens_customer_expiry");
+  await run(upgrade14, "DROP TABLE product_view_tokens");
+  await run(upgrade14, "DELETE FROM schema_migrations WHERE version=14");
+  await database.migrateDatabase(upgrade14);
+  assert.equal((await get(upgrade14, "SELECT COUNT(*) AS n FROM schema_migrations WHERE version=14")).n, 1);
+  assert.ok((await all(upgrade14, "PRAGMA table_info(product_view_tokens)")).length > 0);
+  assert.equal((await get(upgrade14, "PRAGMA integrity_check")).integrity_check, "ok");
+  assert.equal((await all(upgrade14, "PRAGMA foreign_key_check")).length, 0);
+  await upgrade14.closeAsync();
+
+  const rollback14 = createDatabase(path.join(tempRoot, "rollback-14.sqlite"));
+  await rollback14.ready;
+  await run(rollback14, "DROP INDEX IF EXISTS idx_product_view_tokens_customer_expiry");
+  await run(rollback14, "DROP TABLE product_view_tokens");
+  await run(rollback14, "DELETE FROM schema_migrations WHERE version=14");
+  await run(rollback14, "CREATE TRIGGER block_view_token_migration BEFORE INSERT ON schema_migrations WHEN NEW.version=14 BEGIN SELECT RAISE(ABORT,'forced m8.1 token rollback'); END");
+  await assert.rejects(database.migrateDatabase(rollback14));
+  assert.equal((await get(rollback14, "SELECT COUNT(*) AS n FROM schema_migrations WHERE version=14")).n, 0);
+  assert.equal((await all(rollback14, "PRAGMA table_info(product_view_tokens)")).length, 0);
+  assert.equal((await get(rollback14, "PRAGMA integrity_check")).integrity_check, "ok");
+  await rollback14.closeAsync();
+
+  const upgrade13 = createDatabase(path.join(tempRoot, "upgrade-12-to-13.sqlite"));
+  await upgrade13.ready;
+  for (const table of ["featured_products", "product_view_activity", "customer_recent_views", "customer_wishlist"]) await run(upgrade13, `DROP TABLE ${table}`);
+  await run(upgrade13, "DELETE FROM schema_migrations WHERE version=13");
+  await database.migrateDatabase(upgrade13);
+  assert.equal((await get(upgrade13, "SELECT COUNT(*) AS n FROM schema_migrations WHERE version=13")).n, 1);
+  assert.equal((await get(upgrade13, "PRAGMA integrity_check")).integrity_check, "ok");
+  await upgrade13.closeAsync();
 
   if (!backupPath || !fs.existsSync(backupPath)) {
     // CI has no access to the private M3/M1 backup. Fresh-database, upgrade and rollback
@@ -120,6 +161,8 @@ test("fresh database schema and existing backup migration are repeatable and pre
   assert.equal((await get(legacy, "SELECT COUNT(*) AS count FROM users WHERE is_admin = 0 AND role <> 'customer'")).count, 0);
   assert.equal((await get(legacy, "PRAGMA integrity_check")).integrity_check, "ok");
   assert.equal((await get(legacy, "SELECT COUNT(*) AS count FROM schema_migrations WHERE version = 1")).count, 1);
+  assert.equal((await get(legacy, "SELECT COUNT(*) AS count FROM schema_migrations WHERE version = 14")).count, 1);
+  assert.ok((await all(legacy, "PRAGMA table_info(product_view_tokens)")).length > 0);
   await legacy.closeAsync();
 
   const rollbackPath=path.join(tempRoot,"rollback-copy.sqlite");fs.copyFileSync(backupPath,rollbackPath);const rollbackDb=await new Promise((resolve,reject)=>{const instance=new sqlite3.Database(rollbackPath,error=>error?reject(error):resolve(instance));});

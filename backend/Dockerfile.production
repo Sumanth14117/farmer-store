@@ -14,6 +14,7 @@ RUN apt-get update && \
     rm -rf /var/lib/apt/lists/*
 
 COPY package.json package-lock.json ./
+COPY vendor ./vendor
 RUN npm ci --omit=dev --unsafe-perm
 RUN npm rebuild sqlite3 --build-from-source || true
 RUN node -e "require('sqlite3').verbose()"
@@ -35,6 +36,7 @@ RUN apt-get update && \
 
 COPY --from=build --chown=node:node /app/node_modules ./node_modules
 COPY --chown=node:node package.json ./
+COPY --chown=node:node vendor ./vendor
 # Explicit runtime allowlist: only the modules the server actually requires are shipped.
 # Seed and maintenance utilities (seed.js, seed_products.js, create_users.js,
 # add_and_update_images.js, fix_images.js, replace_images.js, update_images.js,
@@ -43,7 +45,8 @@ COPY --chown=node:node package.json ./
 COPY --chown=node:node index.js config.js db.js sqlite.js middleware.js \
     authRoutes.js authSessions.js adminRoutes.js adminProductRoutes.js adminCategoryRoutes.js adminImageSourceRoutes.js \
     farmerApplicationRoutes.js marketplaceRoutes.js productSearch.js orderRoutes.js productRoutes.js profileRoutes.js \
-    reviewRoutes.js productImageStorage.js uploadLimits.js writeLimits.js catalogueSchema.js pexelsProvider.js productVisibility.js imageRights.js ./
+    reviewRoutes.js productImageStorage.js uploadLimits.js writeLimits.js catalogueSchema.js pexelsProvider.js productVisibility.js imageRights.js \
+    publicProductCard.js customerExperienceRoutes.js ./
 
 # JavaScript modules and package.json do not need execute bits; COPY preserves a 0755 mode.
 RUN chmod 0644 /app/*.js /app/package.json

@@ -32,7 +32,7 @@ const WEB = `http://127.0.0.1:${WEB_PORT}`;
 const PASSWORD = "e2e-browser-password-123";
 const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), "farmer-store-e2e-"));
 const frontendDist = path.join(tempRoot, "frontend-dist");
-const artifacts = path.join(HERE, "artifacts");
+const artifacts = path.join(tempRoot, "artifacts");
 const children = [];
 let browser;
 
@@ -275,6 +275,10 @@ async function main() {
       FRONTEND_BASE_URL: WEB,
       COOKIE_SECURE: "false",
       SESSION_COOKIE_SAME_SITE: "lax",
+      // The isolated browser journey signs up and logs in more than ten synthetic accounts
+      // from one loopback client; keep the production default untouched and raise only this
+      // disposable E2E server's authentication request budget.
+      AUTH_RATE_LIMIT_MAX: "20",
       UPLOAD_MIN_FREE_BYTES: "0",
       HEALTH_TIMEOUT_MS: "2000",
       GOOGLE_CLIENT_ID: "",
@@ -286,6 +290,7 @@ async function main() {
 
   log("seeding users, applications and products through the public API");
   const customer = await signup("E2E Customer", "e2e-customer@example.test");
+  await signup("E2E Customer Two", "e2e-customer-two@example.test");
   const farmer = await signup("E2E Farmer", "e2e-farmer@example.test");
   const farmer2 = await signup("E2E Farmer Two", "e2e-farmer2@example.test");
   const farmer3 = await signup("E2E Farmer Three", "e2e-farmer3@example.test");
@@ -325,6 +330,10 @@ async function main() {
   // moderation paths are exercised against realistic queue states.
   const approvedSeed = await moderationRequest(tomatoes.data.product.id, "approve", { token: admin.accessToken });
   assert.equal(approvedSeed.status, 200, JSON.stringify(approvedSeed.data));
+  const featuredSeed = await apiRequest(`/admin/products/${tomatoes.data.product.id}/featured`, { token: admin.accessToken, method: "POST", body: {} });
+  assert.equal(featuredSeed.status, 201, JSON.stringify(featuredSeed.data));
+  assert.deepEqual((await apiRequest("/marketplace/featured")).data.products.map(product => product.id), [tomatoes.data.product.id]);
+  assert.deepEqual((await apiRequest("/marketplace/trending")).data.products, [], "trend listings stay empty without five distinct customer accounts");
 
   // Identical product name, category and unit from two different farmers, priced differently,
   // so the comparison page has a real cheapest offer to identify.
@@ -354,6 +363,7 @@ async function main() {
   }
 
   const customerSession = await openRoleContext("e2e-customer@example.test");
+  const customerTwoSession = await openRoleContext("e2e-customer-two@example.test");
   const farmerSession = await openRoleContext("e2e-farmer@example.test");
   const adminSession = await openRoleContext("e2e-admin@example.test");
 
@@ -363,10 +373,41 @@ async function main() {
       farmerPage: farmerSession.page,
       adminPage: adminSession.page
     });
-    log("1/11 customer browses an approved product and completes checkout");
+    log("M8 customer uses search suggestions, wishlist, account isolation and recently viewed");
     const customerPage = customerSession.page;
     await customerPage.goto(`${WEB}/store`);
-    await customerPage.getByRole("link", { name: "View E2E Tomatoes" }).click();
+    await customerPage.getByRole("heading", { name: "Featured from local farms" }).waitFor();
+    await customerPage.locator("#market-search").fill("E2E Tom");
+    await customerPage.getByRole("option", { name: /E2E Tomatoes product/ }).waitFor();
+    await customerPage.locator("#market-search").press("ArrowDown");
+    await customerPage.locator("#market-search").press("Enter");
+    await customerPage.getByRole("link", { name: "View E2E Tomatoes" }).last().click();
+    await customerPage.getByRole("button", { name: "Save E2E Tomatoes to wishlist" }).last().click();
+    await customerPage.getByRole("link", { name: "Wishlist", exact: true }).first().click();
+    await customerPage.getByRole("heading", { name: "E2E Tomatoes" }).waitFor();
+    await customerTwoSession.page.goto(`${WEB}/wishlist`);
+    await customerTwoSession.page.getByText(/Your wishlist is empty/).waitFor();
+    await customerPage.reload();
+    await customerPage.getByRole("heading", { name: "E2E Tomatoes" }).waitFor();
+    await customerPage.getByRole("button", { name: "Remove E2E Tomatoes from wishlist" }).click();
+    await customerPage.getByText(/Your wishlist is empty/).waitFor();
+    await customerPage.goto(`${WEB}/products/${tomatoes.data.product.id}`);
+    await customerPage.getByRole("heading", { name: "E2E Tomatoes" }).waitFor();
+    const recentStatus = await apiRequest("/customer-experience/recently-viewed", { token: customer.accessToken });
+    assert.equal(recentStatus.status, 200);
+    assert.ok(recentStatus.data.products.some(product => product.id === tomatoes.data.product.id));
+    await customerPage.getByRole("link", { name: "Recently viewed", exact: true }).first().click();
+    await customerPage.getByRole("heading", { name: "Recently viewed" }).waitFor();
+    await customerPage.getByRole("heading", { name: "E2E Tomatoes" }).waitFor();
+    await customerTwoSession.page.goto(`${WEB}/recently-viewed`);
+    await customerTwoSession.page.getByText(/You have not viewed any eligible products yet/).waitFor();
+    await customerPage.getByRole("button", { name: "Clear history" }).click();
+    await customerPage.getByText(/You have not viewed any eligible products yet/).waitFor();
+    await customerPage.goto(`${WEB}/store`);
+    await customerPage.setViewportSize({ width: 390, height: 844 });
+    assert.equal(await customerPage.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth), true, "marketplace highlights and search must fit mobile width");
+    await customerPage.setViewportSize({ width: 1280, height: 900 });
+    await customerPage.getByRole("link", { name: "View E2E Tomatoes" }).last().click();
     await customerPage.getByRole("button", { name: "Add to cart" }).click();
     await customerPage.getByRole("link", { name: /View cart/ }).click();
     await customerPage.getByRole("button", { name: "Continue to checkout" }).click();
@@ -450,6 +491,17 @@ async function main() {
     log("4/11 customer sees the approved product");
     await customerPage.goto(`${WEB}/store`);
     await customerPage.getByRole("link", { name: "View E2E Cucumbers Fresh" }).waitFor();
+    await adminPage.goto(`${WEB}/admin/products`);
+    await adminPage.getByLabel("Search products or farmers").fill("E2E Cucumbers Fresh");
+    await adminPage.getByLabel("Review status").selectOption("");
+    await adminPage.getByRole("button", { name: "Search / refresh" }).click();
+    await adminPage.locator("tr").filter({ hasText: "E2E Cucumbers Fresh" }).getByRole("button", { name: "Inspect" }).click();
+    await adminPage.getByRole("button", { name: "Feature product" }).click();
+    await adminPage.getByRole("status").filter({ hasText: "added to featured products" }).waitFor();
+    const featuredAfterUi = await apiRequest("/marketplace/featured");
+    assert.ok(featuredAfterUi.data.products.some(product => Number(product.id) === Number(createdProduct.id)), JSON.stringify({ expectedProductId: createdProduct.id, featuredProductIds: featuredAfterUi.data.products.map(product => product.id) }));
+    await adminPage.getByRole("button", { name: "Remove from featured" }).click();
+    await adminPage.getByRole("status").filter({ hasText: "removed from featured products" }).waitFor();
 
     log("5/11 admin rejects another product with a reason");
     const reason = "Please add clearer harvest and storage details.";
@@ -590,7 +642,7 @@ async function main() {
     }
     throw error;
   } finally {
-    for (const session of [customerSession, farmerSession, adminSession]) await session.context.close().catch(() => {});
+    for (const session of [customerSession, customerTwoSession, farmerSession, adminSession]) await session.context.close().catch(() => {});
     if (readDb) await new Promise((resolve) => readDb.close(resolve)).catch(() => {});
   }
 }

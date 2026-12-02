@@ -4,6 +4,9 @@ import {
   getAdminCategories,
   getAdminProduct,
   getAdminProductHistory,
+  getAdminFeaturedProducts,
+  featureAdminProduct,
+  unfeatureAdminProduct,
   getAdminImageSources,
   getAdminProducts,
   removeAdminCategoryImage,
@@ -40,6 +43,7 @@ export default function AdminProducts() {
   const [pexelsResults, setPexelsResults] = useState([]);
   const [categoryImageTarget, setCategoryImageTarget] = useState("");
   const [legacyQuantity, setLegacyQuantity] = useState("");
+  const [featuredIds, setFeaturedIds] = useState([]);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [loading, setLoading] = useState(true);
@@ -48,15 +52,17 @@ export default function AdminProducts() {
   const load = useCallback(async () => {
     setLoading(true);
     try {
-      const [products, categoryData, sources] = await Promise.all([
+      const [products, categoryData, sources, featured] = await Promise.all([
         getAdminProducts({ status, q: query, limit: 100 }),
         getAdminCategories(),
-        getAdminImageSources({ limit: 50, offset: imageOffset, status: imageStatus })
+        getAdminImageSources({ limit: 50, offset: imageOffset, status: imageStatus }),
+        getAdminFeaturedProducts()
       ]);
       setData(products.products || []);
       setSummary(products.summary || {});
       setCategories(categoryData.categories || []);
       setImageSources(sources);
+      setFeaturedIds((featured.products || []).map(item => Number(item.product_id)));
       setError("");
     } catch (err) {
       setError(err.message || "Unable to load product queue");
@@ -251,6 +257,21 @@ export default function AdminProducts() {
     }
   }
 
+  async function toggleFeatured(product) {
+    setSaving(true); setError("");
+    try {
+      if (featuredIds.includes(Number(product.id))) {
+        await unfeatureAdminProduct(product.id);
+        setNotice(`${product.name} removed from featured products.`);
+      } else {
+        await featureAdminProduct(product.id);
+        setNotice(`${product.name} added to featured products.`);
+      }
+      await load();
+    } catch (err) { setError(err.message || "Unable to update featured products"); }
+    finally { setSaving(false); }
+  }
+
   return <section className="content-page admin-products">
     <p className="eyebrow">Marketplace governance</p>
     <h1>Product moderation</h1>
@@ -306,6 +327,7 @@ export default function AdminProducts() {
           <div className="button-row"><button className="primary-button" disabled={saving} onClick={() => decide("approve")}>Approve product</button><button className="danger-button" disabled={saving || reason.trim().length < 10} onClick={() => decide("reject")}>Reject product</button></div>
         </div>}
         {selected.approval_status !== "pending" && <button className="secondary-button" onClick={() => toggleAvailability(selected)}>{selected.available ? "Mark unavailable" : "Mark available"}</button>}
+        <div className="featured-admin-control"><p className="muted">Featured products are public only while approved, in stock and available. Maximum 12 listings.</p><button type="button" className="secondary-button" disabled={saving || (selected.approval_status !== "approved" || !selected.available || Number(selected.quantity) <= 0) && !featuredIds.includes(Number(selected.id))} onClick={() => toggleFeatured(selected)}>{featuredIds.includes(Number(selected.id)) ? "Remove from featured" : "Feature product"}</button></div>
 
         <section className="farmer-history"><h3>Moderation and submission history</h3>
           {history.length === 0 ? <p>No decisions recorded yet.</p> : <ol>{history.map(event => <li key={`${event.event_type}-${event.id}`}>

@@ -1,8 +1,9 @@
 const express = require("express");
 const { all, get } = require("./sqlite");
 const { normalizeProductSearchText } = require("./productSearch");
-const { ACTIVE_CATEGORY_ANCESTRY_PREDICATE } = require("./productVisibility");
+const { ACTIVE_CATEGORY_ANCESTRY_PREDICATE, PUBLIC_PRODUCT_PREDICATE } = require("./productVisibility");
 const { publicImageRightsPredicate } = require("./imageRights");
+const { PUBLIC_CARD_COLUMNS, PUBLIC_CARD_FROM, mapPublicProductCard } = require("./publicProductCard");
 
 // M5.2 read-only discovery and comparison endpoints. Both features use the same marketplace
 // visibility rules as the product catalogue: approved, available, in stock, not archived,
@@ -181,6 +182,57 @@ function offerIdentity(row) {
 
 function createMarketplaceRouter({ db }) {
   const router = express.Router();
+
+  router.get("/suggestions", async (req, res) => {
+    const raw = typeof req.query.q === "string" ? req.query.q : "";
+    const query = normalizeText(raw);
+    if (Object.keys(req.query).some(key => key !== "q")) return res.status(400).json({ error: "Unsupported suggestion parameter" });
+    if (raw.length > 100 || query.length > 100 || /[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]/u.test(raw) || /[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]/u.test(query)) return res.status(400).json({ error: "Search text is invalid" });
+    if (query.length < 2) return res.json({ products: [], categories: [], farmers: [] });
+    try {
+      const productRows = await all(db, `SELECT p.id,p.name,c.name AS category FROM products p
+        LEFT JOIN users u ON u.id=p.owner_user_id LEFT JOIN farmer_applications a ON a.user_id=u.id
+        LEFT JOIN product_categories c ON c.id=p.category_id
+        WHERE ${PUBLIC_PRODUCT_PREDICATE} AND instr(COALESCE(p.normalized_name,''),?)>0
+        ORDER BY CASE WHEN p.normalized_name=? THEN 0 ELSE 1 END,p.name COLLATE NOCASE,p.id LIMIT 5`, [query, query]);
+      const categories = await all(db, `SELECT c.id,c.name FROM product_categories c
+        WHERE c.active=1 AND instr(lower(c.name),?)>0 AND EXISTS(SELECT 1 FROM products p
+          LEFT JOIN users u ON u.id=p.owner_user_id LEFT JOIN farmer_applications a ON a.user_id=u.id
+          WHERE p.category_id=c.id AND ${PUBLIC_PRODUCT_PREDICATE})
+        ORDER BY c.name COLLATE NOCASE,c.id LIMIT 5`, [query]);
+      // Farmer suggestion names are product-linked public information, so they are
+      // available independently of the separate nearby-directory consent setting. No
+      // internal account ID or contact detail is returned; the client searches by name.
+      const farmers = await all(db, `SELECT COALESCE(a.farm_name,u.name) AS name FROM users u
+        JOIN farmer_applications a ON a.user_id=u.id JOIN products p ON p.owner_user_id=u.id
+        LEFT JOIN users public_owner ON public_owner.id=p.owner_user_id
+        LEFT JOIN farmer_applications public_application ON public_application.user_id=public_owner.id
+        WHERE instr(lower(COALESCE(a.farm_name,u.name)),?)>0 AND ${PUBLIC_PRODUCT_PREDICATE}
+        GROUP BY u.id ORDER BY name COLLATE NOCASE,u.id LIMIT 5`, [query]);
+      return res.json({ products: productRows, categories, farmers });
+    } catch { return res.status(500).json({ error: "Unable to load search suggestions" }); }
+  });
+
+  router.get("/featured", async (_req, res) => {
+    try {
+      const products = await all(db, `SELECT ${PUBLIC_CARD_COLUMNS},f.sort_order AS featured_order
+        FROM ${PUBLIC_CARD_FROM} JOIN featured_products f ON f.product_id=p.id
+        WHERE ${PUBLIC_PRODUCT_PREDICATE} ORDER BY f.sort_order,f.featured_at,p.id LIMIT 12`);
+      return res.json({ products: products.map(p => ({ ...mapPublicProductCard(p), featured_order: p.featured_order })) });
+    } catch { return res.status(500).json({ error: "Unable to load featured products" }); }
+  });
+
+  router.get("/trending", async (_req, res) => {
+    try {
+      const products = await all(db, `SELECT ${PUBLIC_CARD_COLUMNS},COUNT(DISTINCT v.customer_id) AS activity_score
+        FROM ${PUBLIC_CARD_FROM} JOIN product_view_activity v ON v.product_id=p.id
+        JOIN users viewer ON viewer.id=v.customer_id AND viewer.status='active' AND viewer.role='customer'
+        WHERE v.viewed_day>=date('now','-6 days') AND ${PUBLIC_PRODUCT_PREDICATE}
+        GROUP BY p.id HAVING COUNT(DISTINCT v.customer_id)>=5
+        ORDER BY activity_score DESC,p.id LIMIT 6`);
+      return res.json({ products: products.map(mapPublicProductCard), window_days: 7, basis: "Distinct active customer accounts with a server-issued single-use product view; one signal per customer/product/UTC day. Only accounts at least 24 hours old contribute, and at least five eligible accounts are required." });
+    } catch { return res.status(500).json({ error: "Unable to load trending products" }); }
+  });
 
   router.get("/farmers", async (req, res) => {
     const parsed = parseDiscoveryQuery(req.query);

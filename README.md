@@ -10,7 +10,7 @@ A React and Express agricultural marketplace backed by SQLite. M6 adds an expand
 - Products are read from SQLite. Checkout price and totals are calculated by the API. Reviews and order history are associated with database IDs.
 - Product images are validated, re-encoded with `sharp` (metadata removed, orientation applied), stored outside the source tree and served by the API with defensive headers.
 - The frontend uses semantic CSS design tokens for both light and dark themes; theme selection is independent of authentication and is applied before the app renders to prevent a flash of the wrong theme.
-- Migration 12 adds dynamic category hierarchy and typed attribute schemas, preserving existing product IDs and assigning legacy uncategorized products to the general "Other Farm Products" category. It seeds category references only, not fictional listings.
+- Migration 12 adds dynamic category hierarchy and typed attribute schemas, preserving existing product IDs and assigning legacy uncategorized products to the general "Other Farm Products" category. Migration 13 adds customer discovery records and administrator-managed featured ordering without rewriting existing customer, farmer, product, order or review records. Migrations seed category references only, not fictional listings.
 - Pexels photos are optional, administrator-selected hotlinks from the official API. Provider API keys stay on the backend; selected assets retain provider, asset, source-page, creator, attribution and licence metadata. Product rendering does not call the provider API.
 - Farmer-uploaded photos require a farmer permission attestation. The attestation is not independent ownership or licence verification; administrators can review and record source/licence information or reject an image. Public image delivery requires an eligible public product and farmer, active category ancestry, and an explicitly permitted rights status (`farmer_attested` or `admin_verified`).
 - Image URLs use random UUID keys, but a known URL does not bypass current authorization. Rejected, legacy-unverified, missing and unknown rights statuses are not publicly served; authenticated owner/admin access follows the existing authorization rules. Every image response uses `Cache-Control: no-store`. Historical image rights are not assumed to be verified and may require manual administrator review before public delivery.
@@ -131,22 +131,71 @@ Theme controls are native, keyboard-operable selects with an accessible name and
 - Order-backed review creation: a customer can review only an approved, non-archived product that appears in one of their own orders; duplicates are rejected by the application and by a database unique index.
 - CORS allow-list, IP-based authentication and public-marketplace read limits, per-user checkout/review/product-write limits and per-farmer upload rate/quota limits, with explicit `TRUST_PROXY` client-IP resolution and bounded process-local limiter storage.
 - Farmer ownership, moderation, inventory, image and resubmission coverage in the backend test suite.
+- Customer account-scoped wishlist and recently viewed pages, accessible search suggestions, admin-curated featured products and a bounded activity-based trending list.
+
+## M8 marketplace experience
+
+Wishlist and recently viewed records are stored in SQLite per authenticated customer account. The API derives the account only from the authenticated session; clients cannot select another account. Wishlist entries are unique and capped at 500 per account. Recently viewed history upserts one row per product, is capped at the newest 50 products per account, supports item removal and clearing, and is visible only to its owner. Products that are no longer publicly eligible are omitted from these lists. The wishlist response includes the owning customer's `unavailable_count` and `unavailable_product_ids`; those IDs let the owner remove stale saved entries, but the response contains no hidden product name, price, image or other product detail.
+
+Customer endpoints (all require the `customer` role):
+
+- `GET /api/customer-experience/wishlist`, `POST` or `DELETE /api/customer-experience/wishlist/:productId`.
+- `POST /api/customer-experience/recently-viewed/:productId/view-token` issues a five-minute, one-use token for one authenticated customer and one currently public product. The raw token is returned once; only its SHA-256 digest is stored.
+- `GET /api/customer-experience/recently-viewed` lists the newest 50 entries. `POST /api/customer-experience/recently-viewed/:productId` requires the issued `view_token` in its JSON body, `DELETE` that item removes it, and `DELETE /api/customer-experience/recently-viewed` clears history.
+- `GET /api/marketplace/suggestions?q=...` returns a bounded list of eligible product names, categories with eligible products, and product-linked farmer names with eligible public listings. Farmer suggestions return no internal user ID, contact detail or address; `directory_consent` controls the separate nearby-farmer directory, not the public farmer attribution already shown on eligible product cards. Suggestions use normalized parameterized queries and inherit the public marketplace read limiter.
+- `GET /api/marketplace/featured` and `GET /api/marketplace/trending` return only products that pass the shared public visibility predicate.
+- Administrators manage the featured set through `GET /api/admin/products/featured`, `POST /api/admin/products/:id/featured` and `DELETE /api/admin/products/:id/featured`. The set is limited to 12. New items take the first free deterministic ordering slot; products are displayed only while currently approved, available, in stock, unarchived and otherwise public.
+
+Trending is an **engagement ranking built from authenticated customer account activity**, not a human-verified view counter. A view token proves that a signed-in account requested a server-issued, single-use capability for one currently public product and then consumed it within five minutes. It does **not** prove that a person physically opened or read the product page, and several accounts do not establish several distinct people. The token is cryptographically random, stored only as a SHA-256 digest, bound to the issuing account and product, and consumable exactly once.
+
+Ranking rules and retention:
+
+- At most **one signal per product, account and UTC day** is stored, so repeated views cannot multiply a single account's weight.
+- Only **distinct active customer accounts** contribute; suspended accounts are removed from the ranking, and if an account is reactivated inside the window its retained activity becomes eligible again. Non-customer roles are excluded.
+- An account must be at least **24 hours old** to contribute a trend signal. Newer accounts can still keep full recently-viewed history.
+- A product needs activity from at least **five distinct eligible accounts** to appear.
+- The ranking uses a **seven-day** activity window (`viewed_day >= date('now','-6 days')`).
+- Raw activity older than **30 days** is pruned opportunistically during view writes.
+- Clearing history or removing one item deletes that customer's `product_view_activity` and `customer_recent_views` rows transactionally, so deletion also affects the ranking immediately.
+- No view counts, account identities or per-account activity are returned publicly; the response exposes only product cards plus a `window_days` value and a plain-language `basis` string.
+
+This is a deliberately modest signal. Coordinated activity from **several established accounts remains possible** and can still influence the list; the ranking is not fraud-proof, not Sybil-proof, and not a guarantee of genuine popularity, and no such guarantee is made. No historical activity is fabricated, so the section stays empty until the threshold is met.
+
+Migration 13 creates `customer_wishlist`, `customer_recent_views`, `product_view_activity`, and `featured_products` with foreign keys, uniqueness constraints and query indexes in the existing transactional migration framework. Additive migration 14 creates `product_view_tokens` (`token_hash` primary key, `customer_id`/`product_id` foreign keys with cascade, `issued_at`, `expires_at`, nullable `used_at`, and the `(customer_id, expires_at)` index) without changing migration 13 or existing rows. Search autocomplete supplements the existing marketplace query and preserves its category, price, farmer and sorting filters. New controls use semantic theme tokens and respect reduced-motion settings.
+
+### M8.1 rate limits, cleanup and release checks
+
+Product browsing and customer-data changes use **separate** process-local write buckets. A recorded view costs two requests (token issuance, then consumption), so it previously consumed the same 60-per-hour allowance as wishlist edits and roughly 30 page views could block unrelated customer actions.
+
+| Route group | Key | Default | Configuration |
+|---|---|---|---|
+| Wishlist add/remove, history clear/item removal | authenticated customer | 60 per hour | `PRODUCT_WRITE_RATE_LIMIT_MAX`, `PRODUCT_WRITE_RATE_LIMIT_WINDOW_MS` |
+| `POST /api/customer-experience/recently-viewed/:productId/view-token` | authenticated customer | 120 per 10 minutes | `VIEW_TOKEN_RATE_LIMIT_MAX`, `VIEW_TOKEN_RATE_LIMIT_WINDOW_MS` |
+| `POST /api/customer-experience/recently-viewed/:productId` (consumption) | authenticated customer | 120 per 10 minutes | `VIEW_ACTIVITY_RATE_LIMIT_MAX`, `VIEW_ACTIVITY_RATE_LIMIT_WINDOW_MS` |
+
+All three keep the existing `429` contract (`RateLimit-Limit`, `RateLimit-Remaining`, `Retry-After`) and count requests before validation, so malformed or invalid token attempts cannot bypass the limiter. Buckets are keyed by authenticated user ID, so one customer cannot spend another customer's allowance. Read-only endpoints (`GET` wishlist, `GET` recently viewed) are not throttled by these buckets. The limits stay per process and per instance; a multi-replica deployment still needs a shared limiter.
+
+**Expired token housekeeping.** Two mechanisms reclaim `product_view_tokens` rows: (1) when a customer requests another token, that customer's expired rows are deleted using the `(customer_id, expires_at)` index; (2) a bounded opportunistic sweep runs at most once every **five minutes per process**, deleting at most **200** expired rows per sweep (`ORDER BY expires_at LIMIT 200`). The sweep only targets rows whose `expires_at` has already passed, so it can never remove a consumable token, and it is awaited outside the issuance transaction but after it commits. Tokens abandoned by inactive customers are therefore reclaimed within a bounded window rather than immediately; unused rows are small (a 64-character digest plus identifiers) and short-lived.
+
+The `backend/vendor/tar` compatibility adapter is limited to the `sqlite3` → `node-gyp` build path and is documented in its source: the stream form buffers the **whole archive in memory** before extracting, so it must not be reused for arbitrary untrusted or large archives; tar 8 calls `filter(path, entry)` on the pre-strip path (node-gyp filters by `.h`/`.gypi` extension, so this is compatible but not byte-identical to tar 7); and the local package reports version 8.0.2 while re-exporting the genuine registry `tar-real@8.0.2`. Re-validate the adapter and re-run the archive safety tests whenever `sqlite3`, `node-gyp` or `tar` changes, and remove it when upstream `node-gyp` adopts tar 8's API.
+
+**Verification status for this cycle.** The production backend image is **NOT BUILT and NOT RUNTIME VERIFIED**: the Docker daemon was unavailable (`failed to connect to the docker API at npipe:////./pipe/dockerDesktopLinuxEngine … The system cannot find the file specified`). Both Dockerfiles were inspected structurally instead (vendor copied before `npm ci`, runtime allowlist complete, native SQLite build and non-root runtime preserved) and `backend/test/productionImage.test.js` covers the allowlist, but no image was built, started, health-checked or shut down. Legacy-backup migration assertions are **UNVERIFIED**: no genuine `M3_BACKUP_DB`/`M1_BACKUP_DB` fixture exists in this workspace, the assertions are skipped with a diagnostic, and no synthetic fixture was substituted. User-visible pages were reviewed at 1280×800, 768×1024 and 390×844 in light, dark and system themes with temporary screenshots outside the repository; no layout, overflow or contrast defect required a code change.
 
 ## Known limitations
 
 - No email verification, password-reset email or review notifications, payment gateway, delivery assignment/tracking, coupon management, or AI features. Farmer uploads use local storage; Pexels images remain provider-hosted hotlinks. No arbitrary-URL image download is supported.
 - Existing access JWTs from M1 do not contain a server session ID and are rejected after the upgrade; users sign in again with their existing password, with no password reset required.
 - Google OAuth has only been verified with a mocked identity provider in tests; configure Google credentials and perform a live OAuth check before launch.
-- All rate limits (authentication/public marketplace reads by client IP, checkout/reviews/product writes by authenticated user) are in-memory and per process; multiple backend replicas each enforce their own windows. `RATE_LIMIT_MAX_BUCKETS` bounds process memory, but a shared limiter is still required before horizontal scaling.
+- All rate limits (authentication/public marketplace reads by client IP, checkout/reviews/product writes by authenticated user, and the separate wishlist/history, view-token-issuance and view-recording buckets) are in-memory and per process; multiple backend replicas each enforce their own windows. `RATE_LIMIT_MAX_BUCKETS` bounds process memory, but a shared limiter is still required before horizontal scaling.
 - Reviews are **order-backed**, not fulfilment-verified: the schema records that an order was placed but has no payment, delivery or completion state, so a review proves an order exists, not that it was delivered.
 - Bundled fallback/product illustrations are project-created SVGs; optional Pexels photographs are fetched at runtime and are not bundled or covered by the repository's MIT licence. Farmer-uploaded photos are not assumed to be platform-owned. See [docs/ASSET_LICENSES.md](docs/ASSET_LICENSES.md).
 - SQLite remains suitable for the current single-node deployment shape; a managed database may be needed as marketplace traffic and write concurrency grow.
-- The upstream `sqlite3` repository is marked unmaintained. Version 6.0.1 is the current release and has no open npm advisories, but long-term database-layer ownership should be reviewed before M3/M4 scale work. Replacing SQLite is out of scope for M2.1.
+- The upstream `sqlite3` repository is marked unmaintained. Version 6.0.1 is the current release, and the local `backend/vendor/tar` adapter keeps the secure `tar@8.0.2` implementation while restoring the stream extraction API used by `node-gyp` 12; long-term database-layer ownership should still be reviewed before M3/M4 scale work. Replacing SQLite is out of scope for M2.1.
 - The development Compose topology still runs Vite and nodemon with bind mounts; production uses `docker-compose.production.yml` and `frontend/server.js`. The two production images are digest-pinned to `node:22.22.2` (see the deployment section); only the development Dockerfiles still use the floating `node:22-bookworm` tag.
 - Upload quotas and rate limits are enforced per authenticated farmer, but the hourly window is process-local: multiple backend replicas each allow their own window.
 - Product image storage is local disk. A shared durable volume is required if the backend is ever scaled beyond one host.
 - Delivery-partner workflows (assignment, tracking, status transitions) are not implemented; the `delivery_partner` role exists for administration only.
-- Browser-driven responsive checks were run manually at the documented viewports. Automated Playwright browser workflows are also included in CI; all nine workflows passed in the M4 pull-request run.
+- Browser-driven responsive checks were run manually at the documented viewports. Automated Playwright browser workflows are also included in CI; all eleven current M4/M5/M6/M7/M8 workflows passed in the latest local run.
 
 
 ## M2 authentication and roles
@@ -185,12 +234,14 @@ A fresh `npm audit` was run separately for each package. The earlier 15-advisory
 | Frontend | 0 | 14 | 3 | 1 | 18 |
 | **Total** | **2** | **25** | **4** | **3** | **34** |
 
+This table is the historical baseline that motivated the remediation; it is not the current audit state. The current audit result is recorded under **Verification performed** below. The single high `tar` advisory found by the M8 audit was resolved with the local `tar@8.0.2` compatibility adapter.
+
 ### Backend advisories and resolution
 
 | Package | Severity | Type and path | Advisory identifiers | Resolution |
 |---|---|---|---|---|
 | `proxy-addr` | Critical | Transitive: `express > proxy-addr` | GHSA-jqcg-44mw-7w3h | Express 5.3.0 (`proxy-addr` 2.0.8) |
-| `tar` | Critical | Transitive: `sqlite3 > tar` | GHSA-34x7-hfp2-rc4v, GHSA-8qq5-rm4j-mr97, GHSA-83g3-92jg-28cx, GHSA-qffp-2rhf-9h96, GHSA-9ppj-qmqm-q256, GHSA-r6q2-hw4h-h46w, GHSA-vmf3-w455-68vh, GHSA-w8wr-v893-vjvp, GHSA-23hp-3jrh-7fpw, GHSA-8x88-c5mf-7j5w, GHSA-gvwx-54wh-qm9j, GHSA-r292-9mhp-454m | `sqlite3` 6.0.1 (`tar` 7.5.23) |
+| `tar` | Critical | Transitive: `sqlite3 > tar` | GHSA-34x7-hfp2-rc4v, GHSA-8qq5-rm4j-mr97, GHSA-83g3-92jg-28cx, GHSA-qffp-2rhf-9h96, GHSA-9ppj-qmqm-q256, GHSA-r6q2-hw4h-h46w, GHSA-vmf3-w455-68vh, GHSA-w8wr-v893-vjvp, GHSA-23hp-3jrh-7fpw, GHSA-8x88-c5mf-7j5w, GHSA-gvwx-54wh-qm9j, GHSA-r292-9mhp-454m | `sqlite3` 6.0.1 with the local `tar@8.0.2` compatibility adapter (baseline was `tar` 7.5.23) |
 | `sqlite3` | High | Direct | Aggregated from `node-gyp` and `tar` | `sqlite3` 6.0.1 |
 | `body-parser` | High | Transitive: `express > body-parser` | GHSA-wqch-xfxh-vrr4, GHSA-v422-hmwv-36x6, GHSA-27r3-jxmh-p828 | Express 5.3.0 (`body-parser` 2.4.0) |
 | `brace-expansion` | High | Transitive: `nodemon > minimatch > brace-expansion` | GHSA-f886-m6hf-6m8v, GHSA-3jxr-9vmj-r5cp, GHSA-mh99-v99m-4gvg, GHSA-rgw5-rvv9-x895, GHSA-q2hr-2g5m-vwhr, GHSA-qhr7-859c-m2p7, GHSA-6j4f-fj2g-mc7p | Lockfile patch (1.1.22) |
@@ -199,7 +250,7 @@ A fresh `npm audit` was run separately for each package. The earlier 15-advisory
 | `jws` | High | Transitive: `jsonwebtoken > jws` | GHSA-869p-cjfg-cm3x | `jsonwebtoken` 9.0.3 (`jws` 4.0.1) |
 | `make-fetch-happen` | High | Transitive: `sqlite3 > node-gyp > make-fetch-happen` | Via `cacache` and `http-proxy-agent` | Removed with `sqlite3` 6 build chain |
 | `minimatch` | High | Transitive: `nodemon > minimatch` | GHSA-3ppc-4f35-3m26, GHSA-7r86-cg39-jmmj, GHSA-23c5-xmqv-rm74 | Lockfile patch (3.1.5) |
-| `node-gyp` | High | Transitive: `sqlite3 > node-gyp` | Via `make-fetch-happen` and `tar` | `sqlite3` 6.0.1 (`node-gyp` 12.4.0) |
+| `node-gyp` | High | Transitive: `sqlite3 > node-gyp` | Via `make-fetch-happen` and `tar` | `sqlite3` 6.0.1 (`node-gyp` 12.4.0 with the `tar@8.0.2` adapter) |
 | `path-to-regexp` | High | Transitive: `express > router > path-to-regexp` | GHSA-j3q9-mxjg-w52f, GHSA-27v5-c462-wpq7 | Express 5.3.0 (`path-to-regexp` 8.4.2) |
 | `picomatch` | High | Transitive: `nodemon > chokidar > anymatch > picomatch` | GHSA-3v7f-55p6-f55p, GHSA-c2c7-rcm5-vvqj | Lockfile patch (2.3.2) |
 | `qs` | Moderate | Transitive: `express > qs` | GHSA-w7fw-mjwx-w883, GHSA-6rw7-vpxm-498p, GHSA-q8mj-m7cp-5q26, GHSA-4mjr-xmp4-gh2g, GHSA-6pq8-jhm2-2vcw | Express 5.3.0 (`qs` 6.17.1) |
@@ -244,30 +295,33 @@ Runtime reachability: only `react-router-dom`/`react-router` ship in the product
 | Frontend | `react-router-dom` | 7.10.1 | 7.18.7 | Minor |
 | Frontend | `vite` (dev) | 7.2.2 | 7.3.8 | Minor |
 
-Selected transitive upgrades: backend `body-parser` 2.2.0→2.4.0, `qs` 6.14.0→6.17.1, `proxy-addr` 2.0.7→2.0.8, `path-to-regexp` 8.3.0→8.4.2, `jws` 3.2.2→4.0.1, `tar` 6.2.1→7.5.23, `node-gyp` 8.4.1→12.4.0; frontend `react-router` 7.10.1→7.18.7, `postcss` 8.5.6→8.5.33, `rollup` 4.53.2→4.68.8, `nanoid` 3.3.11→3.3.20, `source-map-js` 1.2.1→1.2.4, `@babel/core` 7.28.5→7.29.13, `browserslist` 4.28.0→4.29.6, `flatted` 3.3.3→3.4.4, `js-yaml` 4.1.1→4.3.2, `ajv` 6.12.6→6.15.0, `zod` 4.1.12→4.6.7. `cacache`, `make-fetch-happen`, `http-proxy-agent`, `@tootallnate/once`, `ip-address`, `socks`, and `socks-proxy-agent` were removed with the old `sqlite3` build chain.
+Selected transitive upgrades: backend `body-parser` 2.2.0→2.4.0, `qs` 6.14.0→6.17.1, `proxy-addr` 2.0.7→2.0.8, `path-to-regexp` 8.3.0→8.4.2, `jws` 3.2.2→4.0.1, `tar` 6.2.1→8.0.2 (a local compatibility adapter for the M8 advisory), `node-gyp` 8.4.1→12.4.0; frontend `react-router` 7.10.1→7.18.7, `postcss` 8.5.6→8.5.33, `rollup` 4.53.2→4.68.8, `nanoid` 3.3.11→3.3.20, `source-map-js` 1.2.1→1.2.4, `@babel/core` 7.28.5→7.29.13, `browserslist` 4.28.0→4.29.6, `flatted` 3.3.3→3.4.4, `js-yaml` 4.1.1→4.3.2, `ajv` 6.12.6→6.15.0, `zod` 4.1.12→4.6.7. `cacache`, `make-fetch-happen`, `http-proxy-agent`, `@tootallnate/once`, `ip-address`, `socks`, and `socks-proxy-agent` were removed with the old `sqlite3` build chain.
 
-Lockfiles remain version 3. No `overrides` or `resolutions` fields were added. `npm audit fix --force` was not used.
+Lockfiles remain version 3. The backend declares one direct `file:./vendor/tar` dependency and the override `tar: "$tar"`, so both `sqlite3` and `node-gyp` receive the secure `tar@8.0.2` implementation through the adapter. The adapter is necessary because upstream `node-gyp` 12 still calls tar 7's stream-extraction form; a clean `npm ci` plus a from-source `sqlite3` rebuild was verified. `npm audit fix --force` was not used.
 
 ### SQLite3 6 compatibility
 
-`sqlite3@6.0.1` requires Node.js `>=20.17.0` and uses a prebuilt `win32-x64` Node-API binary on Windows. The public JavaScript API files (`sqlite3.js`, `sqlite3-binding.js`, `trace.js`, `sqlite3.d.ts`) are byte-identical between 5.1.7 and 6.0.1; the change is the bundled SQLite version (3.52.0), Node-API/addon dependencies, and the `node-gyp`/`tar` build chain.
+`sqlite3@6.0.1` requires Node.js `>=20.17.0` and uses a prebuilt `win32-x64` Node-API binary on Windows. The public JavaScript API files (`sqlite3.js`, `sqlite3-binding.js`, `trace.js`, `sqlite3.d.ts`) are byte-identical between 5.1.7 and 6.0.1; the change is the bundled SQLite version (3.52.0), Node-API/addon dependencies, and the `node-gyp`/`tar` build chain. The local adapter was exercised with a clean `npm ci` and `npm rebuild sqlite3 --build-from-source`; SQLite 3.52.0 loaded and answered a query afterward.
 
 The application uses only `sqlite3.verbose()`, `new Database()`, `configure("busyTimeout")`, `run`, `get`, `all`, and `close`. A pre-flight run against a copy of the verified backup confirmed: existing database open, idempotent migration, record preservation, order insert, idempotency uniqueness, transaction commit and rollback, session/refresh-token persistence across reopen, fresh database initialization, `PRAGMA integrity_check`, and `PRAGMA foreign_key_check`. No source changes were required in `db.js` or `sqlite.js`.
 
 ### Verification performed
 
-- Backend `npm test`: 6/6 passing (API/auth/Google-mock/migration suites).
-- Frontend `npm test`: 3/3 passing.
+- Backend `npm test`: 68/68 passing (API/auth/Google-mock/migration/M8/M8.1 suites).
+- Frontend `npm test`: 44/44 passing, including the jsdom-mounted wishlist error/retry and account-switch tests.
+- E2E `npm test`: 11/11 browser workflows passing.
+- M8.1 rate-limit isolation and expired-token cleanup are covered by `backend/test/m8.1.test.js`: separate buckets, `429` + `Retry-After`, invalid-token attempts counted, per-account isolation, 200-row sweep batches, repeated sweeps, and concurrent issue/consume.
 - Backend `npm run lint` (syntax checks): passing.
 - Frontend `npm run lint`: passing.
 - Frontend `npm run build`: passing with Vite 7.3.8.
-- `npm audit`: 0 advisories in both packages.
+- `npm audit` and backend `npm audit --omit=dev`: 0 advisories. Frontend and E2E audits: 0 advisories.
+- A disposable clean backend install (`npm ci`) and `npm rebuild sqlite3 --build-from-source` both passed with the local tar adapter; the rebuilt module loaded SQLite 3.52.0.
 - Local database preservation checks are environment-specific; user counts and record fingerprints are intentionally omitted from public documentation.
-- Security regression coverage came from the existing M2 suites (session rotation/replay, CSRF, suspension, role changes, last-admin protection, Google state/nonce/PKCE/linking, order ownership and idempotency, CORS). No test was removed, skipped, or weakened.
+- Security regression coverage came from the existing M2 suites (session rotation/replay, CSRF, suspension, role changes, last-admin protection, Google state/nonce/PKCE/linking, order ownership and idempotency, CORS). No test was removed or weakened. Legacy-backup migration assertions are marked skipped with a diagnostic when `M3_BACKUP_DB`/`M1_BACKUP_DB` is unset; fresh, upgrade and rollback assertions still run.
 
 ### Remaining vulnerabilities
 
-None reported by `npm audit` at the time of remediation. The `sqlite3` package is current but its upstream repository is marked unmaintained; this is a maintenance risk, not an open advisory. Re-audit after any dependency change.
+None reported by `npm audit` in the backend (including `--omit=dev`), frontend or E2E dependency trees at the time of remediation. The `sqlite3` package is current but its upstream repository is marked unmaintained; this is a maintenance risk, not an open advisory. The local `tar@8.0.2` adapter is a narrow compatibility layer to re-check whenever `sqlite3` or `node-gyp` is upgraded; remove it if upstream `node-gyp` adopts tar 8 directly.
 
 ### Manual production configuration still required
 
@@ -320,7 +374,7 @@ npm run lint
 npm run build
 ```
 
-Tests use fresh temporary databases and migrate a copy of `M3_BACKUP_DB`; they do not use the live database. The frontend project has no DOM rendering test library, so automated UI coverage exercises form validation/status logic and shared API calls; browser-level form, screen-reader, and responsive interaction testing remains a manual release check. Email notifications, farmer verification document uploads, and live deployment checks are not included in M3.
+Tests use fresh temporary databases and migrate a copy of `M3_BACKUP_DB`; they do not use the live database. The frontend now mounts the real wishlist provider/page with jsdom and covers loading, failure, Retry, account switching and logout; form validation/status logic and shared API calls remain covered separately. Browser-level form, screen-reader and responsive interaction testing remains a manual release check. Email notifications, farmer verification document uploads, and live deployment checks are not included in M3.
 
 ## M4 product management, moderation and release preparation
 
@@ -479,7 +533,7 @@ npm test
 
 The harness uses `playwright-core` with a system browser channel, so no browser binary is downloaded; artifacts from a failed run are written to `e2e/artifacts/`.
 
-The backend suite covers authentication, roles, farmer applications, product ownership, moderation, inventory, checkout/idempotency, image validation, metadata removal, quotas, rate limits, resubmission, health checks and migration/rollback. Migration tests copy the designated backup into a temporary directory; live databases are never migrated by tests.
+The backend suite covers authentication, roles, farmer applications, product ownership, moderation, inventory, checkout/idempotency, image validation, metadata removal, quotas, rate limits, resubmission, health checks, M8 wishlist/recent-view token/trending behavior, and migration/rollback. Migration tests copy the designated backup into a temporary directory; live databases are never migrated by tests.
 
 ## M4.5 final release remediation
 
@@ -504,6 +558,9 @@ M4.5 closes the findings that remained after M4/M4.4. It is an implementation mi
 | `POST /api/orders` | authenticated user (client IP when unauthenticated) | 30 per 5 minutes |
 | `POST /api/products/:id/reviews` | authenticated user | 10 per hour |
 | Farmer product create/edit/resubmit/archive/image changes | authenticated farmer | 60 per hour |
+| Wishlist add/remove and history clear/remove | authenticated customer | 60 per hour |
+| Product view-token issuance | authenticated customer | 120 per 10 minutes |
+| Product view recording (token consumption) | authenticated customer | 120 per 10 minutes |
 | Auth signup/login | client IP (existing limiter) | 10 per 15 minutes |
 
 All buckets are process-local, so these are per-instance limits. Limits are deliberately above normal browsing and retry patterns; a `429` includes `Retry-After`, and a rate-limited checkout retry never creates a second order.
@@ -587,7 +644,7 @@ Authenticated applicant changes and admin review actions share one bounded, proc
 
 ### M5.2 data and tests
 
-Migration 11 additively stores derived normalized product-name and unit keys and indexes comparison identity; existing product names and units are not rewritten. Existing rows are backfilled in bounded batches. Migration 9 adds lookup indexes; migration 10 adds directory consent with existing applications private by default. Migration tests cover fresh databases, upgrades through migration 11, and rollback for migrations 10 and 11, plus the M3 backup path when configured, with `integrity_check` and `foreign_key_check`.
+Migration 11 additively stores derived normalized product-name and unit keys and indexes comparison identity; existing product names and units are not rewritten. Existing rows are backfilled in bounded batches. Migration 9 adds lookup indexes; migration 10 adds directory consent with existing applications private by default. Additive migration 14 adds hashed single-use product-view tokens and its expiry index without modifying migration 13. Migration tests cover fresh databases, upgrades through migration 14, rollback for migrations 10, 11 and 14, plus the M3 backup path when configured, with `integrity_check` and `foreign_key_check`; legacy-backup assertions are skipped when `M3_BACKUP_DB`/`M1_BACKUP_DB` is unset.
 
 The customer UI includes **Nearby farmers** (`/nearby`) and **Compare prices** (`/compare`), plus a comparable-offers table on product detail. Discovery uses a typed city/locality or PIN and does not request browser geolocation; no customer coordinates are stored. Loading, error, empty and result states are implemented, the form and cards are responsive without horizontal page overflow, and truncated comparison scans display an explicit lower-bound warning.
 
