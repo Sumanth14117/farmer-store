@@ -13,8 +13,9 @@ RUN apt-get update && \
       libsqlite3-dev && \
     rm -rf /var/lib/apt/lists/*
 
-# copy package files and install inside container
+# copy package files and the local tar compatibility adapter before installing
 COPY package.json package-lock.json ./
+COPY vendor ./vendor
 
 # install dependencies inside container (compiles native modules here)
 RUN npm ci --unsafe-perm

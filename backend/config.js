@@ -41,6 +41,14 @@ const reviewRateLimitMax = boundedInteger("REVIEW_RATE_LIMIT_MAX", 10, 1, 10000)
 const reviewRateLimitWindowMs = boundedInteger("REVIEW_RATE_LIMIT_WINDOW_MS", 60 * 60 * 1000, 1000, 24 * 60 * 60 * 1000);
 const productWriteRateLimitMax = boundedInteger("PRODUCT_WRITE_RATE_LIMIT_MAX", 60, 1, 10000);
 const productWriteRateLimitWindowMs = boundedInteger("PRODUCT_WRITE_RATE_LIMIT_WINDOW_MS", 60 * 60 * 1000, 1000, 24 * 60 * 60 * 1000);
+// Product browsing is a different activity from changing customer data. Each recorded
+// view costs two writes (token issuance then consumption), so sharing the wishlist bucket
+// let ordinary browsing exhaust unrelated customer operations. These two limits cover
+// only the view-token endpoints; wishlist and history mutations keep PRODUCT_WRITE_*.
+const viewTokenRateLimitMax = boundedInteger("VIEW_TOKEN_RATE_LIMIT_MAX", 120, 1, 10000);
+const viewTokenRateLimitWindowMs = boundedInteger("VIEW_TOKEN_RATE_LIMIT_WINDOW_MS", 10 * 60 * 1000, 1000, 24 * 60 * 60 * 1000);
+const viewActivityRateLimitMax = boundedInteger("VIEW_ACTIVITY_RATE_LIMIT_MAX", 120, 1, 10000);
+const viewActivityRateLimitWindowMs = boundedInteger("VIEW_ACTIVITY_RATE_LIMIT_WINDOW_MS", 10 * 60 * 1000, 1000, 24 * 60 * 60 * 1000);
 // All authenticated farmer-application changes share one per-user bucket so callers
 // cannot avoid throttling by switching between create, submit and consent routes.
 const farmerApplicationWriteRateLimitMax = boundedInteger("FARMER_APPLICATION_WRITE_RATE_LIMIT_MAX", 20, 1, 10000);
@@ -82,6 +90,10 @@ module.exports = Object.freeze({
   reviewRateLimitWindowMs,
   productWriteRateLimitMax,
   productWriteRateLimitWindowMs,
+  viewTokenRateLimitMax,
+  viewTokenRateLimitWindowMs,
+  viewActivityRateLimitMax,
+  viewActivityRateLimitWindowMs,
   farmerApplicationWriteRateLimitMax,
   farmerApplicationWriteRateLimitWindowMs,
   marketplaceReadRateLimitMax,

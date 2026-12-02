@@ -22,6 +22,7 @@ export default function Navbar({
     <Link className="brand" to="/store">🌾 Farmer Store</Link>
     <nav className="nav-links" aria-label="Main navigation">
       <Link to="/store">Store</Link><Link to="/nearby">Nearby farmers</Link><Link to="/compare">Compare prices</Link><Link to="/orders">My orders</Link><Link to="/profile">Profile</Link>
+      {user?.role === "customer" && <><Link to="/wishlist">Wishlist</Link><Link to="/recently-viewed">Recently viewed</Link></>}
       {user?.role === "customer" && <Link to="/farmer-application">Become a Farmer</Link>}
       {user?.role === "farmer" && <><Link to="/farmer-application">Farmer status</Link><Link to="/farmer/products">My products</Link></>}
       {user?.role === "admin" && <><Link to="/dashboard">Admin dashboard</Link><Link to="/admin/products">Products</Link><Link to="/admin/users">Users</Link><Link to="/admin/farmer-applications">Farmer applications</Link></>}

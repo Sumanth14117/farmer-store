@@ -508,6 +508,55 @@ async function migrateDatabase(db) {
       await run(db, "INSERT INTO schema_migrations(version, name) VALUES(12, 'dynamic-categories-attributes-and-image-sources')");
     }
 
+    if (!versions.has(13)) {
+      await run(db, `CREATE TABLE IF NOT EXISTS customer_wishlist (
+        customer_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        product_id INTEGER NOT NULL REFERENCES products(id) ON DELETE CASCADE,
+        created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        PRIMARY KEY(customer_id, product_id)
+      )`);
+      await run(db, "CREATE INDEX IF NOT EXISTS idx_wishlist_product ON customer_wishlist(product_id, customer_id)");
+      await run(db, `CREATE TABLE IF NOT EXISTS customer_recent_views (
+        customer_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        product_id INTEGER NOT NULL REFERENCES products(id) ON DELETE CASCADE,
+        viewed_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        PRIMARY KEY(customer_id, product_id)
+      )`);
+      await run(db, "CREATE INDEX IF NOT EXISTS idx_recent_views_customer_time ON customer_recent_views(customer_id,viewed_at DESC,product_id DESC)");
+      await run(db, `CREATE TABLE IF NOT EXISTS product_view_activity (
+        product_id INTEGER NOT NULL REFERENCES products(id) ON DELETE CASCADE,
+        customer_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        viewed_day TEXT NOT NULL,
+        created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        PRIMARY KEY(product_id,customer_id,viewed_day)
+      )`);
+      await run(db, "CREATE INDEX IF NOT EXISTS idx_product_view_activity_window ON product_view_activity(viewed_day,product_id,customer_id)");
+      await run(db, `CREATE TABLE IF NOT EXISTS featured_products (
+        product_id INTEGER PRIMARY KEY REFERENCES products(id) ON DELETE CASCADE,
+        featured_by INTEGER NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
+        sort_order INTEGER NOT NULL CHECK(sort_order BETWEEN 0 AND 11),
+        featured_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        UNIQUE(sort_order)
+      )`);
+      await run(db, "INSERT INTO schema_migrations(version, name) VALUES(13, 'customer-discovery-wishlist-and-featured-products')");
+    }
+
+    if (!versions.has(14)) {
+      // Server-issued, short-lived capabilities for product-view recording. Only a
+      // digest is stored; raw tokens exist solely in the issuing response and the
+      // product-detail client. The additive table is safe for existing databases.
+      await run(db, `CREATE TABLE IF NOT EXISTS product_view_tokens (
+        token_hash TEXT PRIMARY KEY,
+        customer_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        product_id INTEGER NOT NULL REFERENCES products(id) ON DELETE CASCADE,
+        issued_at TEXT NOT NULL,
+        expires_at TEXT NOT NULL,
+        used_at TEXT
+      )`);
+      await run(db, "CREATE INDEX IF NOT EXISTS idx_product_view_tokens_customer_expiry ON product_view_tokens(customer_id,expires_at)");
+      await run(db, "INSERT INTO schema_migrations(version, name) VALUES(14, 'single-use-product-view-tokens')");
+    }
+
     await run(db, "COMMIT");
   } catch (error) {
     await run(db, "ROLLBACK").catch(() => {});

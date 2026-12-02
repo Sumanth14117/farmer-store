@@ -191,6 +191,17 @@ export const updateAdminStatus = (id, status) => apiRequest(`/admin/users/${id}/
 export const getProducts = (params = {}) => { const query = new URLSearchParams(Object.entries(params).filter(([, value]) => value !== undefined && value !== "")); return apiRequest(`/products${query.size ? `?${query}` : ""}`, { auth: false }); };
 export const getProduct = id => apiRequest(`/products/${encodeURIComponent(id)}`, { auth: false });
 export const getProductCategories = () => apiRequest("/products/categories", { auth: false });
+export const getSearchSuggestions = (q, options = {}) => apiRequest(`/marketplace/suggestions?q=${encodeURIComponent(q)}`, { auth: false, ...options });
+export const getFeaturedProducts = () => apiRequest("/marketplace/featured", { auth: false });
+export const getTrendingProducts = () => apiRequest("/marketplace/trending", { auth: false });
+export const getWishlist = () => apiRequest("/customer-experience/wishlist");
+export const addWishlistProduct = id => apiRequest(`/customer-experience/wishlist/${encodeURIComponent(id)}`, { method: "POST", body: "{}" });
+export const removeWishlistProduct = id => apiRequest(`/customer-experience/wishlist/${encodeURIComponent(id)}`, { method: "DELETE" });
+export const getRecentlyViewed = () => apiRequest("/customer-experience/recently-viewed");
+export const getRecentlyViewedToken = id => apiRequest(`/customer-experience/recently-viewed/${encodeURIComponent(id)}/view-token`, { method: "POST", body: "{}" });
+export const recordRecentlyViewed = (id, viewToken) => apiRequest(`/customer-experience/recently-viewed/${encodeURIComponent(id)}`, { method: "POST", body: json({ view_token: viewToken }) });
+export const removeRecentlyViewed = id => apiRequest(`/customer-experience/recently-viewed/${encodeURIComponent(id)}`, { method: "DELETE" });
+export const clearRecentlyViewed = () => apiRequest("/customer-experience/recently-viewed", { method: "DELETE" });
 export const getProductImageBlob = storageKey => apiRequest(`/product-images/${encodeURIComponent(storageKey)}`, { responseType: "blob" });
 export const getMyProducts = (params = {}) => { const query = new URLSearchParams(Object.entries(params).filter(([, value]) => value !== undefined && value !== "")); return apiRequest(`/products/mine${query.size ? `?${query}` : ""}`); };
 export const getMyProduct = id => apiRequest(`/products/mine/${encodeURIComponent(id)}`);
@@ -205,6 +216,9 @@ export const reorderProductImages = (id, images) => apiRequest(`/products/mine/$
 export const getAdminProducts = (params = {}) => { const query = new URLSearchParams(Object.entries(params).filter(([, value]) => value !== undefined && value !== "")); return apiRequest(`/admin/products${query.size ? `?${query}` : ""}`); };
 export const getAdminProduct = id => apiRequest(`/admin/products/${encodeURIComponent(id)}`);
 export const getAdminProductHistory = id => apiRequest(`/admin/products/${encodeURIComponent(id)}/history`);
+export const getAdminFeaturedProducts = () => apiRequest("/admin/products/featured");
+export const featureAdminProduct = id => apiRequest(`/admin/products/${encodeURIComponent(id)}/featured`, { method: "POST", body: "{}" });
+export const unfeatureAdminProduct = id => apiRequest(`/admin/products/${encodeURIComponent(id)}/featured`, { method: "DELETE" });
 export const moderateProduct = (id, action, reason, contentVersion) => apiRequest(`/admin/products/${encodeURIComponent(id)}/${action}`, { method: "POST", body: json({ ...(reason ? { reason } : {}), content_version: contentVersion }) });
 export const setAdminProductAvailability = (id, available) => apiRequest(`/admin/products/${encodeURIComponent(id)}/availability`, { method: "PATCH", body: json({ available }) });
 export const setLegacyProductInventory = (id, quantity) => apiRequest(`/admin/products/${encodeURIComponent(id)}/legacy-inventory`, { method: "PATCH", body: json({ quantity }) });

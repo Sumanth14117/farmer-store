@@ -286,6 +286,44 @@ input, textarea, select { width: 100%; border: 1px solid var(--border-input); bo
 .product-title-link:hover { color:var(--text-primary-action); text-decoration:underline; }
 .product-card { transition:transform .18s ease,box-shadow .18s ease; }
 .product-card:hover { transform:translateY(-3px); box-shadow:var(--shadow-card-hover); }
+
+/* M8 marketplace discovery and saved-product controls use the active semantic theme. */
+.marketplace-highlights { display:grid; gap:22px; margin:18px 0 26px; }
+.experience-section { min-width:0; padding:18px; border:1px solid var(--border-default); border-radius:16px; background:var(--surface); }
+.experience-heading { display:flex; align-items:flex-start; justify-content:space-between; gap:16px; margin-bottom:14px; }
+.experience-heading h2 { margin-bottom:5px; font-size:clamp(1.15rem,2vw,1.45rem); }
+.experience-heading p { margin-bottom:0; }
+.experience-page { display:grid; gap:18px; }
+.experience-page .product-grid { align-items:stretch; }
+.experience-actions,.store-shortcuts { display:flex; align-items:center; flex-wrap:wrap; gap:12px; }
+.product-card-image-link { display:block; overflow:hidden; background:var(--surface-muted); }
+.product-card-image-link:focus-visible { outline-offset:-3px; }
+.product-card .product-content { display:flex; flex-direction:column; gap:8px; }
+.product-card .product-content h2,.product-card .product-content p { margin:0; }
+.product-card .product-meta { display:flex; justify-content:space-between; gap:8px; color:var(--text-muted); font-size:.82rem; }
+.product-card .product-title-link { color:var(--text-primary); text-decoration:none; }
+.product-card .product-title-link:hover { color:var(--text-link); text-decoration:underline; }
+.product-card-actions { display:flex; flex-wrap:wrap; gap:9px; margin-top:auto; }
+.wishlist-button { border-color:var(--border-default); color:var(--text-primary); background:var(--surface-elevated); }
+.wishlist-button:hover,.wishlist-button.is-saved { border-color:var(--color-danger); color:var(--color-danger); background:var(--color-danger-soft); }
+.experience-skeletons { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:14px; min-height:220px; }
+.experience-skeletons span { display:block; min-height:190px; border-radius:12px; background:linear-gradient(100deg,var(--surface-muted) 35%,var(--surface-hover) 50%,var(--surface-muted) 65%); background-size:220% 100%; animation:experience-shimmer 1.2s ease-in-out infinite; }
+@keyframes experience-shimmer { to { background-position-x:-220%; } }
+.search-autocomplete { position:relative; min-width:0; }
+.search-autocomplete input { width:100%; padding-right:38px; }
+.search-clear { position:absolute; z-index:2; top:3px; right:3px; min-width:34px; min-height:34px; padding:3px; border:0; background:transparent; font-size:1.3rem; }
+.search-suggestions { position:absolute; z-index:8; top:calc(100% + 5px); right:0; left:0; max-height:min(360px,60vh); overflow:auto; border:1px solid var(--border-strong); border-radius:10px; background:var(--surface-elevated); box-shadow:var(--shadow-raised); color:var(--text-primary); }
+.search-suggestions ul { margin:0; padding:5px; list-style:none; }
+.search-suggestions li button { display:flex; width:100%; align-items:center; justify-content:space-between; gap:12px; text-align:left; border:0; background:transparent; }
+.search-suggestions li button:hover,.search-suggestions li button.active { background:var(--surface-hover); }
+.search-suggestions small { color:var(--text-muted); text-transform:capitalize; }
+.search-suggestions > p { margin:0; padding:12px; }
+.history-card { display:flex; min-width:0; flex-direction:column; gap:8px; }
+.history-card .product-card { flex:1; }
+.history-remove { align-self:flex-start; }
+.featured-admin-control { margin-top:14px; padding-top:12px; border-top:1px solid var(--border-default); }
+@media (prefers-reduced-motion:reduce) { .experience-skeletons span { animation:none; } .product-card { transition:none; } .product-card:hover { transform:none; } }
+@media(max-width:700px){.experience-section{padding:13px}.experience-heading{flex-direction:column}.experience-skeletons{grid-template-columns:1fr 1fr}.store-shortcuts{align-items:flex-start}.product-card-actions>*{flex:1 1 auto;min-height:44px}.experience-page .product-grid{grid-template-columns:1fr}.history-card{max-width:none}}
 .product-price small { color:var(--text-muted); font-size:.82rem; font-weight:600; }
 .farmer-products .section-heading { margin-top:28px; }
 .product-editor { margin-top:36px; }
