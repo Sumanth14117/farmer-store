@@ -407,8 +407,10 @@ async function main() {
     await customerPage.setViewportSize({ width: 390, height: 844 });
     assert.equal(await customerPage.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth), true, "marketplace highlights and search must fit mobile width");
     await customerPage.setViewportSize({ width: 1280, height: 900 });
-    await customerPage.getByRole("link", { name: "View E2E Tomatoes" }).last().click();
-    await customerPage.getByRole("button", { name: "Add to cart" }).click();
+    await customerPage.getByRole("region", { name: "Featured from local farms" }).getByRole("link", { name: "View E2E Tomatoes" }).click();
+    await customerPage.waitForURL(`${WEB}/products/${tomatoes.data.product.id}`);
+    const productDetail = customerPage.getByRole("article").filter({ has: customerPage.getByRole("heading", { name: "E2E Tomatoes", level: 1 }) });
+    await productDetail.getByRole("button", { name: "Add to cart" }).click();
     await customerPage.getByRole("link", { name: /View cart/ }).click();
     await customerPage.getByRole("button", { name: "Continue to checkout" }).click();
     await customerPage.getByLabel("Full name").fill("E2E Buyer");
