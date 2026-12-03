@@ -253,6 +253,11 @@ export const getAdminFarmerApplications = (params = {}) => {
 export const getAdminFarmerApplication = id => apiRequest(`/admin/farmer-applications/${encodeURIComponent(id)}`);
 export const reviewFarmerApplication = (id, action, feedback = "") => apiRequest(`/admin/farmer-applications/${encodeURIComponent(id)}/${action}`, { method: "POST", body: json(feedback ? { feedback } : {}) });
 export const getAdminStats = () => apiRequest("/admin/stats");
+export const getFarmerAnalyticsSummary = (period = "30d") => apiRequest(`/farmer/analytics/summary?period=${encodeURIComponent(period)}`);
+export const getFarmerAnalyticsSales = (period = "30d") => apiRequest(`/farmer/analytics/sales?period=${encodeURIComponent(period)}`);
+export const getFarmerAnalyticsOrders = (period = "30d") => apiRequest(`/farmer/analytics/orders?period=${encodeURIComponent(period)}`);
+export const getFarmerAnalyticsProducts = (period = "30d", sort = "quantity", limit = 25, offset = 0) => apiRequest(`/farmer/analytics/products?period=${encodeURIComponent(period)}&sort=${encodeURIComponent(sort)}&limit=${encodeURIComponent(limit)}&offset=${encodeURIComponent(offset)}`);
+export const getFarmerAnalyticsActivity = (period = "30d", limit = 10) => apiRequest(`/farmer/analytics/activity?period=${encodeURIComponent(period)}&limit=${encodeURIComponent(limit)}`);
 export const getNearbyFarmers = (params = {}) => { const query = new URLSearchParams(Object.entries(params).filter(([, value]) => value !== undefined && value !== "")); return apiRequest(`/marketplace/farmers${query.size ? `?${query}` : ""}`, { auth: false }); };
 export const updateDirectoryVisibility = directoryConsent => apiRequest("/farmer-applications/me/directory-visibility", { method: "PATCH", body: json({ directory_consent: Boolean(directoryConsent) }) });
 export const getPriceComparison = (params = {}) => { const query = new URLSearchParams(Object.entries(params).filter(([, value]) => value !== undefined && value !== "")); return apiRequest(`/marketplace/price-comparison${query.size ? `?${query}` : ""}`, { auth: false }); };

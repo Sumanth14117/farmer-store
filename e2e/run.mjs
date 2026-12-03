@@ -407,8 +407,10 @@ async function main() {
     await customerPage.setViewportSize({ width: 390, height: 844 });
     assert.equal(await customerPage.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth), true, "marketplace highlights and search must fit mobile width");
     await customerPage.setViewportSize({ width: 1280, height: 900 });
-    await customerPage.getByRole("link", { name: "View E2E Tomatoes" }).last().click();
-    await customerPage.getByRole("button", { name: "Add to cart" }).click();
+    await customerPage.getByRole("region", { name: "Featured from local farms" }).getByRole("link", { name: "View E2E Tomatoes" }).click();
+    await customerPage.waitForURL(`${WEB}/products/${tomatoes.data.product.id}`);
+    const productDetail = customerPage.getByRole("article").filter({ has: customerPage.getByRole("heading", { name: "E2E Tomatoes", level: 1 }) });
+    await productDetail.getByRole("button", { name: "Add to cart" }).click();
     await customerPage.getByRole("link", { name: /View cart/ }).click();
     await customerPage.getByRole("button", { name: "Continue to checkout" }).click();
     await customerPage.getByLabel("Full name").fill("E2E Buyer");
@@ -426,7 +428,7 @@ async function main() {
     assert.equal(stock.quantity, 4, "checkout must decrement inventory transactionally");
     log("checkout confirmed", `order ${orderId}, tomatoes stock ${stock.quantity}`);
 
-    log("2/11 farmer creates a product and uploads an image");
+    log("2/13 farmer creates a product and uploads an image");
     const farmerPage = farmerSession.page;
     await farmerPage.goto(`${WEB}/farmer/products`);
     await farmerPage.getByRole("button", { name: /Add product/ }).click();
@@ -472,7 +474,7 @@ async function main() {
     assert.equal(metadata.format, "png");
     assert.equal(metadata.exif, undefined, "uploaded metadata must be stripped");
 
-    log("3/11 admin approves the newly created product");
+    log("3/13 admin approves the newly created product");
     const adminPage = adminSession.page;
     await adminPage.goto(`${WEB}/admin/products`);
     await adminPage.getByLabel("Search products or farmers").fill("E2E Cucumbers Fresh");
@@ -488,7 +490,7 @@ async function main() {
     }
     assert.ok(approvedProduct, "approved product must appear in the public marketplace API");
 
-    log("4/11 customer sees the approved product");
+    log("4/13 customer sees the approved product");
     await customerPage.goto(`${WEB}/store`);
     await customerPage.getByRole("link", { name: "View E2E Cucumbers Fresh" }).waitFor();
     await adminPage.goto(`${WEB}/admin/products`);
@@ -503,7 +505,7 @@ async function main() {
     await adminPage.getByRole("button", { name: "Remove from featured" }).click();
     await adminPage.getByRole("status").filter({ hasText: "removed from featured products" }).waitFor();
 
-    log("5/11 admin rejects another product with a reason");
+    log("5/13 admin rejects another product with a reason");
     const reason = "Please add clearer harvest and storage details.";
     await adminPage.goto(`${WEB}/admin/products`);
     await adminPage.getByLabel("Search products or farmers").fill("E2E Cucumbers");
@@ -520,7 +522,7 @@ async function main() {
     assert.equal(rejected.data.product.approval_status, "rejected");
     assert.equal(rejected.data.product.moderation_reason, reason);
 
-    log("6/11 farmer edits the rejected product and resubmits it");
+    log("6/13 farmer edits the rejected product and resubmits it");
     await farmerPage.goto(`${WEB}/farmer/products`);
     const rejectedRow = farmerPage.locator("tr").filter({ has: farmerPage.getByText("E2E Cucumbers", { exact: true }) });
     await rejectedRow.waitFor();
@@ -539,7 +541,7 @@ async function main() {
     assert.equal(resubmitted.data.product.approval_status, "pending");
     assert.equal(resubmitted.data.product.moderation_reason, null);
 
-    log("7/11 admin approves the resubmitted product and history keeps the resubmission");
+    log("7/13 admin approves the resubmitted product and history keeps the resubmission");
     await adminPage.goto(`${WEB}/admin/products`);
     await adminPage.getByLabel("Search products or farmers").fill("E2E Cucumbers");
     await adminPage.getByLabel("Review status").selectOption("");
@@ -558,7 +560,7 @@ async function main() {
     }
     assert.ok(finalProduct, "the resubmitted product must be live after approval");
 
-    log("8/11 a zero-stock product cannot become purchasable");
+    log("8/13 a zero-stock product cannot become purchasable");
     await farmerPage.goto(`${WEB}/farmer/products`);
     await openFarmerEditor(farmerPage, "E2E Zero Stock");
     if (!(await farmerPage.getByLabel(/Available for purchase/).isChecked())) await farmerPage.getByLabel(/Available for purchase/).check();
@@ -569,7 +571,7 @@ async function main() {
     await customerPage.getByRole("button", { name: "Apply filters" }).click();
     await customerPage.getByText(/No products match/).waitFor();
 
-    log("9/11 another farmer cannot read or modify these products");
+    log("9/13 another farmer cannot read or modify these products");
     const otherContext = await browser.newContext({ viewport: { width: 1280, height: 900 } });
     const otherPage = await otherContext.newPage();
     otherPage.setDefaultTimeout(20000);
@@ -583,7 +585,7 @@ async function main() {
     assert.equal(foreignDelete.status, 404, "a farmer must not delete another farmer's product");
     await otherContext.close();
 
-    log("10/11 customer discovers approved farmers by locality and PIN without coordinate probing");
+    log("10/13 customer discovers approved farmers by locality and PIN without coordinate probing");
     const coordinateProbe = await apiRequest("/marketplace/farmers?latitude=12.2958&longitude=76.6394&sort=distance");
     assert.equal(coordinateProbe.status, 400, "public discovery must reject arbitrary coordinates");
     const pinProbe = await apiRequest("/marketplace/farmers?location=570001&limit=10");
@@ -603,7 +605,7 @@ async function main() {
     await customerPage.setViewportSize({ width: 390, height: 844 });
     assert.equal(await customerPage.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth), true, "nearby discovery must not overflow horizontally at 390px");
 
-    log("10b/11 farmer controls public directory visibility and opt-out is immediate");
+    log("10b/13 farmer controls public directory visibility and opt-out is immediate");
     await farmerPage.setViewportSize({ width: 1280, height: 900 });
     await farmerPage.goto(`${WEB}/farmer-application`);
     const visibility = farmerPage.getByLabel(/Allow my farm to appear in the public farmer directory/);
@@ -621,7 +623,7 @@ async function main() {
     await customerPage.getByRole("button", { name: "Find farmers" }).click();
     await customerPage.getByRole("heading", { name: "E2E Farm" }).waitFor();
 
-    log("11/11 customer compares identical products and sees the cheapest offer");
+    log("11/13 customer compares identical products and sees the cheapest offer");
     await customerPage.goto(`${WEB}/compare`);
     await customerPage.getByLabel("Product to compare").fill("E2E Compare Spinach");
     await customerPage.getByRole("button", { name: "Compare" }).click();
@@ -635,7 +637,120 @@ async function main() {
     assert.match(await compareGroup.textContent(), /Second Farm/);
     assert.equal(await customerPage.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth), true, "price comparison must not overflow horizontally at 390px");
 
-    console.log("\n[e2e] PASS — all 11 browser workflows completed");
+    log("12/13 farmer reviews analytics calculated from real orders and filters by period");
+    const basilListing = await apiRequest("/products/farmer", { token: farmer.accessToken, method: "POST", body: { name: "E2E Basil", description: "Analytics fixture grown for the browser workflow test.", price: 25, unit: "kg", quantity: 20, available: true, location: "E2E Farm", category_id: defaultCategoryId } });
+    assert.equal(basilListing.status, 201, JSON.stringify(basilListing.data));
+    assert.equal((await moderationRequest(basilListing.data.product.id, "approve", { token: admin.accessToken })).status, 200);
+    const olderOrder = await apiRequest("/orders", { token: customer.accessToken, method: "POST", body: { items: [{ productId: basilListing.data.product.id, quantity: 4 }], address: { name: "E2E Buyer", phone: "+91 90000 00000", street: "1 Test Lane", city: "Mysuru", pincode: "570001" } } });
+    assert.equal(olderOrder.status, 201, JSON.stringify(olderOrder.data));
+    // Backdate the second real order so the 30-day and 90-day windows differ. This proves
+    // the filter reaches the query, not only the label.
+    await sql(readDb, "UPDATE orders SET created_at=datetime('now','-45 days') WHERE id=?", [olderOrder.data.order.id]);
+
+    // A single expensive unit makes the quantity and sales-value rankings diverge:
+    // E2E Saffron leads the value chart while E2E Basil still leads units sold.
+    const saffronListing = await apiRequest("/products/farmer", { token: farmer.accessToken, method: "POST", body: { name: "E2E Saffron", description: "High-value analytics fixture for the ranking workflow.", price: 500, unit: "kg", quantity: 10, available: true, location: "E2E Farm", category_id: defaultCategoryId } });
+    assert.equal(saffronListing.status, 201, JSON.stringify(saffronListing.data));
+    assert.equal((await moderationRequest(saffronListing.data.product.id, "approve", { token: admin.accessToken })).status, 200);
+    const saffronOrder = await apiRequest("/orders", { token: customer.accessToken, method: "POST", body: { items: [{ productId: saffronListing.data.product.id, quantity: 1 }], address: { name: "E2E Buyer", phone: "+91 90000 00000", street: "1 Test Lane", city: "Mysuru", pincode: "570001" } } });
+    assert.equal(saffronOrder.status, 201, JSON.stringify(saffronOrder.data));
+    await sql(readDb, "UPDATE orders SET created_at=datetime('now','-45 days') WHERE id=?", [saffronOrder.data.order.id]);
+
+    // An approved listing with no stock is not publicly live, so its label has to
+    // say so honestly instead of calling it a live listing.
+    const emptyListing = await apiRequest("/products/farmer", { token: farmer.accessToken, method: "POST", body: productBody("E2E Out Of Stock", 40, 0, false) });
+    assert.equal(emptyListing.status, 201, JSON.stringify(emptyListing.data));
+    assert.equal((await moderationRequest(emptyListing.data.product.id, "approve", { token: admin.accessToken })).status, 200);
+
+    await farmerPage.setViewportSize({ width: 1280, height: 900 });
+    await farmerPage.goto(`${WEB}/farmer/analytics`);
+    await farmerPage.getByRole("heading", { name: "Analytics and insights" }).waitFor();
+    const salesCard = farmerPage.locator(".analytics-metric").filter({ hasText: "Sales value" });
+    await salesCard.getByText("₹20.00").waitFor();
+    assert.match(await farmerPage.locator(".analytics-metric").filter({ hasText: "Orders" }).textContent(), /1/);
+    assert.equal(await farmerPage.locator(".analytics-charts svg.recharts-surface").count(), 5, "all five charts render real SVG series");
+    assert.equal(await farmerPage.locator(".chart-area[role='img'][aria-labelledby][aria-describedby]").count(), 5, "each chart has an accessible name and description");
+    const chartTables = farmerPage.locator("details.analytics-data-table");
+    assert.equal(await chartTables.count(), 5, "exactly five accessible chart data tables");
+    for (const id of ["sales", "orders", "top-products", "product-values", "statuses"]) {
+      const table = farmerPage.locator(`details[data-chart-table="${id}"]`);
+      assert.equal(await table.count(), 1, `${id} must expose a collapsible data table`);
+      await table.locator("summary").waitFor();
+      assert.ok((await table.locator("tbody tr").count()) >= 1, `${id} data table must contain values`);
+    }
+    await farmerPage.locator('details[data-chart-table="sales"] summary').click();
+    assert.equal(await farmerPage.locator('details[data-chart-table="sales"]').getAttribute("open"), "", "the data table opens on demand");
+    await farmerPage.getByRole("button", { name: "Last 7 days" }).click();
+    await salesCard.getByText("₹20.00").waitFor();
+    assert.match(await farmerPage.locator(".analytics-metric").filter({ hasText: "Units sold" }).textContent(), /1/, "the 7-day window only contains today's checkout");
+    await farmerPage.getByRole("button", { name: "Last 90 days" }).click();
+    await salesCard.getByText("₹620.00").waitFor();
+    assert.match(await farmerPage.locator(".analytics-metric").filter({ hasText: "Units sold" }).textContent(), /6/);
+    assert.match(await farmerPage.locator(".analytics-metric").filter({ hasText: "Best-selling product" }).textContent(), /E2E Basil/);
+    const basilRow = farmerPage.locator(".analytics-product-table tbody tr").filter({ hasText: "E2E Basil" });
+    assert.match(await basilRow.textContent(), /4/);
+    assert.match(await basilRow.textContent(), /₹100\.00/);
+    assert.match(await farmerPage.locator(".analytics-product-table tbody tr").filter({ hasText: "E2E Zero Stock" }).textContent(), /₹0\.00/, "a listing with no sales is shown honestly");
+    const liveListingRow = farmerPage.locator(".analytics-product-table tbody tr").filter({ hasText: "E2E Basil" });
+    assert.match(await liveListingRow.textContent(), /Live in the marketplace/, "an approved in-stock listing is described as publicly live");
+    const emptyListingRow = farmerPage.locator(".analytics-product-table tbody tr").filter({ hasText: "E2E Out Of Stock" });
+    assert.equal(await emptyListingRow.count(), 1, "the approved out-of-stock listing is on the first page");
+    assert.match(await emptyListingRow.textContent(), /Out of stock/, "an out-of-stock listing is labelled honestly");
+    assert.equal((await farmerPage.locator(".analytics-product-table").textContent()).includes("Live listing"), false, "approval and stock alone are not called a live listing");
+    assert.match(await farmerPage.locator(".analytics-metric").filter({ hasText: "Active products" }).textContent(), /total listings/);
+    // Ranking and accessibility evidence from the same 90-day view: the unit
+    // chart is led by E2E Basil, the value chart by E2E Saffron, and both data
+    // tables carry the underlying numbers.
+    assert.match(await farmerPage.locator('details[data-chart-table="top-products"] tbody tr').first().textContent(), /E2E Basil/, "the quantity chart ranks by units sold");
+    assert.match(await farmerPage.locator('details[data-chart-table="product-values"] tbody tr').first().textContent(), /E2E Saffron/, "the value chart ranks by sales value");
+    const valueTableText = await farmerPage.locator('details[data-chart-table="product-values"]').textContent();
+    for (const value of ["₹500.00", "₹100.00", "₹20.00"]) {
+      assert.equal(valueTableText.includes(value), true, `the value table must show ${value}`);
+    }
+    const quantityChartBeforeSort = await farmerPage.locator('details[data-chart-table="top-products"] tbody tr').first().textContent();
+    const valueChartBeforeSort = await farmerPage.locator('details[data-chart-table="product-values"] tbody tr').first().textContent();
+
+    await farmerPage.getByLabel("Sort by").selectOption("value");
+    await farmerPage.waitForFunction(() => document.querySelector(".analytics-product-table tbody tr")?.textContent.includes("E2E Saffron"));
+    assert.equal(await farmerPage.locator('details[data-chart-table="top-products"] tbody tr').first().textContent(), quantityChartBeforeSort, "the table sort must not reorder the quantity chart");
+    assert.equal(await farmerPage.locator('details[data-chart-table="product-values"] tbody tr').first().textContent(), valueChartBeforeSort, "the table sort must not reorder the value chart");
+    assert.match(await farmerPage.locator(".analytics-activity-item").first().textContent(), /Order #\d+/);
+    assert.match(await farmerPage.locator(".analytics-pagination-summary").textContent(), /^Showing 1–\d+ of \d+ products$/);
+
+    const customerAnalytics = await apiRequest("/farmer/analytics/summary", { token: customer.accessToken });
+    assert.equal(customerAnalytics.status, 403, "customers must not read farmer analytics");
+    const adminAnalytics = await apiRequest("/farmer/analytics/summary", { token: admin.accessToken });
+    assert.equal(adminAnalytics.status, 403, "administrators must not read farmer analytics");
+    await customerPage.goto(`${WEB}/farmer/analytics`);
+    await customerPage.waitForURL(/\/store$/, { timeout: 20000 });
+
+    await farmerPage.getByLabel("Color theme").selectOption("dark");
+    await farmerPage.setViewportSize({ width: 390, height: 844 });
+    await farmerPage.waitForFunction(() => document.documentElement.dataset.theme === "dark");
+    assert.equal(await farmerPage.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth), true, "analytics must not overflow at 390px");
+    const analyticsWidth = await farmerPage.locator(".analytics-chart-wide").boundingBox();
+    assert.ok(analyticsWidth.x >= 0 && analyticsWidth.x + analyticsWidth.width <= 390, "charts must fit the mobile viewport");
+    const mobileTable = await farmerPage.locator('details[data-chart-table="top-products"]').boundingBox();
+    assert.ok(mobileTable.x >= 0 && mobileTable.x + mobileTable.width <= 390, "chart data tables must fit the mobile viewport");
+    await farmerPage.getByLabel("Color theme").selectOption("light");
+    await farmerPage.setViewportSize({ width: 1280, height: 900 });
+
+    log("13/13 another farmer cannot see these analytics");
+    const otherAnalyticsContext = await browser.newContext({ viewport: { width: 1280, height: 900 } });
+    const otherAnalyticsPage = await otherAnalyticsContext.newPage();
+    otherAnalyticsPage.setDefaultTimeout(20000);
+    await login(otherAnalyticsPage, "e2e-farmer2@example.test");
+    await otherAnalyticsPage.goto(`${WEB}/farmer/analytics`);
+    await otherAnalyticsPage.getByRole("heading", { name: "Analytics and insights" }).waitFor();
+    await otherAnalyticsPage.getByText(/No orders included your products/).waitFor();
+    assert.equal(await otherAnalyticsPage.getByText("E2E Basil").count(), 0, "another farmer must not see this farmer's product");
+    const otherSummary = await apiRequest("/farmer/analytics/summary?period=all", { token: farmer2.accessToken });
+    assert.equal(otherSummary.status, 200);
+    assert.equal(otherSummary.data.totals.orders, 0);
+    assert.equal(JSON.stringify(otherSummary.data).includes("E2E Basil"), false);
+    await otherAnalyticsContext.close();
+
+    console.log("\n[e2e] PASS — all 13 browser workflows completed");
   } catch (error) {
     for (const [name, session] of Object.entries({ customer: customerSession, farmer: farmerSession, admin: adminSession })) {
       try { await session.page.screenshot({ path: path.join(artifacts, `failure-${name}.png`), fullPage: true }); } catch {}

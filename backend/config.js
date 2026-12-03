@@ -53,6 +53,11 @@ const viewActivityRateLimitWindowMs = boundedInteger("VIEW_ACTIVITY_RATE_LIMIT_W
 // cannot avoid throttling by switching between create, submit and consent routes.
 const farmerApplicationWriteRateLimitMax = boundedInteger("FARMER_APPLICATION_WRITE_RATE_LIMIT_MAX", 20, 1, 10000);
 const farmerApplicationWriteRateLimitWindowMs = boundedInteger("FARMER_APPLICATION_WRITE_RATE_LIMIT_WINDOW_MS", 15 * 60 * 1000, 1000, 24 * 60 * 60 * 1000);
+// Farmer analytics reads are authenticated, farmer-scoped aggregations over the orders
+// table. The bucket is deliberately separate from marketplace and write limits so an
+// analytics refresh can never block product management or checkout.
+const farmerAnalyticsRateLimitMax = boundedInteger("FARMER_ANALYTICS_RATE_LIMIT_MAX", 120, 1, 10000);
+const farmerAnalyticsRateLimitWindowMs = boundedInteger("FARMER_ANALYTICS_RATE_LIMIT_WINDOW_MS", 60 * 1000, 1000, 24 * 60 * 60 * 1000);
 // Public marketplace reads are cheap individually but can become catalogue scans. Keep the
 // default generous enough for normal browsing and configurable for deployment tuning.
 const marketplaceReadRateLimitMax = boundedInteger("MARKETPLACE_READ_RATE_LIMIT_MAX", 120, 1, 100000);
@@ -96,6 +101,8 @@ module.exports = Object.freeze({
   viewActivityRateLimitWindowMs,
   farmerApplicationWriteRateLimitMax,
   farmerApplicationWriteRateLimitWindowMs,
+  farmerAnalyticsRateLimitMax,
+  farmerAnalyticsRateLimitWindowMs,
   marketplaceReadRateLimitMax,
   marketplaceReadRateLimitWindowMs,
   marketplaceReadGlobalRateLimitMax,

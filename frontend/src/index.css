@@ -435,3 +435,63 @@ input, textarea, select { width: 100%; border: 1px solid var(--border-input); bo
     transition-duration: .01ms !important;
   }
 }
+
+/* M9 farmer analytics. Reuses the store's surface, chart and status tokens so the
+   dashboard follows Light, Dark and System themes without new colour values. */
+.farmer-analytics { display: grid; gap: 18px; }
+.analytics-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
+.analytics-period { display: flex; flex-wrap: wrap; gap: 8px; }
+.analytics-period-button[aria-pressed="true"] { border-color: var(--action-primary); background: var(--color-success-soft); color: var(--text-primary-action); }
+.analytics-updating { margin: 0; color: var(--text-muted); font-size: .9rem; }
+.analytics-metrics { grid-template-columns: repeat(3, minmax(0,1fr)); }
+.analytics-metric strong { overflow-wrap: anywhere; }
+.analytics-metric .analytics-best-seller { font-size: clamp(1rem, 2vw, 1.3rem); }
+.analytics-metric-unit { color: var(--text-muted); }
+.analytics-metric-note { color: var(--text-muted); font-size: .8rem; }
+.analytics-change { font-size: .82rem; font-weight: 700; }
+.analytics-change--up { color: var(--text-primary-action); }
+.analytics-change--down { color: var(--color-danger); }
+.analytics-change--flat, .analytics-change--none { color: var(--text-muted); }
+.analytics-charts { display: grid; grid-template-columns: repeat(2, minmax(0,1fr)); gap: 16px; }
+.analytics-charts .chart-card { display: grid; gap: 8px; min-width: 0; }
+.analytics-chart-wide { grid-column: 1 / -1; }
+.analytics-chart-description { margin: 0; color: var(--text-muted); font-size: .9rem; }
+.analytics-data-table summary { display: flex; min-height: 40px; align-items: center; margin-top: 8px; color: var(--text-primary-action); font-weight: 700; cursor: pointer; }
+.analytics-section { display: grid; gap: 10px; min-width: 0; padding: clamp(16px, 3vw, 24px); border: 1px solid var(--border-default); border-radius: 14px; background: var(--surface); }
+.analytics-sort { display: flex; align-items: center; gap: 8px; font-weight: 700; }
+.analytics-sort select { width: auto; min-width: 170px; }
+.analytics-product { display: flex; align-items: center; gap: 10px; }
+.analytics-product img { width: 44px; height: 44px; border-radius: 8px; object-fit: cover; background: var(--surface-muted); }
+.analytics-product small { display: block; color: var(--text-muted); font-weight: 400; }
+.analytics-product-table td:nth-child(n+2), .analytics-product-table th:nth-child(n+2) { text-align: right; white-space: nowrap; }
+.analytics-activity { display: grid; gap: 10px; margin: 0; padding: 0; list-style: none; }
+.analytics-activity-item { display: grid; grid-template-columns: minmax(0,2fr) auto auto auto; align-items: center; gap: 12px; padding: 12px 14px; border: 1px solid var(--border-default); border-radius: 10px; background: var(--surface-soft); }
+.analytics-activity-item small { display: block; color: var(--text-muted); }
+.analytics-status-excluded { background: var(--surface-muted); color: var(--text-muted); }
+.analytics-pagination { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; }
+.analytics-pagination-summary { margin: 0; color: var(--text-muted); font-size: .9rem; }
+.analytics-pagination-actions { display: flex; gap: 8px; }
+.analytics-pagination-actions button:disabled { opacity: .55; cursor: not-allowed; }
+.analytics-footnote { color: var(--text-muted); font-size: .85rem; }
+.analytics-note { margin: 0; padding: 10px 14px; border-radius: 8px; background: var(--surface-muted); color: var(--text-muted); }
+.analytics-skeleton { display: grid; gap: 16px; }
+.analytics-skeleton-card, .analytics-skeleton-chart { border: 1px solid var(--border-default); border-radius: 12px; background: var(--surface-muted); animation: analytics-pulse 1.4s ease-in-out infinite; }
+.analytics-skeleton-card { height: 118px; }
+.analytics-skeleton-chart { height: 280px; }
+@keyframes analytics-pulse { 0%, 100% { opacity: .55; } 50% { opacity: 1; } }
+.analytics-visually-hidden { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip: rect(0 0 0 0); clip-path: inset(50%); white-space: nowrap; border: 0; }
+@media (max-width: 900px) { .analytics-charts { grid-template-columns: 1fr; } }
+@media (max-width: 700px) { .analytics-metrics { grid-template-columns: repeat(2, minmax(0,1fr)); } .analytics-activity-item { grid-template-columns: 1fr auto; } .analytics-period { width: 100%; } .analytics-period-button { flex: 1 1 45%; } .analytics-sort { width: 100%; justify-content: space-between; } .analytics-sort select { flex: 1; } }
+@media (prefers-reduced-motion: reduce) { .analytics-skeleton-card, .analytics-skeleton-chart { animation: none; } }
+
+/* The analytics product table has five columns; below 700px a horizontally clipped
+   table hides the last columns, so each row becomes a labelled card instead. */
+@media (max-width: 700px) {
+  .analytics-product-table thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); clip-path: inset(50%); white-space: nowrap; }
+  .analytics-product-table, .analytics-product-table tbody, .analytics-product-table tr, .analytics-product-table td { display: block; width: 100%; }
+  .analytics-product-table tr { margin-bottom: 10px; padding: 12px; border: 1px solid var(--border-default); border-radius: 10px; background: var(--surface-soft); }
+  .analytics-product-table td { padding: 5px 0; border-bottom: 0; }
+  .analytics-product-table td:nth-child(n+2) { display: flex; align-items: center; justify-content: space-between; gap: 12px; text-align: right; white-space: normal; }
+  .analytics-product-table td:nth-child(n+2)::before { content: attr(data-label); color: var(--text-muted); font-size: .78rem; font-weight: 700; text-transform: uppercase; letter-spacing: .04em; }
+  .analytics-product-table td:first-child { padding-bottom: 8px; }
+}

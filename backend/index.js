@@ -42,6 +42,7 @@ const { createAdminImageSourceRouter } = require("./adminImageSourceRoutes");
 const { createMarketplaceRouter } = require("./marketplaceRoutes");
 const { createWriteLimiter } = require("./writeLimits");
 const { createCustomerExperienceRouter } = require("./customerExperienceRoutes");
+const { createFarmerAnalyticsRouter } = require("./farmerAnalytics");
 const productImages = require("./productImageStorage");
 const { createPexelsProvider } = require("./pexelsProvider");
 const { PUBLIC_PRODUCT_PREDICATE } = require("./productVisibility");
@@ -104,6 +105,12 @@ function createApp(options = {}) {
       windowMs: config.viewActivityRateLimitWindowMs,
       maxBuckets: config.rateLimitMaxBuckets
     }),
+    farmerAnalyticsLimit = options.farmerAnalyticsLimit || createWriteLimiter({
+      name: "farmer analytics",
+      max: config.farmerAnalyticsRateLimitMax,
+      windowMs: config.farmerAnalyticsRateLimitWindowMs,
+      maxBuckets: config.rateLimitMaxBuckets
+    }),
     app = express();
   app.disable("x-powered-by");
   // Only the explicitly configured number of proxy hops is trusted; the default 0 ignores
@@ -163,6 +170,11 @@ function createApp(options = {}) {
   app.use("/api/admin/products/categories", createAdminCategoryRouter({ db, auth }));
   app.use("/api/admin/image-sources", createAdminImageSourceRouter({ db, auth, pexelsProvider, rateLimitMaxBuckets: config.rateLimitMaxBuckets }));
   app.use("/api/admin/products", createAdminProductRouter({ db, auth }));
+  app.use("/api/farmer/analytics", createFarmerAnalyticsRouter({
+    db,
+    auth,
+    analyticsLimit: farmerAnalyticsLimit
+  }));
   app.use("/api/customer-experience", createCustomerExperienceRouter({
     db,
     auth,

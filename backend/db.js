@@ -557,6 +557,15 @@ async function migrateDatabase(db) {
       await run(db, "INSERT INTO schema_migrations(version, name) VALUES(14, 'single-use-product-view-tokens')");
     }
 
+    if (!versions.has(15)) {
+      // M9 farmer analytics aggregates orders by creation time before attributing lines
+      // to product owners. Orders previously had no created_at-leading index: the only
+      // order index is (user_id, created_at), which cannot serve a date-range scan for a
+      // farmer. This additive index removes that full-table scan; no row is rewritten.
+      await run(db, "CREATE INDEX IF NOT EXISTS idx_orders_created_at ON orders(created_at, id)");
+      await run(db, "INSERT INTO schema_migrations(version, name) VALUES(15, 'farmer-analytics-order-date-index')");
+    }
+
     await run(db, "COMMIT");
   } catch (error) {
     await run(db, "ROLLBACK").catch(() => {});
