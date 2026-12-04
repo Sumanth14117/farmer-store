@@ -1,20 +1,43 @@
+import {
+  attributionCreator,
+  attributionFullText,
+  attributionLicenceUrl,
+  attributionSourceUrl,
+  licenceLabel,
+} from "./attributionModel.js";
+
+function LicenceLink({ image, label }) {
+  if (!label) return null;
+  const url = attributionLicenceUrl(image);
+  return url
+    ? <a href={url} target="_blank" rel="noopener noreferrer">{label}</a>
+    : <span>{label}</span>;
+}
+
 export default function ImageAttribution({ image, compact = false }) {
   if (!image) return null;
-  if (image.provider === "pexels") {
-    return <p className={`image-attribution${compact ? " image-attribution-compact" : ""}`}>
-      {image.source_url && <>Photo <a href={image.source_url} target="_blank" rel="noopener noreferrer">by {image.creator || "photographer"}</a>{image.attribution_url && <> (<a href={image.attribution_url} target="_blank" rel="noopener noreferrer">creator profile</a>)</>} on <a href="https://www.pexels.com/" target="_blank" rel="noopener noreferrer">Pexels</a></>}
-      {!image.source_url && (image.attribution_url ? <a href={image.attribution_url} target="_blank" rel="noopener noreferrer">{image.attribution_text || `Photo by ${image.creator || "photographer"} on Pexels`}</a> : image.attribution_text)}
-      {image.license_url && <> · <a href={image.license_url} target="_blank" rel="noopener noreferrer">{image.license_name || "Image licence"}</a></>}
-    </p>;
-  }
   if (image.source_type === "farmer_upload" || image.rights_status === "farmer_attested") {
     return <p className={`image-attribution${compact ? " image-attribution-compact" : ""}`}>Farmer-submitted photograph; usage permission attested by the farmer.</p>;
   }
-  if (image.attribution_text) {
-    return <p className={`image-attribution${compact ? " image-attribution-compact" : ""}`}>
-      {image.attribution_url ? <a href={image.attribution_url} target="_blank" rel="noopener noreferrer">{image.attribution_text}</a> : image.attribution_text}
-      {image.license_url && <> · <a href={image.license_url} target="_blank" rel="noopener noreferrer">{image.license_name || "Image licence"}</a></>}
+  const creator = attributionCreator(image);
+  const licence = licenceLabel(image);
+  const fullText = attributionFullText(image);
+  const sourceUrl = attributionSourceUrl(image);
+  if (!creator && !licence && !fullText) return null;
+  if (compact) {
+    const tooltip = [fullText, licence ? `Licence: ${licence}` : "", sourceUrl ? `Source: ${sourceUrl}` : ""]
+      .filter(Boolean).join(" · ");
+    return <p className="image-attribution image-attribution-compact" title={tooltip || undefined}>
+      <span className="image-credit">{creator ? `Photo: ${creator}` : "Photo credit"}</span>
+      {licence && <> · <LicenceLink image={image} label={licence} /></>}
     </p>;
   }
-  return null;
+  return <div className="image-attribution image-attribution-full">
+    <p>
+      {creator && <span className="image-credit">Photo: {creator}</span>}
+      {licence && <> · Licence: <LicenceLink image={image} label={licence} /></>}
+      {sourceUrl && <> · <a href={sourceUrl} target="_blank" rel="noopener noreferrer">Original source</a></>}
+    </p>
+    {fullText && <p className="image-attribution-text">{sourceUrl ? <a href={sourceUrl} target="_blank" rel="noopener noreferrer">{fullText}</a> : fullText}</p>}
+  </div>;
 }

@@ -1,4 +1,9 @@
 import { Link, useNavigate } from "react-router-dom";
+import { API_BASE } from "./api.js";
+import { FALLBACK_IMAGE, cartItemImage } from "./imageUrlModel.js";
+
+const origin = typeof window !== "undefined" ? window.location.origin : undefined;
+
 export default function Cart({ cart, setCart }) {
   const navigate = useNavigate();
   const total = cart.reduce((sum, item) => sum + Number(item.price || 0) * Number(item.qty || 0), 0);
@@ -10,6 +15,7 @@ export default function Cart({ cart, setCart }) {
       <div className="cart-list">{cart.map((item, index) => {
         const id = Number(item.productId ?? item.id);
         return <article className="cart-row" key={id > 0 ? id : `${item.name}-${index}`}>
+          <img className="cart-thumb" src={cartItemImage(item, API_BASE, origin)} alt="" width="64" height="64" loading="lazy" onError={(event) => { if (event.currentTarget.src !== FALLBACK_IMAGE) event.currentTarget.src = FALLBACK_IMAGE; }} />
           <div><h2>{item.name}</h2><p>₹{Number(item.price || 0).toFixed(2)} each</p>{!Number.isSafeInteger(id) && <p className="form-error">This saved item is no longer linked to a product. Remove it and add the current listing again.</p>}</div>
           <div className="quantity-control"><button aria-label={`Decrease ${item.name}`} onClick={() => change(id, -1)}>−</button><span>{item.qty}</span><button aria-label={`Increase ${item.name}`} onClick={() => change(id, 1)}>+</button></div>
           <strong>₹{(Number(item.price || 0) * Number(item.qty || 0)).toFixed(2)}</strong>

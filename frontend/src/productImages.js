@@ -1,4 +1,5 @@
 import { API_BASE } from "./api.js";
+import { FALLBACK_IMAGE, productImageUrl, storedProductImageUrl } from "./imageUrlModel.js";
 
 // Legacy product rows and orders may still store the removed third-party filenames
 // ("axe.jpg" or "/images/axe.jpg"). They resolve to the project-created SVG replacements
@@ -26,6 +27,10 @@ const imageByName = [
   [/npk|fertilizer/, "npk_fertilizer.svg"], [/hoe/, "hoe.svg"], [/axe/, "axe.svg"], [/spade|shovel/, "spade.svg"],
 ];
 
+function currentOrigin() {
+  return typeof window !== "undefined" ? window.location.origin : undefined;
+}
+
 export function localProductImage(product) {
   const primaryUrl = product?.primary_image?.url;
   if (product?.primary_image?.provider === "pexels") {
@@ -33,17 +38,15 @@ export function localProductImage(product) {
       const url = new URL(primaryUrl);
       if (url.protocol === "https:" && url.hostname === "images.pexels.com") return url.toString();
     } catch {
-      return "/images/fallback.svg";
+      return FALLBACK_IMAGE;
     }
   }
-  if (typeof primaryUrl === "string" && primaryUrl.startsWith("/api/product-images/")) {
-    const base = API_BASE.startsWith("http") ? API_BASE : typeof window !== "undefined" ? window.location.origin : "http://localhost";
-    return new URL(primaryUrl, base).toString();
-  }
-  if (typeof product?.image === "string" && product.image.startsWith("/api/product-images/")) {
-    const base = API_BASE.startsWith("http") ? API_BASE : typeof window !== "undefined" ? window.location.origin : "http://localhost";
-    return new URL(product.image, base).toString();
-  }
+  const primaryFromKey = productImageUrl(product?.primary_image?.storage_key, API_BASE, currentOrigin());
+  if (primaryFromKey !== FALLBACK_IMAGE) return primaryFromKey;
+  const primaryFromApi = storedProductImageUrl(primaryUrl, API_BASE, currentOrigin());
+  if (primaryFromApi) return primaryFromApi;
+  const productFromApi = storedProductImageUrl(product?.image, API_BASE, currentOrigin());
+  if (productFromApi) return productFromApi;
   const storedName = /^(?:\/images\/)?([A-Za-z0-9._-]+)$/.exec(typeof product?.image === "string" ? product.image : "");
   if (storedName) return `/images/${legacyImageNames[storedName[1]] || storedName[1]}`;
   const match = imageByName.find(([pattern]) => pattern.test(String(product?.name || "").toLowerCase()));
@@ -52,9 +55,7 @@ export function localProductImage(product) {
 
 export function galleryImageUrl(image) {
   if (image?.provider === "pexels") return localProductImage({ primary_image: image });
-  if (typeof image?.storage_key === "string" && /^[A-Za-z0-9_-]{20,100}$/.test(image.storage_key)) {
-    const base = API_BASE.startsWith("http") ? API_BASE : typeof window !== "undefined" ? window.location.origin : "http://localhost";
-    return new URL(`/api/product-images/${encodeURIComponent(image.storage_key)}`, base).toString();
-  }
-  return "/images/fallback.svg";
+  if (image?.storage_key) return productImageUrl(image.storage_key, API_BASE, currentOrigin());
+  const stored = storedProductImageUrl(image?.url, API_BASE, currentOrigin());
+  return stored || FALLBACK_IMAGE;
 }

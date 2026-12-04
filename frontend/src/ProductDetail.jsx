@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import { getProduct, getProductOffers, getRecentlyViewedToken, recordRecentlyViewed } from "./api";
 import { galleryImageUrl, localProductImage } from "./productImages";
+import { activeGalleryImages } from "./imageUrlModel.js";
 import ImageAttribution from "./ImageAttribution";
 import { priceLabel } from "./marketplaceModel";
 import { useAuth } from "./useAuth";
@@ -21,7 +22,8 @@ export default function ProductDetail({ cart, setCart }) {
     getProduct(id).then((result) => {
       if (!active) return;
       setData(result.product);
-      setActiveImage(Math.max(0, (result.product.images || []).findIndex(image => image.is_primary)));
+      const gallery = activeGalleryImages(result.product);
+      setActiveImage(Math.max(0, gallery.findIndex(image => image.is_primary)));
       setError(null);
     }).catch((requestError) => {
       if (!active) return;
@@ -69,14 +71,17 @@ export default function ProductDetail({ cart, setCart }) {
   const currentOffers = offers?.productId === currentProduct.id ? offers.result : null;
   const currentOfferError = offerError?.productId === currentProduct.id ? offerError.message : "";
   const otherFarmers = currentOffers?.offers?.filter((offer) => offer.product_id !== currentProduct.id) || [];
-  const gallery = currentProduct.images || [];
+  // Only current photographs are gallery images; superseded rows stay in the database
+  // for provenance but must never appear in the active gallery.
+  const gallery = activeGalleryImages(currentProduct);
   const selectedImage = gallery[activeImage] || currentProduct.primary_image;
+  const mainImageSource = selectedImage ? galleryImageUrl(selectedImage) : localProductImage(currentProduct);
 
   return <section className="content-page">
     <Link to="/store">← Back to marketplace</Link>
     <article className="product-detail">
       <div className="product-gallery">
-        <img className="product-gallery-main" src={selectedImage ? gallery.length ? galleryImageUrl(selectedImage) : localProductImage(currentProduct) : localProductImage(currentProduct)} alt={`${currentProduct.name}${selectedImage?.alt ? ` — ${selectedImage.alt}` : ""}`} onError={(event) => { event.currentTarget.src = "/images/fallback.svg"; }} />
+        <img className="product-gallery-main" src={mainImageSource} alt={currentProduct.name} onError={(event) => { event.currentTarget.src = "/images/fallback.svg"; }} />
         {gallery.length > 1 && <div className="product-gallery-thumbnails" aria-label="Product photographs">{gallery.map((image,index)=><button type="button" className={index===activeImage?"selected":""} key={`${image.source_type}-${image.id}`} onClick={()=>setActiveImage(index)} aria-label={`Show product photograph ${index+1}`} aria-pressed={index===activeImage}><img src={galleryImageUrl(image)} alt="" loading="lazy" onError={event=>{event.currentTarget.src="/images/fallback.svg"}} /></button>)}</div>}
         <ImageAttribution image={selectedImage || currentProduct.primary_image} />
       </div>

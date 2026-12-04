@@ -1,34 +1,67 @@
-import { Link, useNavigate } from "react-router-dom";
+import { useEffect, useReducer } from "react";
+import { Link, useLocation, useNavigate } from "react-router-dom";
 import { useAuth } from "./useAuth";
 import ThemeSelector from "./ThemeSelector";
+import {
+  initialNavigationMenu,
+  navigationMenuAfterKey,
+  navigationMenuReducer,
+} from "./navigationMenu.js";
+
 export default function Navbar({
   cart,
   setCart
 }) {
   const navigate = useNavigate();
+  const location = useLocation();
+  const [menu, dispatch] = useReducer(navigationMenuReducer, initialNavigationMenu);
   const {
     user,
     logout
   } = useAuth();
   const cartCount = cart.reduce((sum, item) => sum + (Number(item.qty) || 0), 0);
+  useEffect(() => {
+    dispatch({ type: "close" });
+  }, [location.pathname]);
+  useEffect(() => {
+    if (!menu.open) return undefined;
+    const onKeyDown = (event) => {
+      if (navigationMenuAfterKey(menu, event.key) !== menu) dispatch({ type: "close" });
+    };
+    document.addEventListener("keydown", onKeyDown);
+    return () => document.removeEventListener("keydown", onKeyDown);
+  }, [menu]);
   function handleLogout() {
+    dispatch({ type: "close" });
     logout();
     setCart([]);
     navigate("/login", {
       replace: true
     });
   }
+  const closeOnNavigate = () => dispatch({ type: "close" });
   return <header className="navbar">
     <Link className="brand" to="/store">🌾 Farmer Store</Link>
-    <nav className="nav-links" aria-label="Main navigation">
-      <Link to="/store">Store</Link><Link to="/nearby">Nearby farmers</Link><Link to="/compare">Compare prices</Link><Link to="/orders">My orders</Link><Link to="/profile">Profile</Link>
-      {user?.role === "customer" && <><Link to="/wishlist">Wishlist</Link><Link to="/recently-viewed">Recently viewed</Link></>}
-      {user?.role === "customer" && <Link to="/farmer-application">Become a Farmer</Link>}
-      {user?.role === "farmer" && <><Link to="/farmer-application">Farmer status</Link><Link to="/farmer/products">My products</Link><Link to="/farmer/analytics">Analytics</Link></>}
-      {user?.role === "admin" && <><Link to="/dashboard">Admin dashboard</Link><Link to="/admin/products">Products</Link><Link to="/admin/users">Users</Link><Link to="/admin/farmer-applications">Farmer applications</Link></>}
-      <Link to="/cart">Cart <span className="cart-count">{cartCount}</span></Link>
-      <button type="button" className="nav-logout" onClick={handleLogout}>Sign out</button>
-    </nav>
+    <button
+      type="button"
+      className="nav-toggle"
+      aria-expanded={menu.open}
+      aria-controls="main-navigation"
+      aria-label={menu.open ? "Close navigation" : "Open navigation"}
+      onClick={() => dispatch({ type: "toggle" })}>
+      <span aria-hidden="true">☰</span> Menu
+    </button>
+    <div id="main-navigation" className={`nav-collapse${menu.open ? " is-open" : ""}`}>
+      <nav className="nav-links" aria-label="Main navigation">
+        <Link to="/store" onClick={closeOnNavigate}>Store</Link><Link to="/nearby" onClick={closeOnNavigate}>Nearby farmers</Link><Link to="/compare" onClick={closeOnNavigate}>Compare prices</Link><Link to="/orders" onClick={closeOnNavigate}>My orders</Link><Link to="/profile" onClick={closeOnNavigate}>Profile</Link>
+        {user?.role === "customer" && <><Link to="/wishlist" onClick={closeOnNavigate}>Wishlist</Link><Link to="/recently-viewed" onClick={closeOnNavigate}>Recently viewed</Link></>}
+        {user?.role === "customer" && <Link to="/farmer-application" onClick={closeOnNavigate}>Become a Farmer</Link>}
+        {user?.role === "farmer" && <><Link to="/farmer-application" onClick={closeOnNavigate}>Farmer status</Link><Link to="/farmer/products" onClick={closeOnNavigate}>My products</Link><Link to="/farmer/analytics" onClick={closeOnNavigate}>Analytics</Link></>}
+        {user?.role === "admin" && <><Link to="/dashboard" onClick={closeOnNavigate}>Admin dashboard</Link><Link to="/admin/products" onClick={closeOnNavigate}>Products</Link><Link to="/admin/users" onClick={closeOnNavigate}>Users</Link><Link to="/admin/farmer-applications" onClick={closeOnNavigate}>Farmer applications</Link></>}
+        <Link to="/cart" onClick={closeOnNavigate}>Cart <span className="cart-count">{cartCount}</span></Link>
+        <button type="button" className="nav-logout" onClick={handleLogout}>Sign out</button>
+      </nav>
+    </div>
     <ThemeSelector className="theme-control--navbar" />
   </header>;
 }
