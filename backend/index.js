@@ -114,9 +114,54 @@ function createApp(options = {}) {
     }),
     app = express();
   app.disable("x-powered-by");
+  // Disable ETag/conditional responses globally so sensitive API responses cannot be
+  // served as 304 Not Modified and accidentally retained by caches.
+  app.set("etag", false);
   // Only the explicitly configured number of proxy hops is trusted; the default 0 ignores
   // X-Forwarded-For so clients cannot spoof their address for rate limiting.
   app.set("trust proxy", options.trustProxy === undefined ? config.trustProxy : options.trustProxy);
+  // Global security headers and conservative cache policy. Installed before CORS, body
+  // parsing, cookie parsing and routing so every response (including CORS rejections,
+  // authentication failures, rate-limit responses, 404s and centralized errors) carries
+  // the headers. Security headers are baseline only; HSTS is added only when Express
+  // considers the request secure under the trusted proxy configuration.
+  app.use((req, res, next) => {
+    // Ensure error/redirect responses are never cached even on otherwise public paths.
+    const originalStatus = res.status.bind(res);
+    res.status = function (code) {
+      if (typeof code === "number" && code >= 400) {
+        res.set("Cache-Control", "no-store");
+        res.set("Pragma", "no-cache");
+      }
+      return originalStatus(code);
+    };
+    res.set("X-Content-Type-Options", "nosniff");
+    res.set("X-Frame-Options", "DENY");
+    res.set("Referrer-Policy", "strict-origin-when-cross-origin");
+    res.set("Permissions-Policy", "camera=(), microphone=(), geolocation=()");
+    res.set("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'");
+    if (req.secure) res.set("Strict-Transport-Security", "max-age=31536000");
+    const path = req.path || "";
+    const isApi = path.startsWith("/api/") || path === "/health";
+    // Public cacheability is an explicit, narrow allowlist. Only genuinely public product
+    // reads and the public marketplace may omit no-store; authenticated owner paths such as
+    // /api/products/mine are intentionally excluded.
+    const isPublicProductPath =
+      path === "/api/products" || path === "/api/products/" ||
+      path === "/api/products/categories" || path === "/api/products/categories/" ||
+      /^\/api\/products\/([1-9][0-9]*)\/?$/.test(path);
+    const publicCacheable = req.method === "GET" && (isPublicProductPath || /^\/api\/marketplace(\/|$)/.test(path));
+    // Valid CORS preflight responses keep the configured Access-Control-Max-Age lifetime.
+    // Rejected or erroneous preflights still receive no-store through the status hook below.
+    const origin = req.get("origin");
+    const originAllowed = !origin || origins.includes(origin);
+    const isPreflight = req.method === "OPTIONS" && Boolean(origin) && Boolean(req.get("access-control-request-method"));
+    if (isApi && !publicCacheable && !(isPreflight && originAllowed)) {
+      res.set("Cache-Control", "no-store");
+      res.set("Pragma", "no-cache");
+    }
+    next();
+  });
   app.use(cors({
     origin(origin, callback) {
       if (!origin || origins.includes(origin)) return callback(null, true);
