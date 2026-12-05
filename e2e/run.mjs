@@ -309,9 +309,10 @@ async function main() {
     // farmers do not become visible merely because a later migration added the column.
     // Some fixtures retain private coordinates and one has none; discovery must match by
     // locality/PIN and must never return either coordinate.
-    await sql(db, "INSERT INTO farmer_applications(user_id,status,farm_name,full_name,state,district,city_village,pincode,latitude,longitude,directory_consent) VALUES(?,'approved','E2E Farm','E2E Farmer','Karnataka','Mysuru','Mysuru','570001',12.2958,76.6394,1)", [farmer.user.id]);
-    await sql(db, "INSERT INTO farmer_applications(user_id,status,farm_name,full_name,state,district,city_village,pincode,latitude,longitude,directory_consent) VALUES(?,'approved','Second Farm','E2E Farmer Two','Karnataka','Mysuru','Mysuru','570002',12.3112,76.6521,1)", [farmer2.user.id]);
-    await sql(db, "INSERT INTO farmer_applications(user_id,status,farm_name,full_name,state,district,city_village,pincode,latitude,longitude,directory_consent) VALUES(?,'approved','No Coordinates Farm','E2E Farmer Three','Karnataka','Mysuru','Mysuru','570003',NULL,NULL,1)", [farmer3.user.id]);
+    // Every approved farm carries an opaque public identifier, exactly as the API creates it.
+    await sql(db, "INSERT INTO farmer_applications(user_id,public_id,status,farm_name,full_name,state,district,city_village,pincode,latitude,longitude,directory_consent) VALUES(?,?,'approved','E2E Farm','E2E Farmer','Karnataka','Mysuru','Mysuru','570001',12.2958,76.6394,1)", [farmer.user.id, "11111111-1111-4111-8111-111111111111"]);
+    await sql(db, "INSERT INTO farmer_applications(user_id,public_id,status,farm_name,full_name,state,district,city_village,pincode,latitude,longitude,directory_consent) VALUES(?,?,'approved','Second Farm','E2E Farmer Two','Karnataka','Mysuru','Mysuru','570002',12.3112,76.6521,1)", [farmer2.user.id, "22222222-2222-4222-8222-222222222222"]);
+    await sql(db, "INSERT INTO farmer_applications(user_id,public_id,status,farm_name,full_name,state,district,city_village,pincode,latitude,longitude,directory_consent) VALUES(?,?,'approved','No Coordinates Farm','E2E Farmer Three','Karnataka','Mysuru','Mysuru','570003',NULL,NULL,1)", [farmer3.user.id, "33333333-3333-4333-8333-333333333333"]);
     await sql(db, "INSERT INTO products(name,description,price,price_minor,unit,quantity,available,approval_status,owner_user_id,category_id,updated_at) VALUES('E2E No Coord Spinach','No coordinate test listing',40,4000,'kg',5,1,'approved',?,?,CURRENT_TIMESTAMP)", [farmer3.user.id, defaultCategoryId]);
   } finally {
     await new Promise((resolve) => db.close(resolve));

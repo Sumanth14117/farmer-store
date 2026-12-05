@@ -1,3 +1,4 @@
+const crypto = require("node:crypto");
 const express = require("express");
 const { all, get, run, transaction } = require("./sqlite");
 const { requireAdmin, requireRoles } = require("./middleware");
@@ -91,7 +92,9 @@ function createApplicantRouter({ db, auth, applicationWriteLimit }) {
         if (!existing) {
           const columns = Object.keys(req.body);
           const values = columns.map((key) => req.body[key]);
-          const created = await run(db, `INSERT INTO farmer_applications(user_id${columns.length ? `,${columns.join(",")}` : ""}) VALUES(?${columns.length ? `,${columns.map(() => "?").join(",")}` : ""})`, [req.user.id, ...values]);
+          // The public identifier is always minted here; it is not an accepted request field,
+          // so a client cannot choose or spoof it.
+          const created = await run(db, `INSERT INTO farmer_applications(user_id,public_id${columns.length ? `,${columns.join(",")}` : ""}) VALUES(?,?${columns.length ? `,${columns.map(() => "?").join(",")}` : ""})`, [req.user.id, crypto.randomUUID(), ...values]);
           if (req.body.directory_consent === true) {
             await run(db, "UPDATE farmer_applications SET directory_consent_updated_at=? WHERE id=?", [new Date().toISOString(), created.lastID]);
           }
@@ -118,6 +121,9 @@ function createApplicantRouter({ db, auth, applicationWriteLimit }) {
           ...columns.map((key) => `${key}=?`),
         ];
         await run(db, `UPDATE farmer_applications SET ${assignments.join(",")} WHERE id=?`, [...columns.map((key) => req.body[key]), existing.id]);
+        // Reopening keeps the existing public identifier. The guarded fill only covers a row
+        // created before the identifier existed, so a farm's public URL never changes.
+        await run(db, "UPDATE farmer_applications SET public_id=? WHERE id=? AND public_id IS NULL", [crypto.randomUUID(), existing.id]);
         const app = await get(db, "SELECT * FROM farmer_applications WHERE id=?", [existing.id]);
         await insertEvent(db, { ...existing, revision: existing.revision + 1 }, {
           status: "draft",

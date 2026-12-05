@@ -4,6 +4,7 @@ const { normalizeProductSearchText } = require("./productSearch");
 const { ACTIVE_CATEGORY_ANCESTRY_PREDICATE, PUBLIC_PRODUCT_PREDICATE } = require("./productVisibility");
 const { publicImageRightsPredicate } = require("./imageRights");
 const { PUBLIC_CARD_COLUMNS, PUBLIC_CARD_FROM, mapPublicProductCard } = require("./publicProductCard");
+const { comparisonUnitKey, comparisonUnitLabel, parseUnit, pricePerBaseUnit } = require("./units");
 
 // M5.2 read-only discovery and comparison endpoints. Both features use the same marketplace
 // visibility rules as the product catalogue: approved, available, in stock, not archived,
@@ -12,18 +13,32 @@ const MAX_PAGE = 50;
 const MAX_OFFSET = 100000;
 const MAX_VISIBLE_OFFERS = 5000;
 const MAX_OFFERS_PER_GROUP = 25;
+const PRICE_EPSILON = 1e-9;
 const DISCOVERY_SORTS = new Set(["proximity", "name", "newest"]);
 const COORDINATE_PARAMETERS = new Set(["latitude", "longitude", "maxDistanceBand", "maxDistanceKm", "distance"]);
 const DISCOVERY_PARAMETERS = new Set(["location", "sort", "limit", "offset"]);
+// Public farmer identifiers are opaque, server-generated v4 UUIDs. They are lookup keys only:
+// no route treats them as proof of ownership or as an account identifier.
+const FARMER_PUBLIC_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 
-const VISIBLE_PRODUCT = `p.approval_status='approved' AND p.available=1 AND p.quantity>0 AND p.archived_at IS NULL
+// Phase 3 uses two disclosure levels and never anything beyond them:
+//   LISTED  – an approved, non-archived listing in a visible category. It passed moderation
+//             but may be out of stock or temporarily withdrawn by its farmer.
+//   VISIBLE – LISTED and currently purchasable (available, positive stock). This is exactly
+//             what the marketplace sells.
+// Pending, rejected, archived and otherwise hidden listings are excluded from both.
+const LISTED_PRODUCT = `p.approval_status='approved' AND p.archived_at IS NULL
   AND ${ACTIVE_CATEGORY_ANCESTRY_PREDICATE}`;
+const VISIBLE_PRODUCT = `${LISTED_PRODUCT} AND p.available=1 AND p.quantity>0`;
+const OWNER_IS_PUBLIC_FARMER = `p.owner_user_id IS NOT NULL AND u.status='active' AND u.role='farmer' AND a.status='approved'`;
+const PUBLIC_FARMER_WHERE = "a.status='approved' AND a.directory_consent=1 AND u.role='farmer' AND u.status='active'";
 const OFFER_FROM = `products p LEFT JOIN product_categories c ON c.id=p.category_id
   LEFT JOIN users u ON u.id=p.owner_user_id LEFT JOIN farmer_applications a ON a.user_id=u.id
   LEFT JOIN product_images im ON im.id=p.primary_image_id AND im.product_id=p.id AND ${publicImageRightsPredicate("im.rights_status")}
   LEFT JOIN provider_images pi ON pi.id=p.primary_external_image_id AND pi.product_id=p.id`;
-const OFFER_WHERE = `p.owner_user_id IS NOT NULL AND ${VISIBLE_PRODUCT} AND u.status='active' AND u.role='farmer' AND a.status='approved'`;
-const DISCOVERY_WHERE = "a.status='approved' AND a.directory_consent=1 AND u.role='farmer' AND u.status='active'";
+const OFFER_WHERE = `${VISIBLE_PRODUCT} AND ${OWNER_IS_PUBLIC_FARMER}`;
+const LISTED_OFFER_WHERE = `${LISTED_PRODUCT} AND ${OWNER_IS_PUBLIC_FARMER}`;
+const DISCOVERY_WHERE = PUBLIC_FARMER_WHERE;
 
 function collapseWhitespace(value) {
   return String(value ?? "").normalize("NFKC").trim().replace(/\s+/g, " ");
@@ -131,6 +146,8 @@ function makeFarmerCard(row, proximity, sampleProducts) {
   const district = row.district || "";
   const state = row.state || "";
   return {
+    // Opaque public identifier only. The internal account id never leaves the server.
+    public_id: row.public_id,
     farm_name: row.farm_name || row.account_name || "Farmer",
     city,
     district,
@@ -145,39 +162,116 @@ function makeFarmerCard(row, proximity, sampleProducts) {
   };
 }
 
+function isPurchasable(row) {
+  return Number(row.available) === 1 && Number(row.quantity) > 0;
+}
+
 function makeOffer(row) {
   const minor = row.price_minor == null ? Math.round(Number(row.price) * 100) : Number(row.price_minor);
-  return {
+  const unit = row.unit || "kg";
+  const purchasable = isPurchasable(row);
+  // The stated price and unit are never rewritten. The normalised figure is derived for
+  // comparison only, and is null when the unit has no reliable conversion.
+  const normalised = pricePerBaseUnit(minor, unit);
+  const offer = {
     product_id: row.id,
     name: row.name,
     price: minor / 100,
-    unit: row.unit || "kg",
+    unit,
+    base_unit: normalised?.base_unit ?? null,
+    price_per_base_unit: normalised?.price_per_base_unit ?? null,
+    normalized: Boolean(normalised),
     quantity: Number(row.quantity || 0),
-    available: true,
+    available: purchasable,
+    availability: purchasable ? "available" : "unavailable",
     category: row.category_name || null,
     farmer_name: row.farmer_name || null,
-    image: row.primary_external_image_url || (row.primary_storage_key ? `/api/product-images/${encodeURIComponent(row.primary_storage_key)}` : null),
+    // Opaque public farm identifier so an offer can link to the farm profile without exposing
+    // the owner's account id.
+    farmer_public_id: row.farmer_public_id || null,
+    // A listing that is not purchasable has no public detail page or image, so no URL that
+    // would answer 404 is handed to a client.
+    image: purchasable
+      ? (row.primary_external_image_url || (row.primary_storage_key ? `/api/product-images/${encodeURIComponent(row.primary_storage_key)}` : null))
+      : null,
     is_cheapest: false,
     price_rank: null,
   };
+  // Keep the exact normalised price for ordering without exposing a second, more precise
+  // price in the public JSON. Two offers that display the same 2-decimal figure can still
+  // differ, and the cheaper one must win.
+  if (normalised) {
+    Object.defineProperty(offer, "comparisonPrice", { value: normalised.unrounded, enumerable: false });
+  }
+  return offer;
+}
+
+// Ranking price: exact per base unit when the stated unit converts, otherwise the stated price
+// (the group key guarantees every offer in an unconvertible group shares one exact unit).
+function offerPrice(offer) {
+  return offer.comparisonPrice ?? offer.price_per_base_unit ?? offer.price;
 }
 
 function compareOffers(a, b) {
-  return a.price - b.price || String(a.farmer_name || "").localeCompare(String(b.farmer_name || ""), "en") || a.product_id - b.product_id;
+  // Purchasable offers always come first; an unavailable price never appears above a price a
+  // customer can actually pay today.
+  return Number(b.available) - Number(a.available) || offerPrice(a) - offerPrice(b) ||
+    String(a.farmer_name || "").localeCompare(String(b.farmer_name || ""), "en") || a.product_id - b.product_id;
 }
 
+// Only purchasable offers can be "cheapest": an out-of-stock bargained price must not outrank
+// an offer a customer can actually buy today. Unavailable offers keep price_rank null.
 function markCheapest(offers) {
-  if (!offers.length) return null;
-  const cheapestPrice = offers[0].price;
-  offers.forEach((offer, index) => {
+  const ranked = offers.filter((offer) => offer.available);
+  if (!ranked.length) return null;
+  const cheapestPrice = offerPrice(ranked[0]);
+  ranked.forEach((offer, index) => {
     offer.price_rank = index + 1;
-    offer.is_cheapest = offer.price === cheapestPrice;
+    offer.is_cheapest = Math.abs(offerPrice(offer) - cheapestPrice) <= PRICE_EPSILON;
   });
-  return offers[0];
+  return ranked[0];
 }
 
 function offerIdentity(row) {
-  return `${normalizeProductName(row.name)}\u0000${row.category_id ?? ""}\u0000${normalizeUnit(row.unit)}`;
+  return `${normalizeProductName(row.name)}\u0000${row.category_id ?? ""}\u0000${comparisonUnitKey(row.unit)}`;
+}
+
+function parseAvailabilityParam(value) {
+  if (value === undefined) return { value: "available" };
+  const availability = String(value);
+  if (!["available", "unavailable", "all"].includes(availability)) {
+    return { error: "availability must be available, unavailable or all" };
+  }
+  return { value: availability };
+}
+
+function availabilityClause(availability) {
+  if (availability === "all") return "";
+  if (availability === "unavailable") return " AND (p.available=0 OR p.quantity<=0)";
+  return " AND p.available=1 AND p.quantity>0";
+}
+
+// A public farmer identifier is a server-generated v4 UUID. Anything else is a malformed
+// request; a numeric segment is never treated as a fallback internal id.
+function parseFarmerPublicId(value) {
+  if (typeof value !== "string" || !FARMER_PUBLIC_ID.test(value)) return { error: "Invalid farmer identifier" };
+  return { value };
+}
+
+function makeFarmerListing(row) {
+  const card = mapPublicProductCard(row);
+  const purchasable = isPurchasable(row);
+  const minor = row.price_minor == null ? Math.round(Number(row.price) * 100) : Number(row.price_minor);
+  const normalised = pricePerBaseUnit(minor, card.unit);
+  return {
+    ...card,
+    available: purchasable,
+    availability: purchasable ? "available" : "unavailable",
+    base_unit: normalised?.base_unit ?? null,
+    price_per_base_unit: normalised?.price_per_base_unit ?? null,
+    image: purchasable ? card.image : null,
+    primary_image: purchasable ? card.primary_image : null,
+  };
 }
 
 function createMarketplaceRouter({ db }) {
@@ -273,7 +367,7 @@ function createMarketplaceRouter({ db }) {
       // Search and geographic constraints are applied in SQL before LIMIT/OFFSET and before
       // any count. A narrow locality/PIN search therefore works regardless of how many
       // unrelated consented farms exist in the catalogue.
-      const rows = await all(db, `SELECT a.user_id,a.farm_name,a.city_village,a.district,a.state,a.pincode,a.updated_at,
+      const rows = await all(db, `SELECT a.user_id,a.public_id,a.farm_name,a.city_village,a.district,a.state,a.pincode,a.updated_at,
         u.name AS account_name,
         (SELECT COUNT(*) FROM products p WHERE p.owner_user_id=u.id AND ${VISIBLE_PRODUCT}) AS product_count
         FROM farmer_applications a JOIN users u ON u.id=a.user_id
@@ -318,12 +412,12 @@ function createMarketplaceRouter({ db }) {
     }
   });
 
-  async function visibleOffers(filterSql = "", filterParams = []) {
-    const rows = await all(db, `SELECT p.id,p.name,p.price_minor,p.price,p.unit,p.quantity,p.category_id,c.name AS category_name,
-      p.owner_user_id,COALESCE(NULLIF(a.farm_name,''),u.name) AS farmer_name,im.storage_key AS primary_storage_key,
+  async function visibleOffers({ filterSql = "", filterParams = [], availability = "available" } = {}) {
+    const rows = await all(db, `SELECT p.id,p.name,p.price_minor,p.price,p.unit,p.quantity,p.available,p.category_id,c.name AS category_name,
+      p.owner_user_id,a.public_id AS farmer_public_id,COALESCE(NULLIF(a.farm_name,''),u.name) AS farmer_name,im.storage_key AS primary_storage_key,
       pi.image_url AS primary_external_image_url
       FROM ${OFFER_FROM}
-      WHERE ${OFFER_WHERE}${filterSql}
+      WHERE ${availability === "available" ? OFFER_WHERE : LISTED_OFFER_WHERE}${availabilityClause(availability)}${filterSql}
       ORDER BY p.price_minor ASC,p.id ASC
       LIMIT ?`, [...filterParams, MAX_VISIBLE_OFFERS + 1]);
     return {
@@ -332,14 +426,122 @@ function createMarketplaceRouter({ db }) {
     };
   }
 
-  async function countVisibleOffers(filterSql = "", filterParams = []) {
-    const row = await get(db, `SELECT COUNT(*) AS total FROM ${OFFER_FROM} WHERE ${OFFER_WHERE}${filterSql}`, filterParams);
-    return Number(row?.total || 0);
-  }
+  // Public farmer profile. Gated exactly like directory discovery: approved application,
+  // explicit directory consent and an active farmer account. Every other case (pending,
+  // rejected, private, customer, unknown ID) answers the same 404 so an application cannot
+  // be probed by ID or told apart from a missing one.
+  router.get("/farmers/:publicId/products", async (req, res) => {
+    const parsedId = parseFarmerPublicId(req.params.publicId);
+    if (parsedId.error) return res.status(400).json({ error: parsedId.error });
+    const pagination = parsePagination(req.query, 12);
+    if (pagination.error) return res.status(400).json({ error: pagination.error });
+    const availability = parseAvailabilityParam(req.query.availability);
+    if (availability.error) return res.status(400).json({ error: availability.error });
+    const sort = req.query.sort === undefined ? "name" : String(req.query.sort);
+    if (!["price_asc", "price_desc", "name", "newest"].includes(sort)) return res.status(400).json({ error: "Invalid sort option" });
+    const known = new Set(["limit", "offset", "availability", "sort"]);
+    if (Object.keys(req.query).some((key) => !known.has(key))) return res.status(400).json({ error: "Unsupported farmer listing parameter" });
+
+    try {
+      const farmer = await get(db, `SELECT a.user_id,a.public_id,a.farm_name FROM farmer_applications a
+        JOIN users u ON u.id=a.user_id WHERE a.public_id=? AND ${PUBLIC_FARMER_WHERE}`, [parsedId.value]);
+      if (!farmer) return res.status(404).json({ error: "Farmer not found" });
+      const predicate = `${availability.value === "available" ? VISIBLE_PRODUCT : LISTED_PRODUCT}${availabilityClause(availability.value)}`;
+      const order = {
+        price_asc: "p.price_minor ASC,p.id ASC",
+        price_desc: "p.price_minor DESC,p.id DESC",
+        name: "p.name COLLATE NOCASE ASC,p.id ASC",
+        newest: "p.id DESC",
+      }[sort];
+      const base = `FROM ${PUBLIC_CARD_FROM} WHERE p.owner_user_id=? AND ${predicate}`;
+      const total = Number((await get(db, `SELECT COUNT(*) AS total ${base}`, [farmer.user_id]))?.total || 0);
+      const rows = await all(db, `SELECT ${PUBLIC_CARD_COLUMNS},p.available ${base} ORDER BY ${order} LIMIT ? OFFSET ?`, [
+        farmer.user_id, pagination.value.limit, pagination.value.offset,
+      ]);
+      return res.json({
+        farmer: { public_id: farmer.public_id, farm_name: farmer.farm_name || "Farmer" },
+        products: rows.map(makeFarmerListing),
+        total,
+        limit: pagination.value.limit,
+        offset: pagination.value.offset,
+        availability: availability.value,
+        sort,
+        distance_available: false,
+        notes: {
+          visibility: availability.value === "available"
+            ? "Only approved listings that are available and in stock are returned."
+            : "Approved listings are returned whether or not they are currently purchasable. Pending, rejected, archived and hidden listings are never returned.",
+          units: "The stated price and unit are preserved. price_per_base_unit is derived (per kg, per litre or per each) and is null when the unit has no reliable conversion.",
+          distance: "No farm coordinates are stored, so no distance is calculated or returned.",
+        },
+      });
+    } catch { return res.status(500).json({ error: "Unable to load farmer products" }); }
+  });
+
+  router.get("/farmers/:publicId", async (req, res) => {
+    const parsedId = parseFarmerPublicId(req.params.publicId);
+    if (parsedId.error) return res.status(400).json({ error: parsedId.error });
+    if (Object.keys(req.query).length) return res.status(400).json({ error: "Unsupported farmer profile parameter" });
+    try {
+      const row = await get(db, `SELECT a.user_id,a.public_id,a.farm_name,a.farm_description,a.state,a.district,a.city_village,a.pincode,
+        a.farming_type,a.primary_crops,a.additional_crop_info,a.farm_size,a.farm_size_unit,a.years_experience,a.farming_practices
+        FROM farmer_applications a JOIN users u ON u.id=a.user_id
+        WHERE a.public_id=? AND ${PUBLIC_FARMER_WHERE}`, [parsedId.value]);
+      if (!row) return res.status(404).json({ error: "Farmer not found" });
+
+      // Two counts: everything approved that the marketplace may disclose as a listing, and
+      // the subset a customer can buy right now. A farm with only out-of-stock listings is a
+      // valid profile with an empty available-products list, not a hidden farm.
+      const counts = await get(db, `SELECT COUNT(*) AS listed_count,
+        SUM(CASE WHEN ${VISIBLE_PRODUCT} THEN 1 ELSE 0 END) AS available_count
+        FROM products p WHERE p.owner_user_id=? AND ${LISTED_PRODUCT}`, [row.user_id]);
+      const products = await all(db, `SELECT ${PUBLIC_CARD_COLUMNS},p.available FROM ${PUBLIC_CARD_FROM}
+        WHERE p.owner_user_id=? AND ${VISIBLE_PRODUCT} ORDER BY p.price_minor ASC,p.id ASC LIMIT 6`, [row.user_id]);
+
+      return res.json({
+        farmer: {
+          public_id: row.public_id,
+          farm_name: row.farm_name || "Farmer",
+          description: row.farm_description || "",
+          city: row.city_village || "",
+          district: row.district || "",
+          state: row.state || "",
+          pincode: row.pincode || "",
+          location: [row.city_village, row.district, row.state].filter(Boolean).join(", "),
+          location_basis: locationBasis(row),
+          farming_type: row.farming_type || null,
+          primary_crops: row.primary_crops || "",
+          additional_crop_info: row.additional_crop_info || "",
+          farm_size: row.farm_size == null ? null : Number(row.farm_size),
+          farm_size_unit: row.farm_size_unit || null,
+          years_experience: row.years_experience == null ? null : Number(row.years_experience),
+          farming_practices: row.farming_practices || "",
+          product_count: Number(counts?.available_count || 0),
+          listed_product_count: Number(counts?.listed_count || 0),
+          products: products.map(makeFarmerListing),
+          distance: null,
+          distance_available: false,
+        },
+        notes: {
+          privacy: "Only directory-visible fields of the approved farm application are returned. Contact phone, contact email, street address, account email and farm coordinates are never included, and no exact distance is exposed.",
+          products: "Products are this farm's approved, currently available listings. A farm with no available products returns an empty list.",
+          distance: "Farmer coordinates are not stored for this catalogue, so no distance is calculated, estimated or invented.",
+        },
+      });
+    } catch { return res.status(500).json({ error: "Unable to load farmer profile" }); }
+  });
 
   router.get("/price-comparison", async (req, res) => {
     const pagination = parsePagination(req.query, 12);
     if (pagination.error) return res.status(400).json({ error: pagination.error });
+    const availability = parseAvailabilityParam(req.query.availability);
+    if (availability.error) return res.status(400).json({ error: availability.error });
+    // Unrelated extra parameters stay ignored, exactly as before, so an existing client that
+    // sends a tracking or price hint keeps working while the server-priced result is unchanged.
+    // Coordinate parameters are rejected: comparison never accepts a geometric origin.
+    if (Object.keys(req.query).some((key) => COORDINATE_PARAMETERS.has(key))) {
+      return res.status(400).json({ error: "Coordinate and distance parameters are not supported" });
+    }
     const rawQuery = typeof req.query.q === "string" ? req.query.q : "";
     if (hasControlCharacters(rawQuery)) return res.status(400).json({ error: "Search contains unsupported control characters" });
     const q = normalizeProductName(rawQuery);
@@ -357,11 +559,25 @@ function createMarketplaceRouter({ db }) {
         filterSql = " AND (p.normalized_name LIKE ? ESCAPE '!' OR c.normalized_name LIKE ? ESCAPE '!')";
         filterParams.push(pattern, pattern);
       }
-      const scan = await visibleOffers(filterSql, filterParams);
+      const scan = await visibleOffers({ filterSql, filterParams, availability: availability.value });
       const groups = new Map();
       for (const row of scan.rows) {
         const key = offerIdentity(row);
-        const group = groups.get(key) || { key, name: row.name, unit: row.unit || "kg", category: row.category_name || null, category_id: row.category_id ?? null, offers: [], farmerIds: new Set() };
+        // The group's comparison unit is the base unit (kg / litre / each) when the stated
+        // units convert, otherwise the exact stated unit. Offers keep their own stated unit.
+        const group = groups.get(key) || {
+          key,
+          name: row.name,
+          unit: comparisonUnitLabel(row.unit),
+          units: [],
+          comparison_basis: parseUnit(row.unit) ? "normalized" : "identical_unit",
+          category: row.category_name || null,
+          category_id: row.category_id ?? null,
+          offers: [],
+          farmerIds: new Set(),
+        };
+        const statedUnit = row.unit || "kg";
+        if (!group.units.includes(statedUnit)) group.units.push(statedUnit);
         group.offers.push(makeOffer(row));
         group.farmerIds.add(row.owner_user_id);
         groups.set(key, group);
@@ -374,18 +590,26 @@ function createMarketplaceRouter({ db }) {
           key: group.key,
           name: group.name,
           unit: group.unit,
+          units: group.units,
+          comparison_basis: group.comparison_basis,
           category: group.category,
           category_id: group.category_id,
           offer_count: group.offers.length,
+          available_offer_count: group.offers.filter((offer) => offer.available).length,
           farmer_count: group.farmerIds.size,
-          cheapest_price: cheapest.price,
-          cheapest_product_id: cheapest.product_id,
+          // cheapest_price is the per-comparison-unit price (per kg / litre / each), so a
+          // ₹/250 g offer and a ₹/kg offer are ranked on the same footing. The stated price
+          // of the winning offer is returned alongside it.
+          cheapest_price: cheapest?.price_per_base_unit ?? cheapest?.price ?? null,
+          cheapest_product_id: cheapest?.product_id ?? null,
+          cheapest_stated_price: cheapest?.price ?? null,
+          cheapest_stated_unit: cheapest?.unit ?? null,
           offers_returned: returnedOffers.length,
           offers_truncated: scan.truncated || group.offers.length > MAX_OFFERS_PER_GROUP,
           offers: returnedOffers,
         };
       }).sort(sort === "price_asc"
-        ? (a, b) => a.cheapest_price - b.cheapest_price || a.name.localeCompare(b.name, "en") || (a.category_id ?? 0) - (b.category_id ?? 0) || a.unit.localeCompare(b.unit, "en") || a.key.localeCompare(b.key, "en")
+        ? (a, b) => (a.cheapest_price ?? Infinity) - (b.cheapest_price ?? Infinity) || a.name.localeCompare(b.name, "en") || (a.category_id ?? 0) - (b.category_id ?? 0) || a.unit.localeCompare(b.unit, "en") || a.key.localeCompare(b.key, "en")
         : (a, b) => a.name.localeCompare(b.name, "en") || b.farmer_count - a.farmer_count || (a.category_id ?? 0) - (b.category_id ?? 0) || a.unit.localeCompare(b.unit, "en") || a.key.localeCompare(b.key, "en"));
 
       const total = result.length;
@@ -396,11 +620,12 @@ function createMarketplaceRouter({ db }) {
         limit: pagination.value.limit,
         offset: pagination.value.offset,
         sort,
+        availability: availability.value,
         query: q || null,
-        normalization: "Product names and search text use NFKC normalization, whitespace collapsing and JavaScript locale lowercasing. Original names are preserved; this is not full Unicode caseless matching.",
+        normalization: "Product names and search text use NFKC normalization, whitespace collapsing and JavaScript locale lowercasing. Original names are preserved; this is not full Unicode caseless matching. Unit prices are normalised only within a physical dimension (mass, volume or count).",
         offers_truncated: scan.truncated,
         offer_scan_limit: MAX_VISIBLE_OFFERS,
-        matching: "Offers are grouped only when the normalized product name, category and unit are identical. Quantities and units are never converted. Each group returns at most 25 offers; the cheapest offer is calculated before truncation.",
+        matching: "Offers are grouped only when the normalized product name and category are identical and the stated units share a physical dimension: mass (g/kg), volume (ml/litre) or count (each/dozen). Prices are compared per base unit (kg, litre or each) while the stated price and unit remain unchanged. Unrecognised units are compared only with the identical unit, and different dimensions are never mixed. Each group returns at most 25 offers; the cheapest available offer is calculated before truncation.",
       });
     } catch {
       return res.status(500).json({ error: "Unable to compare prices" });
@@ -412,50 +637,61 @@ function createMarketplaceRouter({ db }) {
     if (!Number.isSafeInteger(productId) || productId < 1) return res.status(400).json({ error: "Invalid product ID" });
     const pagination = parsePagination(req.query, 25);
     if (pagination.error) return res.status(400).json({ error: pagination.error });
-    const keys = Object.keys(req.query).filter((key) => !["limit", "offset"].includes(key));
+    const keys = Object.keys(req.query).filter((key) => !["limit", "offset", "availability"].includes(key));
     if (keys.length) return res.status(400).json({ error: "Unsupported comparison parameter" });
+    const availability = parseAvailabilityParam(req.query.availability);
+    if (availability.error) return res.status(400).json({ error: availability.error });
 
     try {
-      // The requested product must itself be publicly visible; a moderated, archived or
-      // out-of-stock listing returns 404 rather than revealing its existence or prices.
+      // The requested product must itself be a discloseable listing: pending, rejected and
+      // archived rows always 404. With the default availability=available an out-of-stock
+      // listing also 404s rather than revealing its existence or prices.
       const base = await get(db, `SELECT p.id,p.name,p.price_minor,p.price,p.unit,p.category_id,c.name AS category_name
         FROM ${OFFER_FROM}
-        WHERE p.id=? AND ${OFFER_WHERE}`, [productId]);
+        WHERE p.id=? AND ${availability.value === "available" ? OFFER_WHERE : LISTED_OFFER_WHERE}`, [productId]);
       if (!base) return res.status(404).json({ error: "Product not found" });
 
-      // Filter to the requested comparison group in SQL before the bounded scan. The
-      // collapsed comparison mirrors the JavaScript identity's whitespace/case handling.
+      // Narrow to the requested name and category in SQL before the bounded scan. The unit
+      // dimension is applied in JavaScript so a ₹/kg offer can meet a ₹/250 g offer for the
+      // same product, while an unrelated unit (each, bunch) stays in its own group.
       const categoryId = base.category_id ?? null;
       const baseName = normalizeProductName(base.name);
-      const baseUnit = normalizeUnit(base.unit);
-      const filterSql = " AND p.category_id IS ? AND p.normalized_unit=? AND p.normalized_name=?";
-      const filterParams = [categoryId, baseUnit, baseName];
-      const scan = await visibleOffers(filterSql, filterParams);
-      const matchingRows = scan.rows.filter((row) => offerIdentity(row) === offerIdentity(base));
-      const total = await countVisibleOffers(filterSql, filterParams);
+      const filterSql = " AND p.category_id IS ? AND p.normalized_name=?";
+      const filterParams = [categoryId, baseName];
+      const scan = await visibleOffers({ filterSql, filterParams, availability: availability.value });
+      const baseIdentity = offerIdentity(base);
+      const matchingRows = scan.rows.filter((row) => offerIdentity(row) === baseIdentity);
       const offers = matchingRows.map(makeOffer).sort(compareOffers);
       const cheapest = markCheapest(offers);
       const farmerCount = new Set(matchingRows.map((row) => row.owner_user_id)).size;
+      const total = matchingRows.length;
 
       return res.json({
         comparison: {
           name: base.name,
-          unit: base.unit || "kg",
+          unit: comparisonUnitLabel(base.unit),
+          units: [...new Set(matchingRows.map((row) => row.unit || "kg"))],
+          comparison_basis: parseUnit(base.unit) ? "normalized" : "identical_unit",
           category: base.category_name || null,
           offer_count: total,
+          available_offer_count: offers.filter((offer) => offer.available).length,
           offers_returned_total: offers.length,
           farmer_count: farmerCount,
           farmer_count_is_lower_bound: scan.truncated,
           cheapest_product_id: cheapest?.product_id ?? null,
-          cheapest_price: cheapest?.price ?? null,
+          cheapest_price: cheapest?.price_per_base_unit ?? cheapest?.price ?? null,
+          cheapest_stated_price: cheapest?.price ?? null,
+          cheapest_stated_unit: cheapest?.unit ?? null,
         },
         offers: offers.slice(pagination.value.offset, pagination.value.offset + pagination.value.limit),
         total,
+        total_is_lower_bound: scan.truncated,
         limit: pagination.value.limit,
         offset: pagination.value.offset,
+        availability: availability.value,
         offers_truncated: scan.truncated,
         offer_scan_limit: MAX_VISIBLE_OFFERS,
-        matching: "Only identical normalized product names, categories and units are compared. Prices and availability come from the database, not the request. The cheapest offer is calculated before pagination.",
+        matching: "Only identical normalized product names and categories are compared, and only within one physical dimension (mass, volume or count). Stated prices and units are preserved; price_per_base_unit expresses the same offer per kg, litre or each. Unrecognised units are compared only when the unit is identical. Prices, stock and availability come from the database, not the request.",
       });
     } catch {
       return res.status(500).json({ error: "Unable to compare product prices" });

@@ -1,3 +1,4 @@
+const crypto = require("node:crypto");
 const path = require("node:path");
 const sqlite3 = require("sqlite3").verbose();
 const { normalizeProductSearchText } = require("./productSearch");
@@ -564,6 +565,38 @@ async function migrateDatabase(db) {
       // farmer. This additive index removes that full-table scan; no row is rewritten.
       await run(db, "CREATE INDEX IF NOT EXISTS idx_orders_created_at ON orders(created_at, id)");
       await run(db, "INSERT INTO schema_migrations(version, name) VALUES(15, 'farmer-analytics-order-date-index')");
+    }
+
+    if (!versions.has(18)) {
+      // Opaque public farmer identifiers. The internal ids (users.id, farmer_applications.id)
+      // stay internal; this column is a public lookup key only and grants no ownership,
+      // authorization or account access. Existing applications receive a stable v4 UUID, and
+      // the guarded backfill can never change an identifier that already exists.
+      const applicationColumns = new Set((await all(db, "PRAGMA table_info(farmer_applications)")).map((row) => row.name));
+      if (!applicationColumns.has("public_id")) {
+        await run(db, "ALTER TABLE farmer_applications ADD COLUMN public_id TEXT");
+      }
+
+      // Chunked like migration 11 so memory stays bounded regardless of table size.
+      let lastApplicationId = 0;
+      while (true) {
+        const rows = await all(db,
+          "SELECT id FROM farmer_applications WHERE id>? AND (public_id IS NULL OR public_id='') ORDER BY id LIMIT 500",
+          [lastApplicationId]);
+        if (rows.length === 0) break;
+        for (const row of rows) {
+          await run(db,
+            "UPDATE farmer_applications SET public_id=? WHERE id=? AND (public_id IS NULL OR public_id='')",
+            [crypto.randomUUID(), row.id]);
+        }
+        lastApplicationId = rows[rows.length - 1].id;
+      }
+
+      // SQLite UNIQUE indexes treat NULLs as distinct, so this allows rows created out of band
+      // to remain without a public id (fail closed: no public URL) while guaranteeing that no
+      // two farms can ever share one.
+      await run(db, "CREATE UNIQUE INDEX IF NOT EXISTS idx_farmer_applications_public_id ON farmer_applications(public_id)");
+      await run(db, "INSERT INTO schema_migrations(version, name) VALUES(18, 'opaque-public-farmer-identifiers')");
     }
 
     await run(db, "COMMIT");

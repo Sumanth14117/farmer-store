@@ -56,6 +56,9 @@ test("fresh database schema and existing backup migration are repeatable and pre
   assert.equal((await get(fresh, "SELECT COUNT(*) AS count FROM schema_migrations WHERE version = 12")).count, 1);
   assert.equal((await get(fresh, "SELECT COUNT(*) AS count FROM schema_migrations WHERE version = 13")).count, 1);
   assert.equal((await get(fresh, "SELECT COUNT(*) AS count FROM schema_migrations WHERE version = 14")).count, 1);
+  assert.equal((await get(fresh, "SELECT COUNT(*) AS count FROM schema_migrations WHERE version = 18")).count, 1);
+  assert.equal((await all(fresh, "PRAGMA table_info(farmer_applications)")).some((column) => column.name === "public_id"), true);
+  assert.equal((await all(fresh, "PRAGMA index_list(farmer_applications)")).some((index) => index.name === "idx_farmer_applications_public_id" && Number(index.unique) === 1), true);
   assert.ok((await all(fresh, "PRAGMA table_info(product_view_tokens)")).length > 0, "M8 remediation must add the single-use token table");
   assert.equal((await all(fresh, "PRAGMA index_list(product_view_tokens)")).some(index => index.name === "idx_product_view_tokens_customer_expiry"), true);
   for (const table of ["customer_wishlist", "customer_recent_views", "product_view_activity", "featured_products"]) {
@@ -320,6 +323,55 @@ test("fresh database schema and existing backup migration are repeatable and pre
   assert.equal((await get(v7, "PRAGMA integrity_check")).integrity_check, "ok");
   assert.equal((await all(v7, "PRAGMA foreign_key_check")).length, 0);
   await v7.closeAsync();
+
+  // Upgrade from the v17 schema to v18: existing applications must receive a stable, unique,
+  // opaque v4 identifier, and a repeated migration must never change an existing value.
+  const v17Path = path.join(tempRoot, "v17-to-v18.sqlite");
+  const v17 = createDatabase(v17Path);
+  await v17.ready;
+  await run(v17, "DROP INDEX IF EXISTS idx_farmer_applications_public_id");
+  await run(v17, "ALTER TABLE farmer_applications DROP COLUMN public_id");
+  await run(v17, "DELETE FROM schema_migrations WHERE version = 18");
+  assert.equal((await all(v17, "PRAGMA table_info(farmer_applications)")).some((column) => column.name === "public_id"), false);
+  const v17User = await run(v17, "INSERT INTO users(name,email,password) VALUES('V17 Farmer','v17-farmer@example.test','hash')");
+  const v17Pending = await run(v17, "INSERT INTO users(name,email,password) VALUES('V17 Pending','v17-pending@example.test','hash')");
+  const v17Application = await run(v17, "INSERT INTO farmer_applications(user_id,status,farm_name,full_name,directory_consent) VALUES(?,'approved','V17 Farm','V17 Farmer',1)", [v17User.lastID]);
+  await run(v17, "INSERT INTO farmer_applications(user_id,status,farm_name,full_name,directory_consent) VALUES(?,'pending','V17 Pending Farm','V17 Pending',0)", [v17Pending.lastID]);
+  const v17Product = await run(v17, "INSERT INTO products(name,price,price_minor,unit,quantity,available,approval_status,owner_user_id) VALUES('V17 Pumpkin',30,3000,'kg',4,1,'approved',?)", [v17User.lastID]);
+  await database.migrateDatabase(v17);
+  assert.equal((await get(v17, "SELECT COUNT(*) AS n FROM schema_migrations WHERE version = 18")).n, 1);
+  assert.equal((await all(v17, "PRAGMA table_info(farmer_applications)")).some((column) => column.name === "public_id"), true);
+  assert.equal((await all(v17, "PRAGMA index_list(farmer_applications)")).some((index) => index.name === "idx_farmer_applications_public_id" && Number(index.unique) === 1), true);
+  const v4Pattern = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+  const backfilled = await all(v17, "SELECT id,user_id,public_id FROM farmer_applications ORDER BY id");
+  assert.equal(backfilled.length, 2, "the backfill must cover every application, not only approved ones");
+  for (const row of backfilled) assert.match(row.public_id, v4Pattern, `application ${row.id} must receive a v4 identifier`);
+  assert.equal(new Set(backfilled.map((row) => row.public_id)).size, 2, "backfilled identifiers must be unique");
+  const approvedBackfill = backfilled.find((row) => row.user_id === v17User.lastID);
+  assert.equal(approvedBackfill.id, v17Application.lastID);
+  assert.equal((await get(v17, "SELECT owner_user_id FROM products WHERE id=?", [v17Product.lastID])).owner_user_id, v17User.lastID, "product ownership must be preserved");
+  await database.migrateDatabase(v17);
+  const repeated = await all(v17, "SELECT id,public_id FROM farmer_applications ORDER BY id");
+  assert.deepEqual(repeated.map((row) => row.public_id), backfilled.map((row) => row.public_id), "a repeated migration must not regenerate identifiers");
+  assert.equal((await get(v17, "SELECT COUNT(*) AS n FROM schema_migrations WHERE version = 18")).n, 1);
+  assert.equal((await get(v17, "PRAGMA integrity_check")).integrity_check, "ok");
+  assert.deepEqual(await all(v17, "PRAGMA foreign_key_check"), []);
+  await v17.closeAsync();
+
+  // A failed v18 migration must roll back its column and index.
+  const v18RollbackPath = path.join(tempRoot, "v18-rollback.sqlite");
+  const v18Rollback = createDatabase(v18RollbackPath);
+  await v18Rollback.ready;
+  await run(v18Rollback, "DROP INDEX IF EXISTS idx_farmer_applications_public_id");
+  await run(v18Rollback, "ALTER TABLE farmer_applications DROP COLUMN public_id");
+  await run(v18Rollback, "DELETE FROM schema_migrations WHERE version = 18");
+  await run(v18Rollback, "CREATE TRIGGER block_public_id_migration BEFORE INSERT ON schema_migrations WHEN NEW.version=18 BEGIN SELECT RAISE(ABORT,'forced public id rollback'); END");
+  await assert.rejects(database.migrateDatabase(v18Rollback));
+  assert.equal((await get(v18Rollback, "SELECT COUNT(*) AS n FROM schema_migrations WHERE version = 18")).n, 0);
+  assert.equal((await all(v18Rollback, "PRAGMA table_info(farmer_applications)")).some((column) => column.name === "public_id"), false);
+  assert.equal((await all(v18Rollback, "PRAGMA index_list(farmer_applications)")).some((index) => index.name === "idx_farmer_applications_public_id"), false);
+  assert.equal((await get(v18Rollback, "PRAGMA integrity_check")).integrity_check, "ok");
+  await v18Rollback.closeAsync();
 
   t.after(async () => {
     await database.closeAsync().catch(() => {});
