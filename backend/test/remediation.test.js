@@ -72,11 +72,13 @@ async function moderate(id, action, extra = {}) {
   return request(`/admin/products/${id}/${action}`, { token: admin.accessToken, method: "POST", body: { ...extra, content_version: await moderationVersion(id) } });
 }
 
-// Reviews are order-backed since M4.5: the eligible customer must actually have ordered the
-// product, so review tests place a real order through the public checkout API first.
+// Reviews require a paid, confirmed purchase since the M1.1.3 order lifecycle: review tests
+// place a real order through the public checkout API, then apply the same trusted state a
+// verified provider callback would (the payment seam is server-internal, not an HTTP route).
 async function orderProduct(token, productId, quantity = 1) {
   const result = await request("/orders", { token, method: "POST", body: { items: [{ productId, quantity }], address: { name: "Remediation Customer", phone: "+91 98765 43210", street: "1 Review Road", city: "Mysuru", pincode: "570001" } } });
   assert.equal(result.response.status, 201);
+  await run(db, "UPDATE orders SET status='confirmed', payment_status='paid', paid_at=CURRENT_TIMESTAMP, inventory_reserved=0, reservation_expires_at=NULL WHERE id=?", [result.data.order.id]);
   return result.data.order.id;
 }
 

@@ -99,7 +99,8 @@ const ADDRESS = { name: "Private Customer Name", phone: "9999999999", street: "1
 async function addOrder(database, customerId, items, { status = "Placed", days = 1, createdAt, rawItems } = {}) {
   const lined = items.map(item => ({ productId: item.productId, name: item.name || "Item", price: item.price, qty: item.qty }));
   const total = lined.reduce((sum, item) => sum + (Number(item.price) || 0) * (Number(item.qty) || 0), 0);
-  const inserted = await run(database, "INSERT INTO orders(user_id,items,total,status,address,created_at) VALUES(?,?,?,?,?,?)",
+  // Realised-revenue fixtures are paid, non-legacy orders (M1.1.3 order lifecycle).
+  const inserted = await run(database, "INSERT INTO orders(user_id,items,total,status,payment_status,address,created_at) VALUES(?,?,?,?,'paid',?,?)",
     [customerId, rawItems ?? JSON.stringify(lined), total, status, JSON.stringify(ADDRESS), createdAt ?? utcDaysAgo(days)]);
   return inserted.lastID;
 }

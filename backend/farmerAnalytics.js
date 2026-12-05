@@ -16,16 +16,35 @@ const { PUBLIC_PRODUCT_PREDICATE } = require("./productVisibility");
 // lines that belong to the authenticated farmer. An order that mixes several
 // farmers' products contributes only this farmer's lines, never the order total.
 //
-// Order status is free text, defaults to 'Placed', and is currently never
-// updated by the application. Statuses are compared through one canonical key
-// (underscores and every kind of whitespace folded to single spaces, trimmed,
-// lower-cased, and `cancelled` merged into `canceled`) so `Placed`, `placed`,
-// ` PLACED `, `partially_refunded`, `Partially  Refunded` and the two spellings
-// of cancelled are one category each. The exclusion list below is a *deny* list:
-// statuses known not to represent realised sales are removed, and any future
-// fulfilment status still counts. Statuses carry no refund amount, so a partially
-// refunded order is excluded entirely rather than credited partially;
-// `excludedOrders` reports how many were removed.
+// MILESTONE 1 metric definitions (order lifecycle):
+//
+//   realised revenue / sales value / units / order counts in `totals`, the
+//   series, rankings and charts count only orders that are ALL of:
+//     * not legacy (created after migration 19 or by checkout under the new
+//       lifecycle; pre-lifecycle orders have no trustworthy payment state),
+//     * payment_status = 'paid',
+//     * whose canonical status is not in the deny list below.
+//
+//   `orderCounts` breaks every order placed in the window (with at least one of
+//   this farmer's lines) into pending payment / confirmed / fulfilled /
+//   cancelled / expired / legacy / other, independent of payment, so unpaid and
+//   abandoned orders stay visible without being presented as revenue.
+//   `fulfilledSales` is the subset of realised revenue for fulfilled orders.
+//   The status distribution on /orders is likewise a lifecycle view of all
+//   orders, not a revenue figure.
+//
+// Order status is free text (new orders use pending_payment/confirmed/fulfilled/
+// cancelled/expired; historical rows keep their original value such as 'Placed').
+// Statuses are compared through one canonical key (underscores and every kind of
+// whitespace folded to single spaces, trimmed, lower-cased, and `cancelled`
+// merged into `canceled`) so `Placed`, `placed`, ` PLACED `, `partially_refunded`,
+// `Partially  Refunded` and the two spellings of cancelled are one category each.
+// The exclusion list below is a *deny* list: statuses known not to represent
+// realised sales are removed, and a paid order in a future fulfilment status
+// still counts. Statuses carry no refund amount, so a partially refunded order is
+// excluded entirely rather than credited partially; `excludedOrders` reports how
+// many orders in the window were not counted as realised (unpaid, legacy or in a
+// denied status).
 // ---------------------------------------------------------------------------
 
 // Canonical keys, already normalised (lower case, single spaces, no underscores).
@@ -36,6 +55,11 @@ const EXCLUDED_ORDER_STATUSES = Object.freeze([
   "cancelled",
   "canceled",
   "refunded",
+  // Retained as a defensive canonical status for legacy/malformed order data.
+  // In the current lifecycle, partial refunds do NOT set a distinct order
+  // status: the order keeps payment_status='paid'/'confirmed' and the refund
+  // amount is tracked in payment_refund_events. Financial calculations use
+  // the refund ledger (see adminRoutes / net realized revenue), not this entry.
   "partially refunded",
   "refund pending",
   "payment failed",
@@ -133,6 +157,13 @@ const STATUS_KEY = canonicalStatusSql;
 // `expanded`, `raw_lines` and `items`), which computes it once per order rather
 // than once per order line.
 const ELIGIBLE_SQL = `i.status_key NOT IN (${EXCLUDED_ORDER_STATUSES.map(() => "?").join(", ")})`;
+// Revenue eligibility: a denied status is excluded, and an order must also be a
+// non-legacy, actually paid order. Literals (not parameters) keep every query's
+// parameter order unchanged.
+// Realised revenue is INR only. The project currently has no supported
+// multi-currency conversion, so a non-INR paid order is reported as excluded
+// rather than being added to an INR total.
+const REALIZED_SQL = `(${ELIGIBLE_SQL} AND i.payment_status = 'paid' AND i.legacy = 0 AND i.currency = 'INR')`;
 const OWNED_LINE_SQL = `FROM items i JOIN products p ON p.id = i.product_id AND p.owner_user_id = ?`;
 
 function pad(value) {
@@ -216,12 +247,13 @@ function lineItemsCte(range) {
   return {
     sql: `WITH keyed AS (
       SELECT o.id AS order_id, o.created_at AS created_at, o.status AS status, o.items AS items,
+        o.payment_status AS payment_status, o.legacy AS legacy, o.currency AS currency,
         ${STATUS_KEY("o")} AS status_key
       FROM orders o
       WHERE ${window.sql}
     ),
     expanded AS (
-      SELECT k.order_id, k.created_at, k.status, k.status_key,
+      SELECT k.order_id, k.created_at, k.status, k.status_key, k.payment_status, k.legacy, k.currency,
         CAST(json_extract(item.value,'$.productId') AS INTEGER) AS product_id,
         NULLIF(TRIM(CAST(json_extract(item.value,'$.name') AS TEXT)),'') AS item_name,
         (CASE WHEN json_type(item.value,'$.qty') IN ('integer','real') THEN json_extract(item.value,'$.qty')
@@ -231,7 +263,7 @@ function lineItemsCte(range) {
       FROM keyed k JOIN json_each(${itemSource("k")}) item
     ),
     raw_lines AS (
-      SELECT order_id, created_at, status, status_key, product_id, item_name, unit_paise,
+      SELECT order_id, created_at, status, status_key, payment_status, legacy, currency, product_id, item_name, unit_paise,
         CASE WHEN raw_qty = CAST(raw_qty AS INTEGER) AND raw_qty > 0 THEN CAST(raw_qty AS INTEGER) ELSE NULL END AS qty
       FROM expanded
     ),
@@ -285,7 +317,7 @@ async function queryTotals(db, range, farmerId) {
       COALESCE(SUM(i.unit_paise * i.qty), 0) AS sales_paise,
       COALESCE(SUM(i.qty), 0) AS units
     ${OWNED_LINE_SQL}
-    WHERE ${ELIGIBLE_SQL}`,
+    WHERE ${REALIZED_SQL}`,
   [...cte.params, farmerId, ...eligibleParams()]);
   const orders = Number(row?.orders) || 0;
   const salesPaise = toPaise(row?.sales_paise);
@@ -305,7 +337,7 @@ async function queryMalformedLines(db, range, farmerId) {
   const row = await get(db, `${cte.sql}
     SELECT COUNT(*) AS malformed
     FROM raw_lines i JOIN products p ON p.id = i.product_id AND p.owner_user_id = ?
-    WHERE ${ELIGIBLE_SQL} AND i.qty IS NULL`,
+    WHERE ${REALIZED_SQL} AND i.qty IS NULL`,
   [...cte.params, farmerId, ...eligibleParams()]);
   return Number(row?.malformed) || 0;
 }
@@ -331,7 +363,7 @@ async function queryExcludedOrders(db, range, farmerId) {
   const row = await get(db, `${cte.sql}
     SELECT COUNT(DISTINCT i.order_id) AS excluded
     ${OWNED_LINE_SQL}
-    WHERE NOT (${ELIGIBLE_SQL})`,
+    WHERE NOT (${REALIZED_SQL})`,
   [...cte.params, farmerId, ...eligibleParams()]);
   return Number(row?.excluded) || 0;
 }
@@ -347,7 +379,7 @@ async function queryBestSeller(db, range, farmerId) {
       COALESCE(SUM(i.unit_paise * i.qty), 0) AS sales_paise,
       COUNT(DISTINCT i.order_id) AS orderCount
     ${OWNED_LINE_SQL}
-    WHERE ${ELIGIBLE_SQL}
+    WHERE ${REALIZED_SQL}
     GROUP BY i.product_id
     ORDER BY units DESC, sales_paise DESC, i.product_id ASC
     LIMIT 1`,
@@ -374,6 +406,47 @@ async function queryProductCounts(db, farmerId) {
   return { totalProducts: Number(row?.total) || 0, activeProducts: Number(row?.active) || 0 };
 }
 
+// Lifecycle view of every order placed in the window that includes at least one
+// of this farmer's lines. Counts are order-level, so a mixed order counts once
+// here and only this farmer's own lines feed revenue above. Nothing in this
+// function treats an unpaid, cancelled, expired or legacy order as revenue.
+async function queryLifecycle(db, range, farmerId) {
+  const cte = lineItemsCte(range);
+  const rows = await all(db, `${cte.sql}
+    SELECT i.order_id AS orderId,
+      MAX(i.status_key) AS status_key,
+      MAX(i.payment_status) AS payment_status,
+      MAX(i.legacy) AS legacy,
+      MAX(i.currency) AS currency,
+      COALESCE(SUM(i.qty), 0) AS units,
+      COALESCE(SUM(i.unit_paise * i.qty), 0) AS sales_paise
+    ${OWNED_LINE_SQL}
+    GROUP BY i.order_id`,
+  [...cte.params, farmerId]);
+  const orderCounts = { placed: rows.length, pendingPayment: 0, confirmed: 0, fulfilled: 0, cancelled: 0, expired: 0, legacy: 0, other: 0 };
+  const paymentCounts = { paid: 0, pending: 0, failed: 0, refunded: 0 };
+  let fulfilledUnits = 0;
+  let fulfilledPaise = 0;
+  for (const row of rows) {
+    const key = row.status_key;
+    const legacy = Number(row.legacy) === 1;
+    const paid = row.payment_status === "paid";
+    if (Object.prototype.hasOwnProperty.call(paymentCounts, row.payment_status)) paymentCounts[row.payment_status] += 1;
+    if (legacy) orderCounts.legacy += 1;
+    else if (key === "pending payment") orderCounts.pendingPayment += 1;
+    else if (key === "confirmed") orderCounts.confirmed += 1;
+    else if (key === "fulfilled") orderCounts.fulfilled += 1;
+    else if (key === "canceled") orderCounts.cancelled += 1;
+    else if (key === "expired") orderCounts.expired += 1;
+    else orderCounts.other += 1;
+    if (paid && !legacy && row.currency === "INR" && key === "fulfilled") {
+      fulfilledUnits += Number(row.units) || 0;
+      fulfilledPaise += Number(row.sales_paise) || 0;
+    }
+  }
+  return { orderCounts, paymentCounts, fulfilledSales: { units: fulfilledUnits, salesValue: fromPaise(fulfilledPaise) } };
+}
+
 function percentChange(current, previous) {
   // A percentage is only meaningful when the comparison period produced a
   // positive baseline. Zero or unknown baselines report null, never Infinity.
@@ -382,12 +455,13 @@ function percentChange(current, previous) {
 }
 
 async function summary(db, farmerId, range) {
-  const [totals, excludedOrders, bestSeller, counts, malformedLines] = await Promise.all([
+  const [totals, excludedOrders, bestSeller, counts, malformedLines, lifecycle] = await Promise.all([
     queryTotals(db, range, farmerId),
     queryExcludedOrders(db, range, farmerId),
     queryBestSeller(db, range, farmerId),
     queryProductCounts(db, farmerId),
     queryMalformedLines(db, range, farmerId),
+    queryLifecycle(db, range, farmerId),
   ]);
   let previous = null;
   let change = null;
@@ -412,6 +486,9 @@ async function summary(db, farmerId, range) {
     bestSeller,
     excludedOrders,
     malformedLines,
+    orderCounts: lifecycle.orderCounts,
+    paymentCounts: lifecycle.paymentCounts,
+    fulfilledSales: lifecycle.fulfilledSales,
     generatedAt: new Date().toISOString(),
   };
 }
@@ -452,7 +529,7 @@ async function salesSeries(db, farmerId, range, now = new Date()) {
       COALESCE(SUM(i.qty), 0) AS units,
       COUNT(DISTINCT i.order_id) AS orders
     ${OWNED_LINE_SQL}
-    WHERE ${ELIGIBLE_SQL}
+    WHERE ${REALIZED_SQL}
     GROUP BY bucket ORDER BY bucket ASC`,
   [...cte.params, farmerId, ...eligibleParams()]);
   const series = fillBuckets(range.grain, rows.map(row => ({
@@ -472,7 +549,7 @@ async function orderSeries(db, farmerId, range, now = new Date()) {
         COUNT(DISTINCT i.order_id) AS orders,
         COALESCE(SUM(i.qty), 0) AS units
       ${OWNED_LINE_SQL}
-      WHERE ${ELIGIBLE_SQL}
+      WHERE ${REALIZED_SQL}
       GROUP BY bucket ORDER BY bucket ASC`,
     [...cte.params, farmerId, ...eligibleParams()]),
     // Group by the canonical status key only, so case, padding and
@@ -547,7 +624,7 @@ async function productPerformance(db, farmerId, range, { sort = "quantity", limi
         COUNT(DISTINCT i.order_id) AS orderCount,
         MAX(i.created_at) AS lastSoldAt
       ${OWNED_LINE_SQL}
-      WHERE ${ELIGIBLE_SQL}
+      WHERE ${REALIZED_SQL}
       GROUP BY i.product_id`,
     [...cte.params, farmerId, ...eligibleParams()]),
     queryTotals(db, range, farmerId),
@@ -649,7 +726,7 @@ async function recentActivity(db, farmerId, range, limit = ACTIVITY_LIMIT_DEFAUL
       COUNT(*) AS lineCount,
       COALESCE(SUM(i.qty), 0) AS units,
       COALESCE(SUM(i.unit_paise * i.qty), 0) AS sales_paise,
-      MAX(CASE WHEN ${ELIGIBLE_SQL} THEN 1 ELSE 0 END) AS eligible
+      MAX(CASE WHEN ${REALIZED_SQL} THEN 1 ELSE 0 END) AS eligible
     ${OWNED_LINE_SQL}
     GROUP BY i.order_id
     ORDER BY createdAt DESC, i.order_id DESC
@@ -743,8 +820,12 @@ function createFarmerAnalyticsRouter({ db, auth, analyticsLimit, now = () => new
 
   router.get("/orders", handler(async (req, period) => {
     const range = buildRange(period, now());
-    const [totals, data] = await Promise.all([queryTotals(db, range, req.user.id), orderSeries(db, req.user.id, range, now())]);
-    return { period, range: { from: range.from, to: range.to }, totals, ...data };
+    const [totals, data, lifecycle] = await Promise.all([
+      queryTotals(db, range, req.user.id),
+      orderSeries(db, req.user.id, range, now()),
+      queryLifecycle(db, range, req.user.id),
+    ]);
+    return { period, range: { from: range.from, to: range.to }, totals, ...data, orderCounts: lifecycle.orderCounts, paymentCounts: lifecycle.paymentCounts };
   }));
 
   router.get("/products", handler(async (req, period) => {

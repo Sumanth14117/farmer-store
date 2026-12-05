@@ -43,6 +43,7 @@ const { createMarketplaceRouter } = require("./marketplaceRoutes");
 const { createWriteLimiter } = require("./writeLimits");
 const { createCustomerExperienceRouter } = require("./customerExperienceRoutes");
 const { createFarmerAnalyticsRouter } = require("./farmerAnalytics");
+const { startReservationExpiryWorker, startPaymentApplicationRetryWorker } = require("./orderLifecycle");
 const productImages = require("./productImageStorage");
 const { createPexelsProvider } = require("./pexelsProvider");
 const { PUBLIC_PRODUCT_PREDICATE } = require("./productVisibility");
@@ -221,7 +222,9 @@ function createApp(options = {}) {
   }));
   app.use("/api/orders", createOrderRouter({
     db,
-    auth
+    auth,
+    reservationTtlMs: options.orderReservationTtlMs,
+    now: options.now
   }));
   app.use("/api/admin", createAdminRouter({
     db,
@@ -234,10 +237,54 @@ function createApp(options = {}) {
   return app;
 }
 const app = createApp();
+let shuttingDown = false;
+let expiryWorkerHandle = null;
+let retryWorkerHandle = null;
+let serverHandle = null;
 async function startServer() {
   await database.ready;
   await productImages.cleanupOrphanedImages(database);
-  return app.listen(config.port, "0.0.0.0", () => console.log(`API listening on port ${config.port}`));
+  // Database-backed reservation expiry: one sweep immediately (recovering every
+  // reservation that came due while this process was down) and then every
+  // interval. Safe to run in several processes at once; each overdue order is
+  // claimed and restocked by exactly one of them.
+  if (!expiryWorkerHandle) {
+    expiryWorkerHandle = startReservationExpiryWorker(database, {
+      intervalMs: config.orderReservationExpiryIntervalMs,
+      batchSize: config.orderReservationExpiryBatchSize,
+      isShuttingDown: () => shuttingDown,
+      onError: () => console.error("Order reservation expiry sweep failed; retrying on the next interval.")
+    });
+  }
+  if (config.paymentRetryWorkerEnabled && !retryWorkerHandle) {
+    retryWorkerHandle = startPaymentApplicationRetryWorker(database, {
+      intervalMs: config.paymentRetryWorkerIntervalMs,
+      batchSize: config.paymentRetryWorkerBatchSize,
+      maxAttempts: config.paymentRetryWorkerMaxAttempts,
+      isShuttingDown: () => shuttingDown,
+      onError: () => console.error("Payment application retry sweep failed; retrying on the next interval.")
+    });
+  }
+  serverHandle = app.listen(config.port, "0.0.0.0", () => console.log(`API listening on port ${config.port}`));
+  return serverHandle;
+}
+async function shutdown(signal) {
+  if (shuttingDown) return;
+  shuttingDown = true;
+  console.log(`Received ${signal}; shutting down gracefully.`);
+  if (serverHandle) { await new Promise((resolve) => serverHandle.close(() => resolve())); }
+  try { if (expiryWorkerHandle) { const p = expiryWorkerHandle.stop(); if (p && typeof p.then === "function") await p; } } catch {}
+  try { if (retryWorkerHandle) { const p = retryWorkerHandle.stop(); if (p && typeof p.then === "function") await p; } } catch {}
+  expiryWorkerHandle = null;
+  retryWorkerHandle = null;
+  await database.closeAsync().catch(() => {});
+  process.exit(0);
+}
+if (!process.listeners("SIGINT").some((l) => l.__farmerShutdown)) {
+  const handler = (signal) => shutdown(signal);
+  handler.__farmerShutdown = true;
+  process.on("SIGINT", () => shutdown("SIGINT"));
+  process.on("SIGTERM", () => shutdown("SIGTERM"));
 }
 if (require.main === module) startServer().catch(async () => {
   console.error("Startup failed: database initialization could not be completed.");

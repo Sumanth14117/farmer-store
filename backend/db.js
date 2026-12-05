@@ -23,6 +23,11 @@ function all(db, sql, params = []) {
 
 async function migrateDatabase(db) {
   await run(db, "PRAGMA foreign_keys = ON");
+  // Defence in depth for append-only tables: REPLACE conflict handling can delete
+  // a conflicting row without firing DELETE triggers unless recursive triggers are
+  // enabled. Foreign-key guards (see migration 21) are the primary protection; this
+  // keeps trigger enforcement active even for REPLACE on connections that opt in.
+  await run(db, "PRAGMA recursive_triggers = ON");
   await run(db, "PRAGMA busy_timeout = 5000");
   await run(db, "BEGIN IMMEDIATE");
   try {
@@ -667,6 +672,764 @@ async function migrateDatabase(db) {
       // two farms can ever share one.
       await run(db, "CREATE UNIQUE INDEX IF NOT EXISTS idx_farmer_applications_public_id ON farmer_applications(public_id)");
       await run(db, "INSERT INTO schema_migrations(version, name) VALUES(18, 'opaque-public-farmer-identifiers')");
+    }
+
+    if (!versions.has(19)) {
+      // M1.1.3 Milestone 1: order lifecycle, payment status and inventory
+      // reservations. Additive columns only: the orders table is not rebuilt, so
+      // ids, foreign keys, JSON line items, address snapshots and totals are all
+      // preserved. Existing orders become `legacy = 1` below and are never
+      // expired, restocked, counted as revenue or used to authorise a review.
+      const orderColumns = new Set((await all(db, "PRAGMA table_info(orders)")).map((row) => row.name));
+      const additions = [
+        ["payment_status", "TEXT NOT NULL DEFAULT 'pending' CHECK (payment_status IN ('pending','paid','failed','refunded'))"],
+        ["payment_provider", "TEXT"],
+        ["payment_reference", "TEXT"],
+        ["paid_at", "TEXT"],
+        ["reservation_expires_at", "TEXT"],
+        ["inventory_reserved", "INTEGER NOT NULL DEFAULT 0 CHECK (inventory_reserved IN (0,1))"],
+        ["stock_restored_at", "TEXT"],
+        ["cancelled_at", "TEXT"],
+        ["expired_at", "TEXT"],
+        ["legacy", "INTEGER NOT NULL DEFAULT 0 CHECK (legacy IN (0,1))"],
+      ];
+      for (const [name, definition] of additions) {
+        if (!orderColumns.has(name)) await run(db, `ALTER TABLE orders ADD COLUMN ${name} ${definition}`);
+      }
+
+      // No inference is attempted for historical orders: their payment and
+      // reservation history is unknown, so they are explicitly classified as
+      // legacy rather than guessed into a lifecycle state.
+      await run(db, "UPDATE orders SET legacy = 1 WHERE legacy = 0");
+
+      // The expiry worker scans only live reservations, so a partial index keeps
+      // that sweep cheap regardless of order volume.
+      await run(db, "CREATE INDEX IF NOT EXISTS idx_orders_reservation_expiry ON orders(reservation_expires_at, id) WHERE inventory_reserved = 1");
+
+      // Idempotent payment-event ledger for the future gateway webhook. Nothing
+      // writes to it in this milestone except the internal payment seam; no card
+      // or bank data is stored, only the provider reference and amount.
+      await run(db, `CREATE TABLE IF NOT EXISTS payment_events (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        order_id INTEGER NOT NULL REFERENCES orders(id) ON DELETE RESTRICT,
+        provider TEXT NOT NULL,
+        provider_event_id TEXT NOT NULL,
+        event_type TEXT NOT NULL,
+        payment_status TEXT NOT NULL CHECK (payment_status IN ('pending','paid','failed','refunded')),
+        amount_minor INTEGER,
+        created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        UNIQUE(provider, provider_event_id)
+      )`);
+      await run(db, "CREATE INDEX IF NOT EXISTS idx_payment_events_order ON payment_events(order_id)");
+      await run(db, "INSERT INTO schema_migrations(version, name) VALUES(19, 'order-lifecycle-reservations-and-payment-status')");
+    }
+
+    if (!versions.has(20)) {
+      // M1.1.3 audit remediation: explicit inventory reservations, automatic
+      // sold-out tracking, currency and a complete append-only payment ledger.
+      //
+      // `products.quantity` remains the purchasable (available, unreserved)
+      // quantity. `reserved_quantity` is the committed quantity of live unpaid
+      // reservations. The two add up to physical/on-hand stock. Existing rows
+      // keep their current quantity and receive reserved_quantity = 0 unless an
+      // active reservation can be derived from an order; no stock is restored,
+      // re-reserved or otherwise invented.
+      const productColumns = new Set((await all(db, "PRAGMA table_info(products)")).map((row) => row.name));
+      if (!productColumns.has("reserved_quantity")) {
+        await run(db, "ALTER TABLE products ADD COLUMN reserved_quantity INTEGER NOT NULL DEFAULT 0 CHECK (reserved_quantity >= 0)");
+      }
+      if (!productColumns.has("auto_sold_out")) {
+        await run(db, "ALTER TABLE products ADD COLUMN auto_sold_out INTEGER NOT NULL DEFAULT 0 CHECK (auto_sold_out IN (0,1))");
+      }
+
+      // A historical zero quantity/zero availability pair cannot reliably be
+      // classified as automatic or intentional, so auto_sold_out is deliberately
+      // not inferred. New checkouts set it; releases can therefore only clear a
+      // marker this migration can trust.
+      const reservationRows = await all(db, `
+        SELECT COALESCE(json_extract(item.value,'$.productId'), json_extract(item.value,'$.id')) AS product_id,
+               COALESCE(json_extract(item.value,'$.qty'), json_extract(item.value,'$.quantity')) AS qty
+          FROM orders o
+          JOIN json_each(CASE WHEN json_valid(o.items) THEN
+            CASE WHEN json_type(o.items)='object' THEN COALESCE(json_extract(o.items,'$.items'),'[]') ELSE o.items END
+            ELSE '[]' END) item
+         WHERE o.inventory_reserved = 1
+           AND o.status = 'pending_payment'
+           AND o.payment_status = 'pending'
+           AND o.legacy = 0
+           AND o.reservation_expires_at IS NOT NULL`);
+      const reservedByProduct = new Map();
+      for (const row of reservationRows) {
+        const productId = Number(row.product_id);
+        const qty = Number(row.qty);
+        if (!Number.isSafeInteger(productId) || productId < 1) continue;
+        if (!Number.isSafeInteger(qty) || qty < 1) continue;
+        reservedByProduct.set(productId, (reservedByProduct.get(productId) || 0) + qty);
+      }
+      for (const [productId, reserved] of reservedByProduct) {
+        if (!Number.isSafeInteger(reserved) || reserved < 0) {
+          throw new Error(`Unable to backfill reserved quantity for product ${productId}`);
+        }
+        await run(db, "UPDATE products SET reserved_quantity = ? WHERE id = ?", [reserved, productId]);
+      }
+
+      // Orders carry the currency their integer minor-unit total is expressed in.
+      // Existing orders were created in INR; the default preserves that meaning
+      // without fabricating a payment. The provider payment-intent/order id is
+      // separate from the provider event id and from the provider payment
+      // reference so the three identities cannot be conflated.
+      const orderColumns = new Set((await all(db, "PRAGMA table_info(orders)")).map((row) => row.name));
+      if (!orderColumns.has("currency")) {
+        await run(db, "ALTER TABLE orders ADD COLUMN currency TEXT NOT NULL DEFAULT 'INR' CHECK (length(currency) = 3 AND currency = upper(currency))");
+      }
+      if (!orderColumns.has("payment_intent_id")) {
+        await run(db, "ALTER TABLE orders ADD COLUMN payment_intent_id TEXT");
+      }
+
+      // Expand the existing ledger in place so every historical payment event is
+      // preserved. Migration 19 inserted a row only after a successful order
+      // transition, so those rows are classified as applied; their verification
+      // time, intent id and provider payment reference remain unknown (NULL)
+      // rather than being invented.
+      const paymentColumns = new Set((await all(db, "PRAGMA table_info(payment_events)")).map((row) => row.name));
+      const paymentAdditions = [
+        ["currency", "TEXT NOT NULL DEFAULT 'INR' CHECK (length(currency) = 3 AND currency = upper(currency))"],
+        ["provider_payment_reference", "TEXT"],
+        ["provider_payment_intent_id", "TEXT"],
+        ["verified_at", "TEXT"],
+        ["received_at", "TEXT"],
+        ["order_status_at_receipt", "TEXT"],
+        ["payment_status_at_receipt", "TEXT"],
+        ["processing_outcome", "TEXT NOT NULL DEFAULT 'applied' CHECK (processing_outcome IN ('applied','duplicate','needs_reconciliation','rejected'))"],
+        ["reconciliation_required", "INTEGER NOT NULL DEFAULT 0 CHECK (reconciliation_required IN (0,1))"],
+        ["conflict_reason", "TEXT"],
+        ["applied_at", "TEXT"],
+      ];
+      for (const [name, definition] of paymentAdditions) {
+        if (!paymentColumns.has(name)) await run(db, `ALTER TABLE payment_events ADD COLUMN ${name} ${definition}`);
+      }
+      await run(db, "UPDATE payment_events SET received_at = created_at WHERE received_at IS NULL");
+      await run(db, "UPDATE payment_events SET applied_at = created_at WHERE processing_outcome = 'applied' AND applied_at IS NULL");
+
+      await run(db, "CREATE INDEX IF NOT EXISTS idx_orders_payment_intent ON orders(payment_intent_id) WHERE payment_intent_id IS NOT NULL");
+      await run(db, "CREATE INDEX IF NOT EXISTS idx_payment_events_provider_reference ON payment_events(provider, provider_payment_reference) WHERE provider_payment_reference IS NOT NULL");
+      await run(db, "CREATE INDEX IF NOT EXISTS idx_payment_events_provider_intent ON payment_events(provider, provider_payment_intent_id) WHERE provider_payment_intent_id IS NOT NULL");
+      await run(db, "CREATE INDEX IF NOT EXISTS idx_payment_events_outcome ON payment_events(processing_outcome, created_at DESC, id DESC)");
+
+      // Append-only enforcement. The ledger is evidence, not mutable state:
+      // every delivery/outcome is a separate immutable row, and processing
+      // metadata is written once at insert time.
+      await run(db, `CREATE TRIGGER IF NOT EXISTS payment_events_no_update
+        BEFORE UPDATE ON payment_events BEGIN
+          SELECT RAISE(ABORT, 'payment events are append-only: UPDATE is not allowed');
+        END`);
+      await run(db, `CREATE TRIGGER IF NOT EXISTS payment_events_no_delete
+        BEFORE DELETE ON payment_events BEGIN
+          SELECT RAISE(ABORT, 'payment events are append-only: DELETE is not allowed');
+        END`);
+      await run(db, `CREATE TRIGGER IF NOT EXISTS payment_events_validate_insert
+        BEFORE INSERT ON payment_events
+        WHEN NEW.amount_minor IS NULL
+          OR typeof(NEW.amount_minor) <> 'integer'
+          OR NEW.amount_minor < 0
+          OR NEW.amount_minor > 9007199254740991
+          OR NEW.currency IS NULL
+          OR NEW.currency NOT GLOB '[A-Z][A-Z][A-Z]'
+          OR NEW.provider_payment_intent_id IS NULL
+          OR trim(NEW.provider_payment_intent_id) = ''
+          OR NEW.provider_payment_reference IS NULL
+          OR trim(NEW.provider_payment_reference) = ''
+        BEGIN
+          SELECT RAISE(ABORT, 'payment events require a safe integer amount, currency and provider payment identities');
+        END`);
+
+      // A verified event whose internal order id is unknown still must not be
+      // discarded. It is preserved in a companion append-only ledger for manual
+      // reconciliation; no order is fabricated and no stock is touched.
+      await run(db, `CREATE TABLE IF NOT EXISTS unmatched_payment_events (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        provider TEXT NOT NULL,
+        provider_event_id TEXT NOT NULL,
+        event_type TEXT NOT NULL,
+        payment_status TEXT NOT NULL CHECK (payment_status IN ('pending','paid','failed','refunded')),
+        amount_minor INTEGER NOT NULL CHECK (amount_minor >= 0 AND amount_minor <= 9007199254740991),
+        currency TEXT NOT NULL CHECK (length(currency) = 3 AND currency = upper(currency)),
+        provider_payment_intent_id TEXT NOT NULL,
+        provider_payment_reference TEXT NOT NULL,
+        verified_at TEXT,
+        received_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        processing_outcome TEXT NOT NULL DEFAULT 'needs_reconciliation' CHECK (processing_outcome IN ('applied','duplicate','needs_reconciliation','rejected')),
+        reconciliation_required INTEGER NOT NULL DEFAULT 1 CHECK (reconciliation_required IN (0,1)),
+        conflict_reason TEXT NOT NULL,
+        applied_at TEXT,
+        created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        UNIQUE(provider, provider_event_id)
+      )`);
+      await run(db, "CREATE INDEX IF NOT EXISTS idx_unmatched_payment_events_intent ON unmatched_payment_events(provider, provider_payment_intent_id)");
+      await run(db, "CREATE INDEX IF NOT EXISTS idx_unmatched_payment_events_outcome ON unmatched_payment_events(processing_outcome, created_at DESC, id DESC)");
+      await run(db, `CREATE TRIGGER IF NOT EXISTS unmatched_payment_events_no_update
+        BEFORE UPDATE ON unmatched_payment_events BEGIN
+          SELECT RAISE(ABORT, 'unmatched payment events are append-only: UPDATE is not allowed');
+        END`);
+      await run(db, `CREATE TRIGGER IF NOT EXISTS unmatched_payment_events_no_delete
+        BEFORE DELETE ON unmatched_payment_events BEGIN
+          SELECT RAISE(ABORT, 'unmatched payment events are append-only: DELETE is not allowed');
+        END`);
+
+      await run(db, "INSERT INTO schema_migrations(version, name) VALUES(20, 'payment-ledger-and-explicit-reservations')");
+    }
+
+    if (!versions.has(21)) {
+      // M1.2 audit remediation. This migration is additive: no existing order, item
+      // JSON, payment-evidence row or reservation is rewritten by inference.
+      //
+      // It introduces:
+      //   * a canonical provider registry (unknown providers cannot enter the seam),
+      //   * immutable provider-event ingestion evidence committed before application,
+      //   * append-only processing outcomes, reconciliation and refund records,
+      //   * provider payment-intent/order bindings with database uniqueness,
+      //   * a central foreign-key evidence guard that makes REPLACE unable to delete
+      //     financial evidence even when recursive triggers are disabled,
+      //   * strict reservation backfill that accepts only real JSON integers.
+
+      // 1. Canonical provider registry. Historical providers are preserved as
+      // inactive identities so old evidence stays valid without making an unknown
+      // provider usable by the live seam.
+      await run(db, `CREATE TABLE IF NOT EXISTS payment_providers (
+        provider TEXT PRIMARY KEY,
+        display_name TEXT NOT NULL,
+        active INTEGER NOT NULL DEFAULT 1 CHECK (active IN (0,1)),
+        created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        CHECK (provider = lower(trim(provider)) AND provider <> '')
+      )`);
+      await run(db, "INSERT OR IGNORE INTO payment_providers(provider, display_name, active) VALUES('razorpay','Razorpay',1)");
+      await run(db, "INSERT OR IGNORE INTO payment_providers(provider, display_name, active) VALUES('stripe','Stripe',1)");
+      await run(db, `INSERT OR IGNORE INTO payment_providers(provider, display_name, active)
+        SELECT p, p, 0 FROM (
+          SELECT lower(trim(provider)) AS p FROM payment_events WHERE trim(COALESCE(provider,'')) <> ''
+          UNION SELECT lower(trim(provider)) AS p FROM unmatched_payment_events WHERE trim(COALESCE(provider,'')) <> ''
+          UNION SELECT lower(trim(payment_provider)) AS p FROM orders WHERE trim(COALESCE(payment_provider,'')) <> ''
+        ) WHERE p <> ''`);
+
+      // 2. Canonical immutable ingestion evidence. A verified provider event is
+      // committed here before any order or inventory transaction begins. Historical
+      // rows are copied verbatim (or null where the old row had no safe value) as
+      // legacy evidence; no verification timestamp, intent or reference is invented.
+      await run(db, `CREATE TABLE IF NOT EXISTS payment_event_ingestions (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        provider TEXT NOT NULL,
+        provider_event_id TEXT NOT NULL,
+        event_type TEXT NOT NULL,
+        amount_minor INTEGER,
+        currency TEXT,
+        provider_payment_intent_id TEXT,
+        provider_payment_reference TEXT,
+        order_id INTEGER,
+        verified_at TEXT,
+        received_at TEXT NOT NULL,
+        legacy_evidence INTEGER NOT NULL DEFAULT 0 CHECK (legacy_evidence IN (0,1)),
+        source TEXT NOT NULL DEFAULT 'payment_seam',
+        created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        CHECK (provider = lower(trim(provider)) AND provider <> ''),
+        CHECK (trim(provider_event_id) <> '' AND length(provider_event_id) <= 200),
+        CHECK (legacy_evidence = 1 OR (
+          typeof(amount_minor) = 'integer' AND amount_minor BETWEEN 1 AND 9007199254740991
+          AND currency IS NOT NULL AND length(currency) = 3 AND currency = upper(currency)
+          AND provider_payment_intent_id IS NOT NULL AND trim(provider_payment_intent_id) <> ''
+          AND provider_payment_reference IS NOT NULL AND trim(provider_payment_reference) <> ''
+          AND verified_at IS NOT NULL
+        )),
+        UNIQUE(provider, provider_event_id)
+      )`);
+      await run(db, `INSERT OR IGNORE INTO payment_event_ingestions(
+        provider, provider_event_id, event_type, amount_minor, currency,
+        provider_payment_intent_id, provider_payment_reference, order_id,
+        verified_at, received_at, legacy_evidence, source, created_at
+      )
+      SELECT lower(trim(provider)), provider_event_id, event_type,
+        CASE WHEN typeof(amount_minor) = 'integer' AND amount_minor BETWEEN 1 AND 9007199254740991 THEN amount_minor ELSE NULL END,
+        CASE WHEN typeof(currency) = 'text' AND length(currency) = 3 AND currency = upper(currency) THEN currency ELSE NULL END,
+        provider_payment_intent_id, provider_payment_reference, order_id,
+        verified_at, COALESCE(received_at, created_at, CURRENT_TIMESTAMP),
+        1, 'legacy_payment_events', COALESCE(created_at, CURRENT_TIMESTAMP)
+      FROM payment_events
+      WHERE trim(COALESCE(provider,'')) <> '' AND trim(COALESCE(provider_event_id,'')) <> ''`);
+      await run(db, `INSERT OR IGNORE INTO payment_event_ingestions(
+        provider, provider_event_id, event_type, amount_minor, currency,
+        provider_payment_intent_id, provider_payment_reference, order_id,
+        verified_at, received_at, legacy_evidence, source, created_at
+      )
+      SELECT lower(trim(provider)), provider_event_id, event_type,
+        CASE WHEN typeof(amount_minor) = 'integer' AND amount_minor BETWEEN 1 AND 9007199254740991 THEN amount_minor ELSE NULL END,
+        CASE WHEN typeof(currency) = 'text' AND length(currency) = 3 AND currency = upper(currency) THEN currency ELSE NULL END,
+        provider_payment_intent_id, provider_payment_reference, NULL,
+        verified_at, COALESCE(received_at, created_at, CURRENT_TIMESTAMP),
+        1, 'legacy_unmatched_payment_events', COALESCE(created_at, CURRENT_TIMESTAMP)
+      FROM unmatched_payment_events
+      WHERE trim(COALESCE(provider,'')) <> '' AND trim(COALESCE(provider_event_id,'')) <> ''`);
+
+      // 3. Link columns. Existing financial evidence is never updated in place; the
+      // new columns stay NULL for historical rows, which remains valid evidence.
+      const paymentEventColumns = new Set((await all(db, "PRAGMA table_info(payment_events)")).map((row) => row.name));
+      if (!paymentEventColumns.has("ingestion_id")) {
+        await run(db, "ALTER TABLE payment_events ADD COLUMN ingestion_id INTEGER REFERENCES payment_event_ingestions(id) ON DELETE RESTRICT");
+      }
+      const unmatchedColumns = new Set((await all(db, "PRAGMA table_info(unmatched_payment_events)")).map((row) => row.name));
+      if (!unmatchedColumns.has("ingestion_id")) {
+        await run(db, "ALTER TABLE unmatched_payment_events ADD COLUMN ingestion_id INTEGER REFERENCES payment_event_ingestions(id) ON DELETE RESTRICT");
+      }
+      const orderColumns21 = new Set((await all(db, "PRAGMA table_info(orders)")).map((row) => row.name));
+      if (!orderColumns21.has("refunded_at")) {
+        await run(db, "ALTER TABLE orders ADD COLUMN refunded_at TEXT");
+      }
+
+      // 4. Append-only outcome, intent-binding, refund and reconciliation records.
+      await run(db, `CREATE TABLE IF NOT EXISTS payment_event_processing_outcomes (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        ingestion_id INTEGER NOT NULL REFERENCES payment_event_ingestions(id) ON DELETE RESTRICT,
+        order_id INTEGER REFERENCES orders(id) ON DELETE RESTRICT,
+        outcome TEXT NOT NULL CHECK (outcome IN ('applied','duplicate','needs_reconciliation','rejected','failed','recorded')),
+        reason TEXT,
+        ledger TEXT NOT NULL DEFAULT 'none' CHECK (ledger IN ('matched','unmatched','none')),
+        matched_event_id INTEGER REFERENCES payment_events(id) ON DELETE RESTRICT,
+        unmatched_event_id INTEGER REFERENCES unmatched_payment_events(id) ON DELETE RESTRICT,
+        created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        CHECK (
+          (ledger = 'matched' AND matched_event_id IS NOT NULL AND unmatched_event_id IS NULL)
+          OR (ledger = 'unmatched' AND unmatched_event_id IS NOT NULL AND matched_event_id IS NULL)
+          OR (ledger = 'none' AND matched_event_id IS NULL AND unmatched_event_id IS NULL)
+        )
+      )`);
+      await run(db, "CREATE INDEX IF NOT EXISTS idx_payment_outcomes_ingestion ON payment_event_processing_outcomes(ingestion_id, created_at DESC, id DESC)");
+      await run(db, "CREATE INDEX IF NOT EXISTS idx_payment_outcomes_reconciliation ON payment_event_processing_outcomes(outcome, created_at DESC, id DESC)");
+
+      await run(db, `CREATE TABLE IF NOT EXISTS payment_provider_intents (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        provider TEXT NOT NULL,
+        provider_payment_intent_id TEXT NOT NULL,
+        order_id INTEGER NOT NULL REFERENCES orders(id) ON DELETE RESTRICT,
+        provider_payment_reference TEXT,
+        created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        CHECK (provider = lower(trim(provider)) AND provider <> ''),
+        CHECK (trim(provider_payment_intent_id) <> ''),
+        UNIQUE(provider, provider_payment_intent_id)
+      )`);
+      await run(db, "CREATE UNIQUE INDEX IF NOT EXISTS idx_payment_intents_reference ON payment_provider_intents(provider, provider_payment_reference) WHERE provider_payment_reference IS NOT NULL");
+      await run(db, "CREATE INDEX IF NOT EXISTS idx_payment_intents_order ON payment_provider_intents(order_id, created_at DESC)");
+
+      await run(db, `CREATE TABLE IF NOT EXISTS payment_refund_events (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        ingestion_id INTEGER NOT NULL UNIQUE REFERENCES payment_event_ingestions(id) ON DELETE RESTRICT,
+        order_id INTEGER NOT NULL REFERENCES orders(id) ON DELETE RESTRICT,
+        provider TEXT NOT NULL,
+        amount_minor INTEGER NOT NULL CHECK (typeof(amount_minor) = 'integer' AND amount_minor BETWEEN 1 AND 9007199254740991),
+        currency TEXT NOT NULL CHECK (length(currency) = 3 AND currency = upper(currency)),
+        provider_payment_intent_id TEXT,
+        provider_payment_reference TEXT,
+        verified_at TEXT NOT NULL,
+        received_at TEXT NOT NULL,
+        created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        CHECK (provider = lower(trim(provider)) AND provider <> '')
+      )`);
+      await run(db, "CREATE INDEX IF NOT EXISTS idx_payment_refunds_order ON payment_refund_events(order_id, created_at DESC, id DESC)");
+
+      await run(db, `CREATE TABLE IF NOT EXISTS payment_reconciliations (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        ingestion_id INTEGER NOT NULL REFERENCES payment_event_ingestions(id) ON DELETE RESTRICT,
+        order_id INTEGER REFERENCES orders(id) ON DELETE RESTRICT,
+        decision TEXT NOT NULL CHECK (decision IN ('linked','dismissed','rejected','validated','application_failed')),
+        reason TEXT NOT NULL,
+        actor_user_id INTEGER REFERENCES users(id) ON DELETE RESTRICT,
+        created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+      )`);
+      await run(db, "CREATE INDEX IF NOT EXISTS idx_payment_reconciliations_ingestion ON payment_reconciliations(ingestion_id, created_at DESC, id DESC)");
+
+      await run(db, `CREATE TABLE IF NOT EXISTS inventory_reconciliation_events (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        order_id INTEGER NOT NULL REFERENCES orders(id) ON DELETE RESTRICT,
+        product_id INTEGER REFERENCES products(id) ON DELETE RESTRICT,
+        reason TEXT NOT NULL,
+        created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+      )`);
+      await run(db, "CREATE INDEX IF NOT EXISTS idx_inventory_reconciliation_order ON inventory_reconciliation_events(order_id, created_at DESC, id DESC)");
+
+      // 5. Central immutable-evidence guard. Every append-only financial row gets a
+      // guard row with a RESTRICT foreign key. REPLACE would have to delete the
+      // original row first, which the foreign key rejects regardless of the
+      // recursive-trigger setting. Nullable columns keep one compact table.
+      await run(db, `CREATE TABLE IF NOT EXISTS payment_evidence_guard (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        payment_event_id INTEGER UNIQUE REFERENCES payment_events(id) ON DELETE RESTRICT,
+        unmatched_event_id INTEGER UNIQUE REFERENCES unmatched_payment_events(id) ON DELETE RESTRICT,
+        ingestion_id INTEGER UNIQUE REFERENCES payment_event_ingestions(id) ON DELETE RESTRICT,
+        outcome_id INTEGER UNIQUE REFERENCES payment_event_processing_outcomes(id) ON DELETE RESTRICT,
+        intent_id INTEGER UNIQUE REFERENCES payment_provider_intents(id) ON DELETE RESTRICT,
+        refund_id INTEGER UNIQUE REFERENCES payment_refund_events(id) ON DELETE RESTRICT,
+        reconciliation_id INTEGER UNIQUE REFERENCES payment_reconciliations(id) ON DELETE RESTRICT,
+        created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        CHECK (
+          (payment_event_id IS NOT NULL) + (unmatched_event_id IS NOT NULL) +
+          (ingestion_id IS NOT NULL) + (outcome_id IS NOT NULL) +
+          (intent_id IS NOT NULL) + (refund_id IS NOT NULL) +
+          (reconciliation_id IS NOT NULL) = 1
+        )
+      )`);
+      await run(db, "INSERT OR IGNORE INTO payment_evidence_guard(payment_event_id, created_at) SELECT id, COALESCE(created_at, CURRENT_TIMESTAMP) FROM payment_events");
+      await run(db, "INSERT OR IGNORE INTO payment_evidence_guard(unmatched_event_id, created_at) SELECT id, COALESCE(created_at, CURRENT_TIMESTAMP) FROM unmatched_payment_events");
+
+      // 6. Indexes for the new identity and reconciliation paths.
+      await run(db, "CREATE INDEX IF NOT EXISTS idx_payment_events_ingestion ON payment_events(ingestion_id) WHERE ingestion_id IS NOT NULL");
+      await run(db, "CREATE INDEX IF NOT EXISTS idx_unmatched_payment_events_ingestion ON unmatched_payment_events(ingestion_id) WHERE ingestion_id IS NOT NULL");
+      await run(db, "CREATE INDEX IF NOT EXISTS idx_payment_ingestions_order ON payment_event_ingestions(order_id, received_at DESC, id DESC)");
+      await run(db, "CREATE INDEX IF NOT EXISTS idx_payment_ingestions_received ON payment_event_ingestions(received_at DESC, id DESC)");
+      await run(db, "CREATE INDEX IF NOT EXISTS idx_payment_ingestions_reconciliation ON payment_event_ingestions(legacy_evidence, received_at DESC, id DESC)");
+
+      // 7. Immutable registry/ledger protections.
+      await run(db, "DROP TRIGGER IF EXISTS payment_events_validate_insert");
+      await run(db, `CREATE TRIGGER payment_events_validate_insert
+        BEFORE INSERT ON payment_events
+        WHEN NEW.amount_minor IS NULL
+          OR typeof(NEW.amount_minor) <> 'integer'
+          OR NEW.amount_minor < 1
+          OR NEW.amount_minor > 9007199254740991
+          OR NEW.currency IS NULL
+          OR NEW.currency NOT GLOB '[A-Z][A-Z][A-Z]'
+          OR NEW.provider_payment_intent_id IS NULL
+          OR trim(NEW.provider_payment_intent_id) = ''
+          OR NEW.provider_payment_reference IS NULL
+          OR trim(NEW.provider_payment_reference) = ''
+        BEGIN
+          SELECT RAISE(ABORT, 'payment events require a safe integer amount, currency and provider payment identities');
+        END`);
+      await run(db, `CREATE TRIGGER IF NOT EXISTS payment_events_identity_guard
+        BEFORE INSERT ON payment_events
+        WHEN NOT EXISTS (
+          SELECT 1 FROM payment_event_ingestions i
+          WHERE i.provider = lower(trim(NEW.provider)) AND i.provider_event_id = NEW.provider_event_id
+        )
+        OR EXISTS (
+          SELECT 1 FROM payment_events p
+          WHERE lower(trim(p.provider)) = lower(trim(NEW.provider)) AND p.provider_event_id = NEW.provider_event_id
+        )
+        OR EXISTS (
+          SELECT 1 FROM unmatched_payment_events u
+          WHERE lower(trim(u.provider)) = lower(trim(NEW.provider)) AND u.provider_event_id = NEW.provider_event_id
+        )
+        BEGIN
+          SELECT RAISE(ABORT, 'payment event identity was not ingested or is already recorded');
+        END`);
+      await run(db, `CREATE TRIGGER IF NOT EXISTS payment_events_evidence_guard
+        AFTER INSERT ON payment_events
+        BEGIN INSERT INTO payment_evidence_guard(payment_event_id, created_at)
+          VALUES(NEW.id, COALESCE(NEW.created_at, CURRENT_TIMESTAMP)); END`);
+
+      await run(db, `CREATE TRIGGER IF NOT EXISTS unmatched_payment_events_validate_insert
+        BEFORE INSERT ON unmatched_payment_events
+        WHEN NEW.amount_minor IS NULL
+          OR typeof(NEW.amount_minor) <> 'integer'
+          OR NEW.amount_minor < 1
+          OR NEW.amount_minor > 9007199254740991
+          OR NEW.currency IS NULL
+          OR NEW.currency NOT GLOB '[A-Z][A-Z][A-Z]'
+          OR NEW.provider_payment_intent_id IS NULL
+          OR trim(NEW.provider_payment_intent_id) = ''
+          OR NEW.provider_payment_reference IS NULL
+          OR trim(NEW.provider_payment_reference) = ''
+        BEGIN
+          SELECT RAISE(ABORT, 'unmatched payment events require a safe integer amount, currency and provider payment identities');
+        END`);
+      await run(db, `CREATE TRIGGER IF NOT EXISTS unmatched_payment_events_identity_guard
+        BEFORE INSERT ON unmatched_payment_events
+        WHEN NOT EXISTS (
+          SELECT 1 FROM payment_event_ingestions i
+          WHERE i.provider = lower(trim(NEW.provider)) AND i.provider_event_id = NEW.provider_event_id
+        )
+        OR EXISTS (
+          SELECT 1 FROM payment_events p
+          WHERE lower(trim(p.provider)) = lower(trim(NEW.provider)) AND p.provider_event_id = NEW.provider_event_id
+        )
+        OR EXISTS (
+          SELECT 1 FROM unmatched_payment_events u
+          WHERE lower(trim(u.provider)) = lower(trim(NEW.provider)) AND u.provider_event_id = NEW.provider_event_id
+        )
+        BEGIN
+          SELECT RAISE(ABORT, 'payment event identity was not ingested or is already recorded');
+        END`);
+      await run(db, `CREATE TRIGGER IF NOT EXISTS unmatched_payment_events_evidence_guard
+        AFTER INSERT ON unmatched_payment_events
+        BEGIN INSERT INTO payment_evidence_guard(unmatched_event_id, created_at)
+          VALUES(NEW.id, COALESCE(NEW.created_at, CURRENT_TIMESTAMP)); END`);
+
+      const appendOnly = async (table, label) => {
+        await run(db, `CREATE TRIGGER IF NOT EXISTS ${table}_no_update
+          BEFORE UPDATE ON ${table} BEGIN SELECT RAISE(ABORT, '${label} is append-only: UPDATE is not allowed'); END`);
+        await run(db, `CREATE TRIGGER IF NOT EXISTS ${table}_no_delete
+          BEFORE DELETE ON ${table} BEGIN SELECT RAISE(ABORT, '${label} is append-only: DELETE is not allowed'); END`);
+      };
+      await appendOnly("payment_event_ingestions", "payment event ingestion evidence");
+      await appendOnly("payment_event_processing_outcomes", "payment processing outcomes");
+      await appendOnly("payment_provider_intents", "provider payment-intent bindings");
+      await appendOnly("payment_refund_events", "payment refund history");
+      await appendOnly("payment_reconciliations", "payment reconciliation history");
+      await appendOnly("inventory_reconciliation_events", "inventory reconciliation history");
+      await appendOnly("payment_evidence_guard", "payment evidence guard");
+
+      await run(db, `CREATE TRIGGER IF NOT EXISTS payment_event_ingestions_evidence_guard
+        AFTER INSERT ON payment_event_ingestions
+        BEGIN INSERT INTO payment_evidence_guard(ingestion_id, created_at)
+          VALUES(NEW.id, COALESCE(NEW.created_at, CURRENT_TIMESTAMP)); END`);
+      await run(db, `CREATE TRIGGER IF NOT EXISTS payment_event_processing_outcomes_evidence_guard
+        AFTER INSERT ON payment_event_processing_outcomes
+        BEGIN INSERT INTO payment_evidence_guard(outcome_id, created_at)
+          VALUES(NEW.id, COALESCE(NEW.created_at, CURRENT_TIMESTAMP)); END`);
+      await run(db, `CREATE TRIGGER IF NOT EXISTS payment_provider_intents_evidence_guard
+        AFTER INSERT ON payment_provider_intents
+        BEGIN INSERT INTO payment_evidence_guard(intent_id, created_at)
+          VALUES(NEW.id, COALESCE(NEW.created_at, CURRENT_TIMESTAMP)); END`);
+      await run(db, `CREATE TRIGGER IF NOT EXISTS payment_refund_events_evidence_guard
+        AFTER INSERT ON payment_refund_events
+        BEGIN INSERT INTO payment_evidence_guard(refund_id, created_at)
+          VALUES(NEW.id, COALESCE(NEW.created_at, CURRENT_TIMESTAMP)); END`);
+      await run(db, `CREATE TRIGGER IF NOT EXISTS payment_reconciliations_evidence_guard
+        AFTER INSERT ON payment_reconciliations
+        BEGIN INSERT INTO payment_evidence_guard(reconciliation_id, created_at)
+          VALUES(NEW.id, COALESCE(NEW.created_at, CURRENT_TIMESTAMP)); END`);
+
+      // 8. Strict reservation backfill. Migration 20 used Number() coercion, which
+      // accepted JSON booleans and numeric strings. Recompute only downward from
+      // real JSON integers: a malformed value can no longer inflate reserved stock,
+      // and available stock is never changed or fabricated.
+      const strictReservationRows = await all(db, `
+        WITH active_items AS (
+          SELECT
+            CASE
+              WHEN json_type(item.value,'$.productId') = 'integer' THEN json_extract(item.value,'$.productId')
+              WHEN json_type(item.value,'$.id') = 'integer' THEN json_extract(item.value,'$.id')
+              ELSE NULL
+            END AS product_id,
+            CASE
+              WHEN json_type(item.value,'$.qty') = 'integer' THEN json_extract(item.value,'$.qty')
+              WHEN json_type(item.value,'$.quantity') = 'integer' THEN json_extract(item.value,'$.quantity')
+              ELSE NULL
+            END AS qty
+          FROM orders o
+          JOIN json_each(CASE WHEN json_valid(o.items) THEN
+            CASE WHEN json_type(o.items)='object' THEN COALESCE(json_extract(o.items,'$.items'),'[]') ELSE o.items END
+            ELSE '[]' END) item
+          WHERE o.inventory_reserved = 1
+            AND o.status = 'pending_payment'
+            AND o.payment_status = 'pending'
+            AND o.legacy = 0
+            AND o.reservation_expires_at IS NOT NULL
+        )
+        SELECT product_id, SUM(qty) AS qty
+        FROM active_items
+        WHERE product_id IS NOT NULL
+          AND typeof(product_id) = 'integer'
+          AND product_id BETWEEN 1 AND 9007199254740991
+          AND typeof(qty) = 'integer'
+          AND qty BETWEEN 1 AND 9007199254740991
+        GROUP BY product_id
+      `);
+      for (const row of strictReservationRows) {
+        const productId = Number(row.product_id);
+        const reserved = Number(row.qty);
+        if (!Number.isSafeInteger(productId) || productId < 1) continue;
+        if (!Number.isSafeInteger(reserved) || reserved < 0) {
+          throw new Error(`Unable to strictly backfill reserved quantity for product ${productId}`);
+        }
+        await run(db, "UPDATE products SET reserved_quantity = ? WHERE id = ? AND reserved_quantity > ?", [reserved, productId, reserved]);
+      }
+
+      // 9. Hard-delete protection for products carrying live reservations. The
+      // application also checks this before deleting; the trigger is the backstop.
+      await run(db, `CREATE TRIGGER IF NOT EXISTS products_no_delete_with_active_reservation
+        BEFORE DELETE ON products
+        WHEN OLD.reserved_quantity > 0
+          OR EXISTS (
+            SELECT 1 FROM orders o
+            WHERE o.inventory_reserved = 1
+              AND o.status = 'pending_payment'
+              AND o.payment_status = 'pending'
+              AND o.legacy = 0
+              AND EXISTS (
+                SELECT 1
+                FROM json_each(CASE WHEN json_valid(o.items) THEN
+                  CASE WHEN json_type(o.items)='object' THEN COALESCE(json_extract(o.items,'$.items'),'[]') ELSE o.items END
+                  ELSE '[]' END) item
+                WHERE (json_type(item.value,'$.productId') = 'integer' AND json_extract(item.value,'$.productId') = OLD.id)
+                   OR (json_type(item.value,'$.id') = 'integer' AND json_extract(item.value,'$.id') = OLD.id)
+              )
+          )
+        BEGIN
+          SELECT RAISE(ABORT, 'product has an active reservation and cannot be deleted');
+        END`);
+
+      await run(db, "INSERT INTO schema_migrations(version, name) VALUES(21, 'durable-payment-ingestion-and-financial-identity')");
+    }
+
+    if (!versions.has(22)) {
+      // Provider references are not present on every event. Rebuild only the
+      // ingestion registry so verified intent-bound captures can retain a NULL
+      // reference; preserve all historical rows and their IDs. Child evidence
+      // foreign keys are deferred until the replacement parent has its original
+      // name and keys again.
+      await run(db, "PRAGMA defer_foreign_keys=ON");
+      await run(db, "DROP TRIGGER IF EXISTS payment_event_ingestions_no_update");
+      await run(db, "DROP TRIGGER IF EXISTS payment_event_ingestions_no_delete");
+      await run(db, "DROP TRIGGER IF EXISTS payment_event_ingestions_evidence_guard");
+      await run(db, "DROP TRIGGER IF EXISTS payment_events_identity_guard");
+      await run(db, "DROP TRIGGER IF EXISTS unmatched_payment_events_identity_guard");
+      await run(db, `CREATE TABLE payment_event_ingestions_m12 (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        provider TEXT NOT NULL,
+        provider_event_id TEXT NOT NULL,
+        event_type TEXT NOT NULL,
+        amount_minor INTEGER,
+        currency TEXT,
+        provider_payment_intent_id TEXT,
+        provider_payment_reference TEXT,
+        order_id INTEGER,
+        verified_at TEXT,
+        received_at TEXT NOT NULL,
+        legacy_evidence INTEGER NOT NULL DEFAULT 0 CHECK (legacy_evidence IN (0,1)),
+        source TEXT NOT NULL DEFAULT 'payment_seam',
+        created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        CHECK (provider=lower(trim(provider)) AND provider<>''),
+        CHECK (trim(provider_event_id)<>'' AND length(provider_event_id)<=200),
+        CHECK (legacy_evidence=1 OR (
+          typeof(amount_minor)='integer' AND amount_minor BETWEEN 1 AND 9007199254740991
+          AND currency IS NOT NULL AND length(currency)=3 AND currency=upper(currency)
+          AND provider_payment_intent_id IS NOT NULL AND trim(provider_payment_intent_id)<>''
+          AND (provider_payment_reference IS NULL OR trim(provider_payment_reference)<>'')
+          AND verified_at IS NOT NULL
+        )),
+        UNIQUE(provider,provider_event_id)
+      )`);
+      await run(db, `INSERT INTO payment_event_ingestions_m12(id,provider,provider_event_id,event_type,amount_minor,currency,provider_payment_intent_id,provider_payment_reference,order_id,verified_at,received_at,legacy_evidence,source,created_at)
+        SELECT id,provider,provider_event_id,event_type,amount_minor,currency,provider_payment_intent_id,provider_payment_reference,order_id,verified_at,received_at,legacy_evidence,source,created_at FROM payment_event_ingestions`);
+      await run(db, "DROP TABLE payment_event_ingestions");
+      await run(db, "ALTER TABLE payment_event_ingestions_m12 RENAME TO payment_event_ingestions");
+      await run(db, "CREATE INDEX idx_payment_ingestions_order ON payment_event_ingestions(order_id,received_at DESC,id DESC)");
+      await run(db, "CREATE INDEX idx_payment_ingestions_received ON payment_event_ingestions(received_at DESC,id DESC)");
+      await run(db, "CREATE INDEX idx_payment_ingestions_reconciliation ON payment_event_ingestions(legacy_evidence,received_at DESC,id DESC)");
+      await run(db, `CREATE TRIGGER payment_event_ingestions_no_update BEFORE UPDATE ON payment_event_ingestions
+        BEGIN SELECT RAISE(ABORT,'payment event ingestion evidence is append-only: UPDATE is not allowed'); END`);
+      await run(db, `CREATE TRIGGER payment_event_ingestions_no_delete BEFORE DELETE ON payment_event_ingestions
+        BEGIN SELECT RAISE(ABORT,'payment event ingestion evidence is append-only: DELETE is not allowed'); END`);
+      await run(db, `CREATE TRIGGER payment_event_ingestions_evidence_guard AFTER INSERT ON payment_event_ingestions
+        BEGIN INSERT INTO payment_evidence_guard(ingestion_id,created_at) VALUES(NEW.id,COALESCE(NEW.created_at,CURRENT_TIMESTAMP)); END`);
+      await run(db, `CREATE TRIGGER payment_events_identity_guard BEFORE INSERT ON payment_events
+        WHEN NOT EXISTS(SELECT 1 FROM payment_event_ingestions i WHERE i.provider=lower(trim(NEW.provider)) AND i.provider_event_id=NEW.provider_event_id)
+          OR EXISTS(SELECT 1 FROM payment_events p WHERE lower(trim(p.provider))=lower(trim(NEW.provider)) AND p.provider_event_id=NEW.provider_event_id)
+          OR EXISTS(SELECT 1 FROM unmatched_payment_events u WHERE lower(trim(u.provider))=lower(trim(NEW.provider)) AND u.provider_event_id=NEW.provider_event_id)
+        BEGIN SELECT RAISE(ABORT,'payment event identity was not ingested or is already recorded'); END`);
+      await run(db, `CREATE TRIGGER unmatched_payment_events_identity_guard BEFORE INSERT ON unmatched_payment_events
+        WHEN NOT EXISTS(SELECT 1 FROM payment_event_ingestions i WHERE i.provider=lower(trim(NEW.provider)) AND i.provider_event_id=NEW.provider_event_id)
+          OR EXISTS(SELECT 1 FROM payment_events p WHERE lower(trim(p.provider))=lower(trim(NEW.provider)) AND p.provider_event_id=NEW.provider_event_id)
+          OR EXISTS(SELECT 1 FROM unmatched_payment_events u WHERE lower(trim(u.provider))=lower(trim(NEW.provider)) AND u.provider_event_id=NEW.provider_event_id)
+        BEGIN SELECT RAISE(ABORT,'payment event identity was not ingested or is already recorded'); END`);
+      // The unmatched mirror uses an empty string for an unavailable reference
+      // because its legacy v20 column is NOT NULL. The authoritative ingestion
+      // record retains NULL, so original evidence remains unambiguous.
+      await run(db, "DROP TRIGGER IF EXISTS payment_events_validate_insert");
+      await run(db, `CREATE TRIGGER payment_events_validate_insert BEFORE INSERT ON payment_events
+        WHEN NEW.amount_minor IS NULL OR typeof(NEW.amount_minor)<>'integer' OR NEW.amount_minor<1 OR NEW.amount_minor>9007199254740991
+          OR NEW.currency IS NULL OR NEW.currency NOT GLOB '[A-Z][A-Z][A-Z]'
+          OR NEW.provider_payment_intent_id IS NULL OR trim(NEW.provider_payment_intent_id)=''
+          OR (NEW.provider_payment_reference IS NOT NULL AND trim(NEW.provider_payment_reference)='')
+        BEGIN SELECT RAISE(ABORT,'payment events require a safe integer amount, currency and provider payment intent'); END`);
+      await run(db, "DROP TRIGGER IF EXISTS unmatched_payment_events_validate_insert");
+      await run(db, `CREATE TRIGGER unmatched_payment_events_validate_insert BEFORE INSERT ON unmatched_payment_events
+        WHEN NEW.amount_minor IS NULL OR typeof(NEW.amount_minor)<>'integer' OR NEW.amount_minor<1 OR NEW.amount_minor>9007199254740991
+          OR NEW.currency IS NULL OR NEW.currency NOT GLOB '[A-Z][A-Z][A-Z]'
+          OR NEW.provider_payment_intent_id IS NULL OR trim(NEW.provider_payment_intent_id)=''
+          OR trim(NEW.provider_payment_reference)=''
+        BEGIN SELECT RAISE(ABORT,'unmatched payment events require a safe integer amount, currency and provider payment intent'); END`);
+      // Close SQLite's REPLACE conflict-action escape hatch. BEFORE INSERT
+      // guards fire before REPLACE is allowed to delete a conflicting row; the
+      // foreign-key evidence guard remains a second independent line of defence.
+      await run(db, "CREATE UNIQUE INDEX IF NOT EXISTS idx_payment_intents_one_per_order ON payment_provider_intents(provider,order_id)");
+      await run(db, "CREATE UNIQUE INDEX IF NOT EXISTS idx_payment_event_ingestion_matched ON payment_events(ingestion_id) WHERE ingestion_id IS NOT NULL");
+      await run(db, "CREATE UNIQUE INDEX IF NOT EXISTS idx_payment_event_ingestion_unmatched ON unmatched_payment_events(ingestion_id) WHERE ingestion_id IS NOT NULL");
+      // Recompute the safe upper bound for each active reservation using only
+      // actual JSON integers. Migration 20's coercive pass may have accepted
+      // booleans or numeric strings; this correction only reduces reservations
+      // and never changes available stock or invents a historical reservation.
+      await run(db, `WITH valid_lines AS (
+        SELECT
+          CASE WHEN json_type(item.value,'$.productId')='integer' THEN json_extract(item.value,'$.productId')
+               WHEN json_type(item.value,'$.id')='integer' THEN json_extract(item.value,'$.id') ELSE NULL END AS product_id,
+          CASE WHEN json_type(item.value,'$.qty')='integer' THEN json_extract(item.value,'$.qty')
+               WHEN json_type(item.value,'$.quantity')='integer' THEN json_extract(item.value,'$.quantity') ELSE NULL END AS qty
+        FROM orders o JOIN json_each(CASE WHEN json_valid(o.items) THEN
+          CASE WHEN json_type(o.items)='object' THEN COALESCE(json_extract(o.items,'$.items'),'[]') ELSE o.items END
+          ELSE '[]' END) item
+        WHERE o.inventory_reserved=1 AND o.status='pending_payment' AND o.payment_status='pending' AND o.legacy=0 AND o.reservation_expires_at IS NOT NULL
+      ), safe_totals AS (
+        SELECT product_id,SUM(qty) AS qty FROM valid_lines
+        WHERE typeof(product_id)='integer' AND product_id BETWEEN 1 AND 9007199254740991
+          AND typeof(qty)='integer' AND qty BETWEEN 1 AND 9007199254740991
+        GROUP BY product_id
+      )
+      UPDATE products SET reserved_quantity=MIN(reserved_quantity,COALESCE((SELECT qty FROM safe_totals WHERE safe_totals.product_id=products.id),0))
+      WHERE reserved_quantity>COALESCE((SELECT qty FROM safe_totals WHERE safe_totals.product_id=products.id),0)`);
+      await run(db, `CREATE TRIGGER IF NOT EXISTS payment_event_ingestions_no_replace
+        BEFORE INSERT ON payment_event_ingestions
+        WHEN EXISTS(SELECT 1 FROM payment_event_ingestions WHERE id=NEW.id OR (provider=NEW.provider AND provider_event_id=NEW.provider_event_id))
+        BEGIN SELECT RAISE(ABORT,'payment event ingestion identity is immutable'); END`);
+      await run(db, `CREATE TRIGGER IF NOT EXISTS payment_events_no_replace
+        BEFORE INSERT ON payment_events
+        WHEN EXISTS(SELECT 1 FROM payment_events WHERE id=NEW.id OR (provider=NEW.provider AND provider_event_id=NEW.provider_event_id))
+        BEGIN SELECT RAISE(ABORT,'payment event identity is immutable'); END`);
+      await run(db, `CREATE TRIGGER IF NOT EXISTS unmatched_payment_events_no_replace
+        BEFORE INSERT ON unmatched_payment_events
+        WHEN EXISTS(SELECT 1 FROM unmatched_payment_events WHERE id=NEW.id OR (provider=NEW.provider AND provider_event_id=NEW.provider_event_id))
+        BEGIN SELECT RAISE(ABORT,'unmatched payment event identity is immutable'); END`);
+      await run(db, `CREATE TRIGGER IF NOT EXISTS payment_event_outcomes_no_replace
+        BEFORE INSERT ON payment_event_processing_outcomes
+        WHEN EXISTS(SELECT 1 FROM payment_event_processing_outcomes WHERE id=NEW.id)
+        BEGIN SELECT RAISE(ABORT,'payment processing outcome identity is immutable'); END`);
+      await run(db, `CREATE TRIGGER IF NOT EXISTS payment_intents_no_replace
+        BEFORE INSERT ON payment_provider_intents
+        WHEN EXISTS(SELECT 1 FROM payment_provider_intents WHERE id=NEW.id OR (provider=NEW.provider AND provider_payment_intent_id=NEW.provider_payment_intent_id) OR (provider=NEW.provider AND NEW.provider_payment_reference IS NOT NULL AND provider_payment_reference=NEW.provider_payment_reference))
+        BEGIN SELECT RAISE(ABORT,'payment intent identity is immutable'); END`);
+      await run(db, `CREATE TRIGGER IF NOT EXISTS payment_refunds_no_replace
+        BEFORE INSERT ON payment_refund_events
+        WHEN EXISTS(SELECT 1 FROM payment_refund_events WHERE id=NEW.id OR ingestion_id=NEW.ingestion_id)
+        BEGIN SELECT RAISE(ABORT,'payment refund identity is immutable'); END`);
+      await run(db, `CREATE TRIGGER IF NOT EXISTS payment_reconciliations_no_replace
+        BEFORE INSERT ON payment_reconciliations
+        WHEN EXISTS(SELECT 1 FROM payment_reconciliations WHERE id=NEW.id)
+        BEGIN SELECT RAISE(ABORT,'payment reconciliation identity is immutable'); END`);
+      await run(db, `CREATE TRIGGER IF NOT EXISTS inventory_reconciliation_no_replace
+        BEFORE INSERT ON inventory_reconciliation_events
+        WHEN EXISTS(SELECT 1 FROM inventory_reconciliation_events WHERE id=NEW.id)
+        BEGIN SELECT RAISE(ABORT,'inventory reconciliation identity is immutable'); END`);
+      await run(db, `CREATE TRIGGER IF NOT EXISTS payment_evidence_guard_no_replace
+        BEFORE INSERT ON payment_evidence_guard
+        WHEN EXISTS(SELECT 1 FROM payment_evidence_guard WHERE id=NEW.id
+          OR (NEW.payment_event_id IS NOT NULL AND payment_event_id=NEW.payment_event_id)
+          OR (NEW.unmatched_event_id IS NOT NULL AND unmatched_event_id=NEW.unmatched_event_id)
+          OR (NEW.ingestion_id IS NOT NULL AND ingestion_id=NEW.ingestion_id)
+          OR (NEW.outcome_id IS NOT NULL AND outcome_id=NEW.outcome_id)
+          OR (NEW.intent_id IS NOT NULL AND intent_id=NEW.intent_id)
+          OR (NEW.refund_id IS NOT NULL AND refund_id=NEW.refund_id)
+          OR (NEW.reconciliation_id IS NOT NULL AND reconciliation_id=NEW.reconciliation_id))
+        BEGIN SELECT RAISE(ABORT,'financial evidence guard identity is immutable'); END`);
+      await run(db, `CREATE TRIGGER IF NOT EXISTS orders_no_delete_with_unresolved_payment_event
+        BEFORE DELETE ON orders
+        WHEN EXISTS(SELECT 1 FROM payment_event_ingestions i WHERE i.order_id=OLD.id
+          AND NOT EXISTS(SELECT 1 FROM payment_reconciliations r WHERE r.ingestion_id=i.id AND r.decision IN ('dismissed','rejected')))
+        BEGIN SELECT RAISE(ABORT,'order has unresolved payment-event evidence'); END`);
+      await run(db, `CREATE TRIGGER IF NOT EXISTS products_no_delete_with_order_reference
+        BEFORE DELETE ON products
+        WHEN EXISTS(SELECT 1 FROM orders o
+          JOIN json_each(CASE WHEN json_valid(o.items) THEN CASE WHEN json_type(o.items)='object' THEN COALESCE(json_extract(o.items,'$.items'),'[]') ELSE o.items END ELSE '[]' END) item
+          WHERE (json_type(item.value,'$.productId')='integer' AND json_extract(item.value,'$.productId')=OLD.id)
+             OR (json_type(item.value,'$.id')='integer' AND json_extract(item.value,'$.id')=OLD.id))
+        BEGIN SELECT RAISE(ABORT,'product is referenced by order history and cannot be deleted'); END`);
+      await run(db, "INSERT INTO schema_migrations(version,name) VALUES(22,'payment-evidence-replace-guards-and-order-reference-protection')");
     }
 
     await run(db, "COMMIT");

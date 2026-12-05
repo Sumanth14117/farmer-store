@@ -104,6 +104,9 @@ test("auth, authorization, product, checkout, ownership, and review API integrat
   assert.equal((await request(`/orders/${placed.data.order.id}`, { token: secondSignup.data.accessToken })).response.status, 404);
   assert.equal((await request("/orders", { token: secondSignup.data.accessToken })).data.orders.length, 0);
 
+  // Verified-purchase eligibility (M1.1.3): reviews require a paid, confirmed order.
+  // The payment seam is server-internal; this fixture mirrors a verified provider callback.
+  await run(db, "UPDATE orders SET status='confirmed', payment_status='paid', paid_at=CURRENT_TIMESTAMP, inventory_reserved=0, reservation_expires_at=NULL WHERE id=?", [placed.data.order.id]);
   assert.equal((await request(`/products/${productId}/reviews`, { token: userToken, method: "POST", body: { rating: 9, review: "Too high" } })).response.status, 400);
   assert.equal((await request("/products/999999/reviews", { token: userToken, method: "POST", body: { rating: 5, review: "Unknown item" } })).response.status, 404);
   const review = await request(`/products/${productId}/reviews`, { token: userToken, method: "POST", body: { rating: 5, review: "Excellent quality" } });

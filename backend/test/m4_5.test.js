@@ -89,6 +89,12 @@ async function order(token, productIds, idempotencyKey) {
   });
 }
 
+// Reviews now require a paid, confirmed order (M1.1.3 order lifecycle). This fixture
+// mirrors what the internal, provider-verified payment seam applies.
+async function markPaid(orderId) {
+  await run(database, "UPDATE orders SET status='confirmed', payment_status='paid', paid_at=CURRENT_TIMESTAMP, inventory_reserved=0, reservation_expires_at=NULL WHERE id=?", [orderId]);
+}
+
 async function withProxyApp(trustProxy, runChecks) {
   const app = createApp({
     database,
@@ -153,16 +159,20 @@ test("reviews are order-backed: only a customer's own order authorizes a review"
   assert.equal((await request(`/products/${productId}/reviews`, { token: farmer.accessToken, method: "POST", body: { rating: 5, review: "Farmer review attempt" } })).response.status, 403);
   const notOrdered = await request(`/products/${productId}/reviews`, { token: first.accessToken, method: "POST", body: { rating: 5, review: "I never ordered this" } });
   assert.equal(notOrdered.response.status, 403);
-  assert.match(notOrdered.data.error, /placed an order/);
+  assert.match(notOrdered.data.error, /paid and confirmed order/);
 
-  assert.equal((await order(first.accessToken, [productId])).response.status, 201);
+  const firstOrder = await order(first.accessToken, [productId]);
+  assert.equal(firstOrder.response.status, 201);
+  await markPaid(firstOrder.data.order.id);
   assert.equal((await request(`/products/${productId}/reviews`, { token: first.accessToken, method: "POST", body: { rating: 4, review: "Ordered and happy" } })).response.status, 201);
   assert.equal((await request(`/products/${productId}/reviews`, { token: first.accessToken, method: "POST", body: { rating: 5, review: "Duplicate attempt" } })).response.status, 409);
 
   // Another customer's order must not authorize this customer, and the reviewing customer's
   // order must not authorize anybody else.
   assert.equal((await request(`/products/${productId}/reviews`, { token: second.accessToken, method: "POST", body: { rating: 5, review: "Borrowed order attempt" } })).response.status, 403);
-  assert.equal((await order(second.accessToken, [productId])).response.status, 201);
+  const secondOrder = await order(second.accessToken, [productId]);
+  assert.equal(secondOrder.response.status, 201);
+  await markPaid(secondOrder.data.order.id);
   assert.equal((await request(`/products/${productId}/reviews`, { token: second.accessToken, method: "POST", body: { rating: 5, review: "Second buyer review" } })).response.status, 201);
 
   const list = await request(`/products/${productId}/reviews`);
@@ -181,7 +191,9 @@ test("the database rejects duplicate reviews even when the application check rac
   const farmer = await makeFarmer("Concurrent Farmer");
   const productId = await approve(await createProduct(farmer.accessToken, "Concurrent Review Pumpkin"));
   const buyer = await signup("Concurrent Buyer", "m45-concurrent");
-  assert.equal((await order(buyer.accessToken, [productId])).response.status, 201);
+  const concurrentOrder = await order(buyer.accessToken, [productId]);
+  assert.equal(concurrentOrder.response.status, 201);
+  await markPaid(concurrentOrder.data.order.id);
 
   const body = { rating: 5, review: "Concurrent submission probe" };
   const results = await Promise.all([
@@ -337,7 +349,9 @@ test("review submissions are limited per customer and isolated per account", asy
   const products = [];
   for (let index = 1; index <= 4; index += 1) products.push(await approve(await createProduct(farmer.accessToken, `Review Limit Product ${index}`)));
   const buyer = await signup("Review Limit Buyer", "m45-review-limit");
-  assert.equal((await order(buyer.accessToken, products)).response.status, 201);
+  const buyerOrder = await order(buyer.accessToken, products);
+  assert.equal(buyerOrder.response.status, 201);
+  await markPaid(buyerOrder.data.order.id);
 
   for (const productId of products.slice(0, 3)) {
     assert.equal((await request(`/products/${productId}/reviews`, { token: buyer.accessToken, method: "POST", body: { rating: 5, review: "Within the review budget" } })).response.status, 201);
@@ -347,6 +361,8 @@ test("review submissions are limited per customer and isolated per account", asy
   assert.ok(limited.response.headers.get("retry-after"));
 
   const otherBuyer = await signup("Other Review Buyer", "m45-review-other");
-  assert.equal((await order(otherBuyer.accessToken, [products[3]])).response.status, 201);
+  const otherOrder = await order(otherBuyer.accessToken, [products[3]]);
+  assert.equal(otherOrder.response.status, 201);
+  await markPaid(otherOrder.data.order.id);
   assert.equal((await request(`/products/${products[3]}/reviews`, { token: otherBuyer.accessToken, method: "POST", body: { rating: 4, review: "Independent review budget" } })).response.status, 201);
 });

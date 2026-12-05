@@ -36,10 +36,21 @@ function makeProduct(row) {
     license_name: row.primary_image_license_name || null,
     license_url: row.primary_image_license_url || null
   } : safeLegacy ? { url: safeLegacy, source_type: "legacy" } : null;
+  const availableQuantity = Number(row.quantity || 0);
+  const reservedQuantity = Number(row.reserved_quantity || 0);
   return { id: row.id, name: row.name, description: row.description || "", price: Number(row.price_minor ?? Math.round(Number(row.price) * 100)) / 100,
-    location: row.location || "", image, unit: row.unit || "kg", quantity: Number(row.quantity || 0), available: Boolean(row.available),
+    location: row.location || "", image, unit: row.unit || "kg", quantity: availableQuantity,
+    reserved_quantity: reservedQuantity, on_hand_quantity: availableQuantity + reservedQuantity,
+    auto_sold_out: Boolean(row.auto_sold_out), available: Boolean(row.available),
     category: row.category_name || null, category_id: row.category_id || null, farmer_name: row.farmer_name || null,
     attributes: parseJson(row.attributes_json || "{}", {}), primary_image: primaryImage };
+}
+function makePublicProduct(row) {
+  const product = makeProduct(row);
+  delete product.reserved_quantity;
+  delete product.on_hand_quantity;
+  delete product.auto_sold_out;
+  return product;
 }
 const SNAPSHOT_FIELDS = ["id", "name", "description", "price", "price_minor", "location", "category_id", "attributes_json", "unit", "quantity", "harvest_date", "available", "approval_status", "archived_at", "primary_image_id", "primary_external_image_id"];
 function productContentVersion(product, images) {
@@ -203,10 +214,10 @@ function createProductRouter({ db, auth }) {
       pi.image_url AS primary_external_image_url,pi.provider AS primary_external_provider,pi.source_url AS primary_external_source_url,pi.creator AS primary_external_creator,
       pi.attribution_text AS primary_external_attribution_text,pi.attribution_url AS primary_external_attribution_url,
       pi.license_name AS primary_external_license_name,pi.license_url AS primary_external_license_url,
-      CASE WHEN p.owner_user_id IS NULL THEN NULL ELSE COALESCE(NULLIF(a.farm_name,''),u.name) END AS farmer_name ${base} ORDER BY ${order} LIMIT ? OFFSET ?`, [...params,limit,offset]); const products=rows.map(makeProduct); if(Object.keys(req.query).length===0)return res.json(products); return res.json({products,total,limit,offset}); }
+      CASE WHEN p.owner_user_id IS NULL THEN NULL ELSE COALESCE(NULLIF(a.farm_name,''),u.name) END AS farmer_name ${base} ORDER BY ${order} LIMIT ? OFFSET ?`, [...params,limit,offset]); const products=rows.map(makePublicProduct); if(Object.keys(req.query).length===0)return res.json(products); return res.json({products,total,limit,offset}); }
     catch { return res.status(500).json({ error: "Unable to load products" }); }
   });
-  router.get("/:id", async (req,res,next)=>{if(req.params.id==="mine")return next();const id=Number(req.params.id);if(!Number.isSafeInteger(id)||id<1)return res.status(400).json({error:"Invalid product ID"});try{const row=await get(db,`SELECT p.*,c.name AS category_name,im.storage_key AS primary_storage_key,im.source_type AS primary_image_source_type,im.rights_status AS primary_image_rights_status,im.rights_attribution_text AS primary_image_attribution_text,im.rights_attribution_url AS primary_image_attribution_url,im.rights_license_name AS primary_image_license_name,im.rights_license_url AS primary_image_license_url,pi.image_url AS primary_external_image_url,pi.provider AS primary_external_provider,pi.source_url AS primary_external_source_url,pi.creator AS primary_external_creator,pi.attribution_text AS primary_external_attribution_text,pi.attribution_url AS primary_external_attribution_url,pi.license_name AS primary_external_license_name,pi.license_url AS primary_external_license_url,CASE WHEN p.owner_user_id IS NULL THEN NULL ELSE COALESCE(NULLIF(a.farm_name,''),u.name) END AS farmer_name FROM products p LEFT JOIN product_categories c ON c.id=p.category_id LEFT JOIN product_images im ON im.id=p.primary_image_id AND im.product_id=p.id AND ${publicImageRightsPredicate("im.rights_status")} LEFT JOIN provider_images pi ON pi.id=p.primary_external_image_id AND pi.product_id=p.id LEFT JOIN users u ON u.id=p.owner_user_id LEFT JOIN farmer_applications a ON a.user_id=u.id WHERE p.id=? AND ${PUBLIC_PRODUCT_PREDICATE}`,[id]);if(!row)return res.status(404).json({error:"Product not found"});const uploads=await all(db,`SELECT id,'upload' AS source_type,storage_key,mime_type,file_size,sort_order,rights_status,rights_attribution_text,rights_attribution_url,rights_license_name,rights_license_url,CASE WHEN id=? THEN 1 ELSE 0 END AS is_primary FROM product_images WHERE product_id=? AND ${publicImageRightsPredicate()} AND (id=? OR NOT EXISTS (SELECT 1 FROM image_rights_events e WHERE e.product_image_id=product_images.id AND COALESCE(json_extract(e.after_json,'$.superseded'),0)=1)) ORDER BY sort_order,id`,[row.primary_image_id,id,row.primary_image_id]);const providerImages=await all(db,"SELECT id,'provider' AS source_type,image_url,provider,provider_asset_id,source_url,creator,attribution_text,attribution_url,license_name,license_url,sort_order,CASE WHEN id=? THEN 1 ELSE 0 END AS is_primary FROM provider_images WHERE product_id=? ORDER BY sort_order,id",[row.primary_external_image_id,id]);return res.json({product:{...makeProduct(row),category_attribute_schema:await effectiveAttributeSchema(db,row.category_id),images:[...uploads,...providerImages].sort((a,b)=>a.sort_order-b.sort_order||a.id-b.id)}});}catch{return res.status(500).json({error:"Unable to load product"});}});
+  router.get("/:id", async (req,res,next)=>{if(req.params.id==="mine")return next();const id=Number(req.params.id);if(!Number.isSafeInteger(id)||id<1)return res.status(400).json({error:"Invalid product ID"});try{const row=await get(db,`SELECT p.*,c.name AS category_name,im.storage_key AS primary_storage_key,im.source_type AS primary_image_source_type,im.rights_status AS primary_image_rights_status,im.rights_attribution_text AS primary_image_attribution_text,im.rights_attribution_url AS primary_image_attribution_url,im.rights_license_name AS primary_image_license_name,im.rights_license_url AS primary_image_license_url,pi.image_url AS primary_external_image_url,pi.provider AS primary_external_provider,pi.source_url AS primary_external_source_url,pi.creator AS primary_external_creator,pi.attribution_text AS primary_external_attribution_text,pi.attribution_url AS primary_external_attribution_url,pi.license_name AS primary_external_license_name,pi.license_url AS primary_external_license_url,CASE WHEN p.owner_user_id IS NULL THEN NULL ELSE COALESCE(NULLIF(a.farm_name,''),u.name) END AS farmer_name FROM products p LEFT JOIN product_categories c ON c.id=p.category_id LEFT JOIN product_images im ON im.id=p.primary_image_id AND im.product_id=p.id AND ${publicImageRightsPredicate("im.rights_status")} LEFT JOIN provider_images pi ON pi.id=p.primary_external_image_id AND pi.product_id=p.id LEFT JOIN users u ON u.id=p.owner_user_id LEFT JOIN farmer_applications a ON a.user_id=u.id WHERE p.id=? AND ${PUBLIC_PRODUCT_PREDICATE}`,[id]);if(!row)return res.status(404).json({error:"Product not found"});const uploads=await all(db,`SELECT id,'upload' AS source_type,storage_key,mime_type,file_size,sort_order,rights_status,rights_attribution_text,rights_attribution_url,rights_license_name,rights_license_url,CASE WHEN id=? THEN 1 ELSE 0 END AS is_primary FROM product_images WHERE product_id=? AND ${publicImageRightsPredicate()} AND (id=? OR NOT EXISTS (SELECT 1 FROM image_rights_events e WHERE e.product_image_id=product_images.id AND COALESCE(json_extract(e.after_json,'$.superseded'),0)=1)) ORDER BY sort_order,id`,[row.primary_image_id,id,row.primary_image_id]);const providerImages=await all(db,"SELECT id,'provider' AS source_type,image_url,provider,provider_asset_id,source_url,creator,attribution_text,attribution_url,license_name,license_url,sort_order,CASE WHEN id=? THEN 1 ELSE 0 END AS is_primary FROM provider_images WHERE product_id=? ORDER BY sort_order,id",[row.primary_external_image_id,id]);return res.json({product:{...makePublicProduct(row),category_attribute_schema:await effectiveAttributeSchema(db,row.category_id),images:[...uploads,...providerImages].sort((a,b)=>a.sort_order-b.sort_order||a.id-b.id)}});}catch{return res.status(500).json({error:"Unable to load product"});}});
 
   // Retired in M4: this legacy path created ownerless listings that bypassed moderation
   // and inventory. Creation now goes through the farmer workflow so every listing is
@@ -268,9 +279,39 @@ function createProductRouter({ db, auth }) {
     if (!Object.keys(p).length) return res.status(400).json({ error: "Provide fields to update" });
     try {
       const outcome = await transaction(db, async () => {
-        const existing = await get(db, "SELECT id,approval_status,quantity,category_id,attributes_json,updated_at FROM products WHERE id=? AND owner_user_id=? AND archived_at IS NULL", [id, req.user.id]);
+        const existing = await get(db, "SELECT id,approval_status,quantity,reserved_quantity,available,auto_sold_out,category_id,attributes_json,updated_at FROM products WHERE id=? AND owner_user_id=? AND archived_at IS NULL", [id, req.user.id]);
         if (!existing) return { status: 404, error: "Product not found" };
-        if (p.available === 1 && (p.quantity === undefined ? Number(existing.quantity) <= 0 : Number(p.quantity) <= 0)) return { status: 400, error: "Set a positive quantity before marking the product available" };
+        // The farmer supplies physical/on-hand stock. Available stock is what
+        // remains after the units already committed to live unpaid reservations
+        // are deducted. An edit that would erase reserved stock is rejected
+        // rather than producing negative availability or over-restoring later.
+        const hasQuantity = Object.hasOwn(p, "quantity");
+        const availabilityExplicit = Object.hasOwn(req.body || {}, "available");
+        const requestedOnHand = hasQuantity ? Number(p.quantity) : null;
+        const alreadyReserved = Number(existing.reserved_quantity) || 0;
+        let availableQuantity = Number(existing.quantity) || 0;
+        let autoSoldOut;
+        if (hasQuantity) {
+          if (requestedOnHand < alreadyReserved) return { status: 400, error: "Quantity cannot be less than the stock already reserved by unpaid orders" };
+          availableQuantity = requestedOnHand - alreadyReserved;
+          p.quantity = availableQuantity;
+          if (requestedOnHand === 0 && !availabilityExplicit) {
+            // A farmer explicitly declaring zero physical stock is an
+            // intentional unavailability, not an automatic sold-out state.
+            p.available = 0;
+            autoSoldOut = 0;
+          } else if (availableQuantity > 0 && Number(existing.auto_sold_out) === 1 && Number(existing.available) === 0 && !availabilityExplicit) {
+            // Restocking a listing that checkout had automatically sold out may
+            // safely clear the automatic marker. A manually disabled listing is
+            // left disabled (its auto marker is already 0).
+            p.available = 1;
+            autoSoldOut = 0;
+          } else if (availableQuantity > 0 && Number(existing.auto_sold_out) === 1) {
+            autoSoldOut = 0;
+          }
+        }
+        if (availabilityExplicit) autoSoldOut = 0;
+        if (availabilityExplicit && p.available === 1 && availableQuantity <= 0) return { status: 400, error: "Set a positive quantity before marking the product available" };
         const categoryId = Object.hasOwn(p, "category_id") ? p.category_id : existing.category_id;
         const attributeValues = Object.hasOwn(p, "attributes") ? p.attributes : parseJson(existing.attributes_json || "{}", {});
         const attributes = await validateCategoryAttributes(db, categoryId, attributeValues, {
@@ -297,6 +338,10 @@ function createProductRouter({ db, auth }) {
         // listings keep their current status and reason until an explicit resubmission.
         if (important && existing.approval_status === "approved") {
           assigns.push("approval_status='pending'", "moderation_reason=NULL", "reviewed_by=NULL", "reviewed_at=NULL");
+        }
+        if (autoSoldOut !== undefined) {
+          assigns.push("auto_sold_out=?");
+          params.push(autoSoldOut);
         }
         assigns.push("updated_at=CURRENT_TIMESTAMP");
         // Guarded update: the row must still be in the state read above. A concurrent
@@ -345,7 +390,22 @@ function createProductRouter({ db, auth }) {
       }
       if (outcome.archived) return res.json({ archived: true, message: "Product archived. Its moderation history and audit trail are preserved." });
       return res.status(204).end();
-    } catch {
+    } catch (error) {
+      const message = String(error?.message || "");
+      const code = String(error?.code || "");
+      // Known product-deletion trigger conflicts raised by SQLite. Classify only
+      // these specific, intentional conflicts as HTTP 409; all other database
+      // errors (FK violations, unexpected failures, programming errors) keep
+      // their normal server-error handling instead of being misclassified.
+      const isKnownDeletionConflict =
+        (code === "SQLITE_CONSTRAINT" || code === "SQLITE_CONSTRAINT_TRIGGER" || code === "SQLITE_ERROR")
+        && (message === "product has an active reservation and cannot be deleted"
+            || message === "product is referenced by order history and cannot be deleted"
+            || message.includes("product has an active reservation and cannot be deleted")
+            || message.includes("product is referenced by order history and cannot be deleted"));
+      if (isKnownDeletionConflict) {
+        return res.status(409).json({ error: "Product cannot be permanently deleted because it is associated with an active reservation or historical order." });
+      }
       return res.status(500).json({ error: "Unable to delete product" });
     }
   });

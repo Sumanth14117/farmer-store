@@ -4,13 +4,18 @@ const config = require("./config");
 const { createWriteLimiter } = require("./writeLimits");
 const { PUBLIC_PRODUCT_PREDICATE } = require("./productVisibility");
 
-// Order-backed review eligibility. Orders record that a customer placed an order; the schema
-// has no payment, delivery or completion state, so this only proves an order exists, not that
-// it was fulfilled. Both the current array shape and the legacy { items: [...] } shape are
-// accepted, and only the reviewing customer's own orders can authorize a review.
+// Verified-purchase review eligibility. An order line authorises a review only when the
+// order was actually paid and reached a confirmed or fulfilled fulfilment state. Pending
+// payment, cancelled, expired, failed/refunded and legacy (pre-lifecycle) orders never
+// qualify; legacy orders have no trustworthy payment history and are excluded explicitly.
+// Both the current array shape and the legacy { items: [...] } shape are accepted, and only
+// the reviewing customer's own orders can authorise a review.
 const CUSTOMER_ORDERED_PRODUCT = `SELECT 1 AS found
   FROM orders o
  WHERE o.user_id = ?
+   AND o.legacy = 0
+   AND o.payment_status = 'paid'
+   AND o.status IN ('confirmed','fulfilled')
    AND json_valid(o.items)
    AND EXISTS (
      SELECT 1 FROM json_each(CASE WHEN json_type(o.items) = 'object'
@@ -78,7 +83,7 @@ function createReviewRouter({ db, auth }) {
         return { review: created };
       });
       if (outcome.notFound) return res.status(404).json({ error: "Product not found" });
-      if (outcome.notPurchased) return res.status(403).json({ error: "Only customers who have placed an order for this product may review it" });
+      if (outcome.notPurchased) return res.status(403).json({ error: "Only customers with a paid and confirmed order for this product may review it" });
       if (outcome.duplicate) return res.status(409).json({ error: "You have already reviewed this product" });
       return res.status(201).json({ review: outcome.review });
     } catch {

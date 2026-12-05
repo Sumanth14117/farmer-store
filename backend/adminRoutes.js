@@ -8,6 +8,8 @@ const {
 const {
   requireAdmin
 } = require("./middleware");
+const { statusKey, EXCLUDED_ORDER_STATUSES } = require("./farmerAnalytics");
+const { currencyMinorUnits } = require("./orderLifecycle");
 function publicUser(u) {
   return {
     id: u.id,
@@ -27,16 +29,117 @@ function createAdminRouter({
   auth
 }) {
   const router = express.Router();
+  // Platform statistics. `totalOrders` and `totalItems` are placement counts for
+  // every order ever created. `totalRevenue` (and `realizedRevenue`, its alias) is
+  // realised revenue only: non-legacy orders whose payment is 'paid' and whose
+  // canonical status is not in the analytics deny list. Pending-payment, cancelled,
+  // expired, refunded and legacy orders are reported separately and never summed
+  // into revenue. `placedOrderValue` is the face value of every order placed and is
+  // deliberately NOT revenue.
   router.get("/stats", auth, requireAdmin, async (_req, res) => {
     try {
-      const rows = await all(db, "SELECT id,items,total FROM orders");
+      const rows = await all(db, "SELECT id,items,total,status,payment_status,legacy,currency FROM orders");
+      const excluded = new Set(EXCLUDED_ORDER_STATUSES);
+      // Authoritative refund totals per order from the refund ledger.
+      const refundRows = await all(db, "SELECT order_id, currency, COALESCE(SUM(amount_minor),0) AS amount FROM payment_refund_events GROUP BY order_id, currency");
+      const refundsByOrder = new Map();
+      for (const r of refundRows) refundsByOrder.set(Number(r.order_id), (refundsByOrder.get(Number(r.order_id)) || 0) + Number(r.amount || 0));
       let totalItems = 0;
-      for (const row of rows) totalItems += require("./orderRoutes").decodeOrder(row).items.reduce((sum, item) => sum + item.qty, 0);
-      return res.json({
-        totalRevenue: rows.reduce((sum, row) => sum + Number(row.total || 0), 0),
+      // Per-currency minor-unit accumulators (financial aggregation in integer minor units).
+      const currencyMinor = new Map();
+      const stats = {
         totalOrders: rows.length,
-        totalItems
-      });
+        totalItems: 0,
+        totalRevenue: 0,
+        realizedRevenue: 0,
+        grossCapturedRevenue: 0,
+        totalRefunded: 0,
+        netRealizedRevenue: 0,
+        grossCapturedRevenueMinor: 0,
+        totalRefundedMinor: 0,
+        netRealizedRevenueMinor: 0,
+        placedOrderValue: 0,
+        paidOrders: 0,
+        pendingPaymentOrders: 0,
+        confirmedOrders: 0,
+        fulfilledOrders: 0,
+        cancelledOrders: 0,
+        expiredOrders: 0,
+        legacyOrders: 0,
+        nonInrOrders: 0,
+        currency: "INR",
+        currencies: {}
+      };
+      for (const row of rows) {
+        const items = require("./orderRoutes").decodeOrder(row).items;
+        totalItems += items.reduce((sum, item) => sum + item.qty, 0);
+        if (row.currency === "INR") stats.placedOrderValue += Number(row.total || 0);
+        const key = statusKey(row.status);
+        const legacy = Number(row.legacy) === 1;
+        const paid = row.payment_status === "paid";
+        const inr = row.currency === "INR";
+        const currency = String(row.currency || "INR");
+        if (!inr) stats.nonInrOrders += 1;
+        // Lifecycle buckets are mutually exclusive: a legacy order is reported as
+        // legacy only, never also as confirmed/fulfilled from its historical status.
+        if (legacy) stats.legacyOrders += 1;
+        else if (key === "pending payment") stats.pendingPaymentOrders += 1;
+        else if (key === "confirmed") stats.confirmedOrders += 1;
+        else if (key === "fulfilled") stats.fulfilledOrders += 1;
+        else if (key === "canceled") stats.cancelledOrders += 1;
+        else if (key === "expired") stats.expiredOrders += 1;
+        if (paid && !legacy && !excluded.has(key)) {
+          stats.paidOrders += 1;
+          const precision = currencyMinorUnits(currency);
+          // Gross captured amount for this order in minor units.
+          let grossMinor = 0;
+          if (precision !== null) {
+            const total = Number(row.total);
+            if (Number.isFinite(total) && total >= 0) grossMinor = Math.round(total * 10 ** precision);
+          }
+          const refundedMinor = Number(refundsByOrder.get(Number(row.id)) || 0);
+          const netMinor = grossMinor - refundedMinor;
+          if (!currencyMinor.has(currency)) currencyMinor.set(currency, { gross: 0, refunded: 0, net: 0, paidOrders: 0 });
+          const acc = currencyMinor.get(currency);
+          acc.gross += grossMinor;
+          acc.refunded += refundedMinor;
+          acc.net += netMinor;
+          acc.paidOrders += 1;
+        }
+      }
+      stats.totalItems = totalItems;
+      // Build per-currency major-unit figures and INR aggregate (backward compat).
+      const inrPrecision = 2;
+      let inrGrossMinor = 0, inrRefundedMinor = 0, inrNetMinor = 0;
+      for (const [cur, acc] of currencyMinor.entries()) {
+        const precision = currencyMinorUnits(cur);
+        const div = precision === null ? 1 : 10 ** precision;
+        const grossMajor = Math.round(acc.gross) / div;
+        const refundedMajor = Math.round(acc.refunded) / div;
+        const netMajor = Math.round(acc.net) / div;
+        stats.currencies[cur] = {
+          grossCapturedRevenue: Math.round(grossMajor * 100) / 100,
+          totalRefunded: Math.round(refundedMajor * 100) / 100,
+          netRealizedRevenue: Math.round(netMajor * 100) / 100,
+          grossCapturedRevenueMinor: Math.round(acc.gross),
+          totalRefundedMinor: Math.round(acc.refunded),
+          netRealizedRevenueMinor: Math.round(acc.net),
+          paidOrders: acc.paidOrders
+        };
+        if (cur === "INR") { inrGrossMinor = acc.gross; inrRefundedMinor = acc.refunded; inrNetMinor = acc.net; }
+      }
+      const inrDiv = 10 ** inrPrecision;
+      stats.grossCapturedRevenue = Math.round((inrGrossMinor / inrDiv) * 100) / 100;
+      stats.totalRefunded = Math.round((inrRefundedMinor / inrDiv) * 100) / 100;
+      stats.netRealizedRevenue = Math.round((inrNetMinor / inrDiv) * 100) / 100;
+      stats.grossCapturedRevenueMinor = inrGrossMinor;
+      stats.totalRefundedMinor = inrRefundedMinor;
+      stats.netRealizedRevenueMinor = inrNetMinor;
+      // realizedRevenue/totalRevenue now mean NET realized revenue (gross - refunds).
+      stats.realizedRevenue = stats.netRealizedRevenue;
+      stats.totalRevenue = stats.netRealizedRevenue;
+      stats.placedOrderValue = Math.round(stats.placedOrderValue * 100) / 100;
+      return res.json(stats);
     } catch {
       return res.status(500).json({
         error: "Unable to load dashboard statistics"

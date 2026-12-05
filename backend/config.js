@@ -35,7 +35,25 @@ const trustProxy = (() => {
   return hops;
 })();
 // Targeted write limits (process-local; see README known limitations).
+// Unpaid checkout reservations hold stock for a bounded window. The default (30
+// minutes) is long enough for a normal payment redirect and short enough that an
+// abandoned cart returns its units quickly. The expiry worker sweeps every
+// ORDER_RESERVATION_EXPIRY_INTERVAL_MS and claims up to
+// ORDER_RESERVATION_EXPIRY_BATCH_SIZE overdue orders per sweep.
+const orderReservationTtlMs = boundedInteger("ORDER_RESERVATION_TTL_MINUTES", 30, 1, 1440) * 60 * 1000;
+const orderReservationExpiryIntervalMs = boundedInteger("ORDER_RESERVATION_EXPIRY_INTERVAL_MS", 60 * 1000, 1000, 24 * 60 * 60 * 1000);
+const orderReservationExpiryBatchSize = boundedInteger("ORDER_RESERVATION_EXPIRY_BATCH_SIZE", 50, 1, 1000);
+const paymentRetryWorkerEnabled = process.env.PAYMENT_RETRY_WORKER_ENABLED === undefined || process.env.PAYMENT_RETRY_WORKER_ENABLED === "" ? true : process.env.PAYMENT_RETRY_WORKER_ENABLED === "true";
+const paymentRetryWorkerIntervalMs = boundedInteger("PAYMENT_RETRY_WORKER_INTERVAL_MS", 60 * 1000, 1000, 24 * 60 * 60 * 1000);
+const paymentRetryWorkerBatchSize = boundedInteger("PAYMENT_RETRY_WORKER_BATCH_SIZE", 25, 1, 1000);
+// PAYMENT_RETRY_WORKER_MAX_ATTEMPTS: maximum TOTAL application attempts per ingested
+// event, including the initial failed application (which counts as attempt 1).
+// Subsequent worker retries consume the remaining allowance. A successful
+// application stops further retries. Permanent rejections and
+// reconciliation-required outcomes are never automatically retried.
+const paymentRetryWorkerMaxAttempts = boundedInteger("PAYMENT_RETRY_WORKER_MAX_ATTEMPTS", 10, 1, 1000);
 const orderRateLimitMax = boundedInteger("ORDER_RATE_LIMIT_MAX", 30, 1, 10000);
+const orderCancelRateLimitMax = boundedInteger("ORDER_CANCEL_RATE_LIMIT_MAX", 20, 1, 10000);
 const orderRateLimitWindowMs = boundedInteger("ORDER_RATE_LIMIT_WINDOW_MS", 5 * 60 * 1000, 1000, 24 * 60 * 60 * 1000);
 const reviewRateLimitMax = boundedInteger("REVIEW_RATE_LIMIT_MAX", 10, 1, 10000);
 const reviewRateLimitWindowMs = boundedInteger("REVIEW_RATE_LIMIT_WINDOW_MS", 60 * 60 * 1000, 1000, 24 * 60 * 60 * 1000);
@@ -89,8 +107,16 @@ module.exports = Object.freeze({
   uploadMinFreeBytes,
   healthTimeoutMs,
   trustProxy,
+  orderReservationTtlMs,
+  orderReservationExpiryIntervalMs,
+  orderReservationExpiryBatchSize,
+  paymentRetryWorkerEnabled,
+  paymentRetryWorkerIntervalMs,
+  paymentRetryWorkerBatchSize,
+  paymentRetryWorkerMaxAttempts,
   orderRateLimitMax,
   orderRateLimitWindowMs,
+  orderCancelRateLimitMax,
   reviewRateLimitMax,
   reviewRateLimitWindowMs,
   productWriteRateLimitMax,

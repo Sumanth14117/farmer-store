@@ -297,6 +297,9 @@ test("M6 catalogue attributes, image rights, provider metadata, and role enforce
     });
     const active = await checkout();
     assert.equal(active.response.status, 201, "active products in active categories remain purchasable");
+    // The review subtest below relies on this customer's own order; reviews require a
+    // paid, confirmed purchase under the M1.1.3 order lifecycle.
+    await run(db, "UPDATE orders SET status='confirmed', payment_status='paid', paid_at=CURRENT_TIMESTAMP, inventory_reserved=0, reservation_expires_at=NULL WHERE id=?", [active.data.order.id]);
 
     async function assertRejectedWithoutMutation(reason) {
       const beforeStock = await get(db, "SELECT quantity FROM products WHERE id=?", [productId]);

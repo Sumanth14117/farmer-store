@@ -91,6 +91,22 @@ test("fresh database schema and existing backup migration are repeatable and pre
   assert.ok((await all(fresh, "PRAGMA table_info(products)")).some(column => column.name === "archived_at"));
   assert.ok((await all(fresh, "PRAGMA table_info(farmer_application_events)")).some(column => column.name === "event_type"));
   assert.ok(freshOrders.some((column) => column.name === "address"));
+  assert.ok(freshOrders.some((column) => column.name === "payment_status"), "M1.1.3 must add the payment status column");
+  assert.ok(freshOrders.some((column) => column.name === "legacy"), "M1.1.3 must classify legacy orders");
+  assert.ok(freshOrders.some((column) => column.name === "reservation_expires_at"), "M1.1.3 must record reservation deadlines");
+  assert.equal((await get(fresh, "SELECT COUNT(*) AS count FROM schema_migrations WHERE version = 19")).count, 1);
+  assert.ok(await all(fresh, "PRAGMA table_info(payment_events)"));
+  assert.equal((await get(fresh, "SELECT COUNT(*) AS count FROM schema_migrations WHERE version = 20")).count, 1);
+  assert.ok((await all(fresh, "PRAGMA table_info(products)")).some((column) => column.name === "reserved_quantity"));
+  assert.ok((await all(fresh, "PRAGMA table_info(products)")).some((column) => column.name === "auto_sold_out"));
+  assert.ok((await all(fresh, "PRAGMA table_info(orders)")).some((column) => column.name === "currency"));
+  assert.ok((await all(fresh, "PRAGMA table_info(orders)")).some((column) => column.name === "payment_intent_id"));
+  for (const column of ["currency", "provider_payment_intent_id", "provider_payment_reference", "verified_at", "received_at", "order_status_at_receipt", "payment_status_at_receipt", "processing_outcome", "reconciliation_required", "conflict_reason", "applied_at"]) {
+    assert.ok((await all(fresh, "PRAGMA table_info(payment_events)")).some((entry) => entry.name === column), `payment_events.${column} exists`);
+  }
+  assert.equal((await get(fresh, "SELECT COUNT(*) AS n FROM sqlite_master WHERE type='trigger' AND name IN ('payment_events_no_update','payment_events_no_delete','payment_events_validate_insert')")).n, 3);
+  assert.ok((await all(fresh, "PRAGMA table_info(unmatched_payment_events)")).length > 0);
+  assert.equal((await get(fresh, "SELECT COUNT(*) AS n FROM sqlite_master WHERE type='trigger' AND name IN ('unmatched_payment_events_no_update','unmatched_payment_events_no_delete')")).n, 2);
   assert.equal((await get(fresh, "PRAGMA integrity_check")).integrity_check, "ok");
   await fresh.closeAsync();
 
