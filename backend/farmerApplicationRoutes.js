@@ -40,8 +40,12 @@ function validatePatch(input) {
 async function insertEvent(db, app, { status, type, actor, role, comments = null, snapshot = null }) {
   await run(db, "INSERT INTO farmer_application_events(application_id,revision,from_status,to_status,event_type,actor_user_id,actor_role,comments,application_snapshot_json) VALUES(?,?,?,?,?,?,?,?,?)", [app.id, app.revision, app.status, status, type, actor, role, comments, snapshot ? JSON.stringify(snapshot) : null]);
 }
+// Applicant-facing fields only. Internal identifiers (user_id, reviewer_admin_id) are never
+// returned by the applicant API; public_id stays available as the opaque public farm key.
+const APPLICANT_APPLICATION_COLUMNS = "id,public_id,revision,farm_name,full_name,contact_phone,contact_email,farm_description,farm_address,state,district,city_village,pincode,latitude,longitude,farming_type,primary_crops,additional_crop_info,farm_size,farm_size_unit,years_experience,farming_practices,directory_consent,directory_consent_updated_at,status,submitted_at,updated_at,reviewed_at,admin_feedback,rejection_reason";
+const APPLICANT_APPLICATION_SELECT = `SELECT ${APPLICANT_APPLICATION_COLUMNS} FROM farmer_applications`;
 async function loadApplication(db, userId) {
-  const app = await get(db, "SELECT * FROM farmer_applications WHERE user_id=?", [userId]);
+  const app = await get(db, `${APPLICANT_APPLICATION_SELECT} WHERE user_id=?`, [userId]);
   if (!app) return null;
   app.events = await all(db, "SELECT id,revision,from_status,to_status,event_type,actor_role,comments,application_snapshot_json,created_at FROM farmer_application_events WHERE application_id=? ORDER BY id", [app.id]);
   return app;
@@ -67,7 +71,7 @@ function createApplicantRouter({ db, auth, applicationWriteLimit }) {
         const now = new Date().toISOString();
         const consent = req.body.directory_consent ? 1 : 0;
         await run(db, "UPDATE farmer_applications SET directory_consent=?,directory_consent_updated_at=?,updated_at=? WHERE id=? AND user_id=?", [consent, now, now, app.id, req.user.id]);
-        const updated = await get(db, "SELECT * FROM farmer_applications WHERE id=? AND user_id=?", [app.id, req.user.id]);
+        const updated = await get(db, `${APPLICANT_APPLICATION_SELECT} WHERE id=? AND user_id=?`, [app.id, req.user.id]);
         await insertEvent(db, app, {
           status: app.status,
           type: "saved",
@@ -98,7 +102,7 @@ function createApplicantRouter({ db, auth, applicationWriteLimit }) {
           if (req.body.directory_consent === true) {
             await run(db, "UPDATE farmer_applications SET directory_consent_updated_at=? WHERE id=?", [new Date().toISOString(), created.lastID]);
           }
-          const app = await get(db, "SELECT * FROM farmer_applications WHERE id=?", [created.lastID]);
+          const app = await get(db, `${APPLICANT_APPLICATION_SELECT} WHERE id=?`, [created.lastID]);
           await run(db, "INSERT INTO farmer_application_events(application_id,revision,from_status,to_status,event_type,actor_user_id,actor_role) VALUES(?,1,NULL,'draft','created',?,'customer')", [app.id, req.user.id]);
           return { application: app, consentReset: false };
         }
@@ -124,7 +128,7 @@ function createApplicantRouter({ db, auth, applicationWriteLimit }) {
         // Reopening keeps the existing public identifier. The guarded fill only covers a row
         // created before the identifier existed, so a farm's public URL never changes.
         await run(db, "UPDATE farmer_applications SET public_id=? WHERE id=? AND public_id IS NULL", [crypto.randomUUID(), existing.id]);
-        const app = await get(db, "SELECT * FROM farmer_applications WHERE id=?", [existing.id]);
+        const app = await get(db, `${APPLICANT_APPLICATION_SELECT} WHERE id=?`, [existing.id]);
         await insertEvent(db, { ...existing, revision: existing.revision + 1 }, {
           status: "draft",
           type: "reopened",
@@ -153,7 +157,7 @@ function createApplicantRouter({ db, auth, applicationWriteLimit }) {
         if ("directory_consent" in req.body) {
           await run(db, "UPDATE farmer_applications SET directory_consent_updated_at=? WHERE id=?", [new Date().toISOString(), app.id]);
         }
-        const updated = await get(db, "SELECT * FROM farmer_applications WHERE id=?", [app.id]);
+        const updated = await get(db, `${APPLICANT_APPLICATION_SELECT} WHERE id=?`, [app.id]);
         await insertEvent(db, app, { status: app.status, type: "saved", actor: req.user.id, role: req.user.role });
         return updated;
       });
@@ -178,7 +182,7 @@ function createApplicantRouter({ db, auth, applicationWriteLimit }) {
         await run(db, "UPDATE farmer_applications SET contact_email=?,status='pending',submitted_at=?,updated_at=?,directory_consent_updated_at=COALESCE(directory_consent_updated_at,?),reviewed_at=NULL,reviewer_admin_id=NULL WHERE id=? AND status IN ('draft','needs_changes')", [req.user.email, submittedAt, submittedAt, submittedAt, app.id]);
         const snapshot = Object.fromEntries([...fields, "contact_email"].map((key) => [key, key === "contact_email" ? req.user.email : app[key]]));
         await insertEvent(db, app, { status: "pending", type: "submitted", actor: req.user.id, role: req.user.role, snapshot });
-        return get(db, "SELECT * FROM farmer_applications WHERE id=?", [app.id]);
+        return get(db, `${APPLICANT_APPLICATION_SELECT} WHERE id=?`, [app.id]);
       });
       if (result.missing) return res.status(404).json({ error: "Application not found" });
       if (result.conflict) return res.status(409).json({ error: `Application cannot be submitted while ${result.conflict}` });
