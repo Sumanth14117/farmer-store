@@ -567,6 +567,76 @@ async function migrateDatabase(db) {
       await run(db, "INSERT INTO schema_migrations(version, name) VALUES(15, 'farmer-analytics-order-date-index')");
     }
 
+    if (!versions.has(16)) {
+      // Openverse-imported demo images are stored through the existing private image
+      // storage and authorization path. Keep the provider's complete source/licence
+      // record alongside the local image without rewriting product_images or provider_images.
+      await run(db, `CREATE TABLE IF NOT EXISTS demo_image_attributions (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        product_id INTEGER NOT NULL REFERENCES products(id) ON DELETE CASCADE,
+        product_image_id INTEGER NOT NULL UNIQUE REFERENCES product_images(id) ON DELETE CASCADE,
+        provider TEXT NOT NULL CHECK(provider IN ('openverse','wikimedia-commons')),
+        provider_asset_id TEXT NOT NULL,
+        original_image_url TEXT NOT NULL,
+        source_url TEXT NOT NULL,
+        title TEXT NOT NULL,
+        creator TEXT NOT NULL,
+        creator_url TEXT,
+        license TEXT NOT NULL CHECK(license IN ('cc0','pdm','by','by-sa','public-domain')),
+        license_version TEXT NOT NULL,
+        license_url TEXT NOT NULL,
+        attribution_text TEXT NOT NULL,
+        verified_source_license_url TEXT NOT NULL,
+        original_metadata_json TEXT NOT NULL,
+        imported_at TEXT NOT NULL,
+        UNIQUE(product_id,provider_asset_id)
+      )`);
+      await run(db, "CREATE INDEX IF NOT EXISTS idx_demo_image_attributions_product ON demo_image_attributions(product_id,product_image_id)");
+      await run(db, `CREATE TRIGGER IF NOT EXISTS demo_image_attributions_product_match
+        BEFORE INSERT ON demo_image_attributions
+        WHEN NOT EXISTS (SELECT 1 FROM product_images WHERE id=NEW.product_image_id AND product_id=NEW.product_id)
+        BEGIN SELECT RAISE(ABORT, 'demo image attribution must match its product image'); END`);
+      await run(db, "INSERT INTO schema_migrations(version, name) VALUES(16, 'openverse-demo-image-attribution-records')");
+    }
+
+    if (!versions.has(17)) {
+      // Expand the additive demo attribution record to retain Commons provider and
+      // share-alike/public-domain licence identities for databases created earlier.
+      await run(db, "DROP TRIGGER IF EXISTS demo_image_attributions_product_match");
+      await run(db, `CREATE TABLE demo_image_attributions_v17 (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        product_id INTEGER NOT NULL REFERENCES products(id) ON DELETE CASCADE,
+        product_image_id INTEGER NOT NULL UNIQUE REFERENCES product_images(id) ON DELETE CASCADE,
+        provider TEXT NOT NULL CHECK(provider IN ('openverse','wikimedia-commons')),
+        provider_asset_id TEXT NOT NULL,
+        original_image_url TEXT NOT NULL,
+        source_url TEXT NOT NULL,
+        title TEXT NOT NULL,
+        creator TEXT NOT NULL,
+        creator_url TEXT,
+        license TEXT NOT NULL CHECK(license IN ('cc0','pdm','by','by-sa','public-domain')),
+        license_version TEXT NOT NULL,
+        license_url TEXT NOT NULL,
+        attribution_text TEXT NOT NULL,
+        verified_source_license_url TEXT NOT NULL,
+        original_metadata_json TEXT NOT NULL,
+        imported_at TEXT NOT NULL,
+        UNIQUE(product_id,provider_asset_id)
+      )`);
+      await run(db, `INSERT INTO demo_image_attributions_v17
+        SELECT id,product_id,product_image_id,provider,provider_asset_id,original_image_url,source_url,title,creator,creator_url,
+        license,license_version,license_url,attribution_text,verified_source_license_url,original_metadata_json,imported_at
+        FROM demo_image_attributions`);
+      await run(db, "DROP TABLE demo_image_attributions");
+      await run(db, "ALTER TABLE demo_image_attributions_v17 RENAME TO demo_image_attributions");
+      await run(db, "CREATE INDEX idx_demo_image_attributions_product ON demo_image_attributions(product_id,product_image_id)");
+      await run(db, `CREATE TRIGGER demo_image_attributions_product_match
+        BEFORE INSERT ON demo_image_attributions
+        WHEN NOT EXISTS (SELECT 1 FROM product_images WHERE id=NEW.product_image_id AND product_id=NEW.product_id)
+        BEGIN SELECT RAISE(ABORT, 'demo image attribution must match its product image'); END`);
+      await run(db, "INSERT INTO schema_migrations(version, name) VALUES(17, 'commons-demo-image-attribution-records')");
+    }
+
     if (!versions.has(18)) {
       // Opaque public farmer identifiers. The internal ids (users.id, farmer_applications.id)
       // stay internal; this column is a public lookup key only and grants no ownership,

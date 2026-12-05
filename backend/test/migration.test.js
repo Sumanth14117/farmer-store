@@ -56,9 +56,17 @@ test("fresh database schema and existing backup migration are repeatable and pre
   assert.equal((await get(fresh, "SELECT COUNT(*) AS count FROM schema_migrations WHERE version = 12")).count, 1);
   assert.equal((await get(fresh, "SELECT COUNT(*) AS count FROM schema_migrations WHERE version = 13")).count, 1);
   assert.equal((await get(fresh, "SELECT COUNT(*) AS count FROM schema_migrations WHERE version = 14")).count, 1);
+  assert.equal((await get(fresh, "SELECT COUNT(*) AS count FROM schema_migrations WHERE version = 16")).count, 1);
+  assert.equal((await get(fresh, "SELECT COUNT(*) AS count FROM schema_migrations WHERE version = 17")).count, 1);
   assert.equal((await get(fresh, "SELECT COUNT(*) AS count FROM schema_migrations WHERE version = 18")).count, 1);
   assert.equal((await all(fresh, "PRAGMA table_info(farmer_applications)")).some((column) => column.name === "public_id"), true);
   assert.equal((await all(fresh, "PRAGMA index_list(farmer_applications)")).some((index) => index.name === "idx_farmer_applications_public_id" && Number(index.unique) === 1), true);
+  for (const column of ["product_image_id", "product_id", "provider", "provider_asset_id", "original_image_url", "source_url", "title", "creator", "creator_url", "license", "license_version", "license_url", "attribution_text", "verified_source_license_url", "original_metadata_json"]) {
+    assert.ok((await all(fresh, "PRAGMA table_info(demo_image_attributions)")).some((entry) => entry.name === column), `Openverse attribution metadata must retain ${column}`);
+  }
+  const attributionTable = (await all(fresh, "SELECT sql FROM sqlite_master WHERE type='table' AND name='demo_image_attributions'"))[0].sql;
+  assert.match(attributionTable, /wikimedia-commons/);
+  assert.match(attributionTable, /by-sa/);
   assert.ok((await all(fresh, "PRAGMA table_info(product_view_tokens)")).length > 0, "M8 remediation must add the single-use token table");
   assert.equal((await all(fresh, "PRAGMA index_list(product_view_tokens)")).some(index => index.name === "idx_product_view_tokens_customer_expiry"), true);
   for (const table of ["customer_wishlist", "customer_recent_views", "product_view_activity", "featured_products"]) {
