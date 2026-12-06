@@ -1739,6 +1739,100 @@ async function migrateDatabase(db) {
       await run(db, "INSERT INTO schema_migrations(version,name) VALUES(32,'account-security-privacy-and-workflow-hardening')");
     }
 
+    if (!versions.has(33)) {
+      await run(db, `CREATE TABLE IF NOT EXISTS coupons (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        code TEXT NOT NULL CHECK (length(code) BETWEEN 3 AND 40),
+        normalized_code TEXT NOT NULL UNIQUE COLLATE NOCASE,
+        discount_type TEXT NOT NULL CHECK (discount_type IN ('percentage','fixed')),
+        value INTEGER NOT NULL CHECK (value > 0),
+        minimum_subtotal_minor INTEGER NOT NULL DEFAULT 0 CHECK (minimum_subtotal_minor >= 0),
+        maximum_discount_minor INTEGER CHECK (maximum_discount_minor IS NULL OR maximum_discount_minor > 0),
+        max_redemptions INTEGER CHECK (max_redemptions IS NULL OR max_redemptions > 0),
+        max_redemptions_per_user INTEGER CHECK (max_redemptions_per_user IS NULL OR max_redemptions_per_user > 0),
+        farmer_user_id INTEGER REFERENCES users(id) ON DELETE RESTRICT,
+        starts_at TEXT,
+        expires_at TEXT,
+        active INTEGER NOT NULL DEFAULT 1 CHECK (active IN (0,1)),
+        created_by INTEGER NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
+        created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        archived_at TEXT,
+        CHECK ((discount_type='percentage' AND value BETWEEN 1 AND 10000) OR (discount_type='fixed' AND value <= 1000000000000)),
+        CHECK (expires_at IS NULL OR starts_at IS NULL OR expires_at > starts_at)
+      )`);
+      await run(db, `CREATE TABLE IF NOT EXISTS coupon_products (
+        coupon_id INTEGER NOT NULL REFERENCES coupons(id) ON DELETE CASCADE,
+        product_id INTEGER NOT NULL REFERENCES products(id) ON DELETE RESTRICT,
+        PRIMARY KEY (coupon_id,product_id)
+      )`);
+      await run(db, `CREATE TABLE IF NOT EXISTS coupon_categories (
+        coupon_id INTEGER NOT NULL REFERENCES coupons(id) ON DELETE CASCADE,
+        category_id INTEGER NOT NULL REFERENCES product_categories(id) ON DELETE RESTRICT,
+        PRIMARY KEY (coupon_id,category_id)
+      )`);
+      await run(db, `CREATE TABLE IF NOT EXISTS coupon_redemptions (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        coupon_id INTEGER NOT NULL REFERENCES coupons(id) ON DELETE RESTRICT,
+        order_id INTEGER NOT NULL UNIQUE REFERENCES orders(id) ON DELETE RESTRICT,
+        customer_user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
+        status TEXT NOT NULL CHECK (status IN ('reserved','consumed','released')),
+        reserved_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        consumed_at TEXT,
+        released_at TEXT,
+        release_reason TEXT,
+        CHECK ((status='reserved' AND consumed_at IS NULL AND released_at IS NULL)
+          OR (status='consumed' AND consumed_at IS NOT NULL AND released_at IS NULL AND release_reason IS NULL)
+          OR (status='released' AND consumed_at IS NULL AND released_at IS NOT NULL AND length(release_reason)>0))
+      )`);
+      const orderColumns = new Set((await all(db, "PRAGMA table_info(orders)")).map((row) => row.name));
+      const orderAdditions = [
+        ["subtotal_minor", "INTEGER NOT NULL DEFAULT 0 CHECK (subtotal_minor >= 0)"],
+        ["discount_minor", "INTEGER NOT NULL DEFAULT 0 CHECK (discount_minor >= 0)"],
+        ["payable_minor", "INTEGER NOT NULL DEFAULT 0 CHECK (payable_minor >= 0)"],
+        ["coupon_id", "INTEGER REFERENCES coupons(id) ON DELETE RESTRICT"],
+        ["coupon_code_snapshot", "TEXT"],
+        ["coupon_snapshot_json", "TEXT"],
+      ];
+      for (const [name, definition] of orderAdditions) {
+        if (!orderColumns.has(name)) await run(db, `ALTER TABLE orders ADD COLUMN ${name} ${definition}`);
+      }
+      await run(db, "UPDATE orders SET subtotal_minor=CAST(ROUND(total*100) AS INTEGER),payable_minor=CAST(ROUND(total*100) AS INTEGER) WHERE subtotal_minor=0 AND discount_minor=0 AND payable_minor=0");
+      await run(db, "CREATE INDEX IF NOT EXISTS idx_coupons_active_expiry ON coupons(active,archived_at,starts_at,expires_at)");
+      await run(db, "CREATE INDEX IF NOT EXISTS idx_orders_coupon_id ON orders(coupon_id) WHERE coupon_id IS NOT NULL");
+      await run(db, "CREATE INDEX IF NOT EXISTS idx_coupon_redemptions_coupon_status ON coupon_redemptions(coupon_id,status)");
+      await run(db, "CREATE INDEX IF NOT EXISTS idx_coupon_redemptions_customer_coupon ON coupon_redemptions(customer_user_id,coupon_id,status)");
+      await run(db, "CREATE INDEX IF NOT EXISTS idx_coupon_products_product ON coupon_products(product_id,coupon_id)");
+      await run(db, "CREATE INDEX IF NOT EXISTS idx_coupon_categories_category ON coupon_categories(category_id,coupon_id)");
+      await run(db, `CREATE TRIGGER IF NOT EXISTS orders_coupon_snapshot_validate_insert
+        BEFORE INSERT ON orders
+        WHEN (NEW.coupon_id IS NULL AND (NEW.discount_minor != 0 OR NEW.coupon_code_snapshot IS NOT NULL OR NEW.coupon_snapshot_json IS NOT NULL))
+          OR (NEW.coupon_id IS NOT NULL AND (NEW.discount_minor <= 0 OR NEW.subtotal_minor <= NEW.discount_minor
+            OR NEW.payable_minor != NEW.subtotal_minor - NEW.discount_minor
+            OR NEW.coupon_code_snapshot IS NULL OR NEW.coupon_snapshot_json IS NULL
+            OR CAST(ROUND(NEW.total*100) AS INTEGER) != NEW.payable_minor))
+        BEGIN SELECT RAISE(ABORT, 'order coupon financial snapshot is inconsistent'); END`);
+      await run(db, `CREATE TRIGGER IF NOT EXISTS coupon_redemptions_validate_update
+        BEFORE UPDATE ON coupon_redemptions
+        WHEN NEW.id != OLD.id OR NEW.coupon_id != OLD.coupon_id OR NEW.order_id != OLD.order_id
+          OR NEW.customer_user_id != OLD.customer_user_id OR NEW.reserved_at != OLD.reserved_at
+          OR NOT (OLD.status='reserved' AND NEW.status IN ('consumed','released'))
+        BEGIN SELECT RAISE(ABORT, 'coupon redemption is immutable except for its single terminal transition'); END`);
+      await run(db, `CREATE TRIGGER IF NOT EXISTS coupon_redemptions_no_delete
+        BEFORE DELETE ON coupon_redemptions
+        BEGIN SELECT RAISE(ABORT, 'coupon redemption history is immutable'); END`);
+      await run(db, `CREATE TRIGGER IF NOT EXISTS orders_coupon_snapshot_no_update
+        BEFORE UPDATE OF total,subtotal_minor,discount_minor,payable_minor,coupon_id,coupon_code_snapshot,coupon_snapshot_json ON orders
+        WHEN (OLD.coupon_id IS NOT NULL AND CAST(ROUND(NEW.total*100) AS INTEGER) != OLD.payable_minor)
+          OR NEW.subtotal_minor != OLD.subtotal_minor OR NEW.discount_minor != OLD.discount_minor
+          OR NEW.payable_minor != OLD.payable_minor
+          OR COALESCE(NEW.coupon_id,0) != COALESCE(OLD.coupon_id,0)
+          OR COALESCE(NEW.coupon_code_snapshot,'') != COALESCE(OLD.coupon_code_snapshot,'')
+          OR COALESCE(NEW.coupon_snapshot_json,'') != COALESCE(OLD.coupon_snapshot_json,'')
+        BEGIN SELECT RAISE(ABORT, 'order coupon financial snapshot is immutable'); END`);
+      await run(db, "INSERT INTO schema_migrations(version,name) VALUES(33,'coupons-discounts-and-redemption-reservations')");
+    }
+
     await run(db, "COMMIT");
   } catch (error) {
     await run(db, "ROLLBACK").catch(() => {});

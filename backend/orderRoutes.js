@@ -3,11 +3,13 @@ const { all, get, run, transaction } = require("./sqlite");
 const config = require("./config");
 const { createWriteLimiter } = require("./writeLimits");
 const { PUBLIC_PRODUCT_PREDICATE } = require("./productVisibility");
+const { loadCartProducts, normalizeCouponCode, quoteCoupon } = require("./couponService");
 const {
   ORDER_STATUS,
   PAYMENT_STATUS,
   toSqlUtc,
   restoreReservedStock,
+  releaseCouponReservation,
 } = require("./orderLifecycle");
 
 function parseJson(value, fallback) {
@@ -21,6 +23,8 @@ function decodeOrder(row) {
     name: String(item.name || "Item"),
     price: Number.isFinite(Number(item.price)) ? Number(item.price) : 0,
     qty: Number.isSafeInteger(Number(item.qty ?? item.quantity)) && Number(item.qty ?? item.quantity) > 0 ? Number(item.qty ?? item.quantity) : 1,
+    lineSubtotalMinor: Number.isSafeInteger(Number(item.lineSubtotalMinor)) ? Number(item.lineSubtotalMinor) : null,
+    lineDiscountMinor: Number.isSafeInteger(Number(item.lineDiscountMinor)) ? Number(item.lineDiscountMinor) : 0,
   }));
   const paymentStatus = row.payment_status ?? null;
   return {
@@ -43,6 +47,10 @@ function decodeOrder(row) {
       && paymentStatus === PAYMENT_STATUS.PENDING
       && Number(row.legacy) === 0
       && Number(row.inventory_reserved) === 1,
+    subtotalMinor: Number.isSafeInteger(Number(row.subtotal_minor)) ? Number(row.subtotal_minor) : Math.round(Number(row.total) * 100),
+    discountMinor: Number(row.discount_minor) || 0,
+    couponCode: row.coupon_code_snapshot || null,
+    couponSnapshot: parseJson(row.coupon_snapshot_json, null),
   };
 }
 function validateAddress(value) {
@@ -60,6 +68,27 @@ function validateAddress(value) {
   return address;
 }
 
+function parseCheckoutItems(input) {
+  if (!Array.isArray(input) || input.length < 1 || input.length > 50) return null;
+  const items = [];
+  const seen = new Set();
+  for (const item of input) {
+    const productId = item && Object.hasOwn(item, "productId") ? item.productId : item?.id;
+    const quantity = item && Object.hasOwn(item, "quantity") ? item.quantity : item?.qty;
+    if (!Number.isSafeInteger(productId) || productId <= 0
+      || !Number.isSafeInteger(quantity) || quantity <= 0 || quantity > 10000
+      || seen.has(productId)) return null;
+    seen.add(productId);
+    items.push({ productId, quantity });
+  }
+  return items;
+}
+
+function hasClientDiscount(body) {
+  return ["discount", "discountMinor", "discount_minor", "total", "payableMinor", "payable_minor"]
+    .some((key) => Object.hasOwn(body || {}, key));
+}
+
 function createOrderRouter({ db, auth, reservationTtlMs, now = () => new Date() }) {
   const router = express.Router();
   // Sensitive order/payment data must never be cached by intermediaries or browsers.
@@ -69,22 +98,48 @@ function createOrderRouter({ db, auth, reservationTtlMs, now = () => new Date() 
   // Checkout is a write against inventory: limit per customer, but high enough that normal
   // retries (including idempotent replays) keep working.
   const checkoutWriteLimit = createWriteLimiter({ name: "checkout", max: config.orderRateLimitMax, windowMs: config.orderRateLimitWindowMs, maxBuckets: config.rateLimitMaxBuckets });
+  router.post("/coupons/validate", auth, checkoutWriteLimit, async (req, res) => {
+    if (hasClientDiscount(req.body)) return res.status(400).json({ error: "Discounts are calculated by the server" });
+    const items = parseCheckoutItems(req.body?.items);
+    if (!items) return res.status(400).json({ error: "Provide between 1 and 50 unique products with whole-number quantities" });
+    const code = normalizeCouponCode(req.body?.code);
+    if (!code) return res.status(400).json({ error: "Enter a valid coupon code" });
+    try {
+      const products = await loadCartProducts(db, items);
+      for (const item of items) {
+        const product = products.get(item.productId);
+        if (product.owner_user_id !== null && Number(product.owner_user_id) === Number(req.user.id)) {
+          return res.status(403).json({ error: "You cannot order a product that you own" });
+        }
+      }
+      const quote = await quoteCoupon(db, { code, userId: req.user.id, items, products, now: now() });
+      if (!quote.valid) return res.status(422).json({ error: quote.message, reason: quote.reason });
+      return res.json({ quote: {
+        code: quote.coupon.code,
+        discountType: quote.coupon.discountType,
+        value: quote.coupon.value,
+        subtotalMinor: quote.subtotalMinor,
+        eligibleSubtotalMinor: quote.eligibleSubtotalMinor,
+        discountMinor: quote.discountMinor,
+        payableMinor: quote.payableMinor,
+      } });
+    } catch (error) {
+      if (error.reason === "unavailable" || error.reason === "stock") return res.status(409).json({ error: error.message });
+      return res.status(500).json({ error: "Unable to validate coupon" });
+    }
+  });
+
   router.post("/", auth, checkoutWriteLimit, async (req, res) => {
     const address = validateAddress(req.body?.address);
     if (!address) return res.status(400).json({ error: "A valid delivery address is required" });
-    const input = req.body?.items;
-    if (!Array.isArray(input) || input.length < 1 || input.length > 50) return res.status(400).json({ error: "Order must contain between 1 and 50 items" });
-    const items = [];
-    const seen = new Set();
-    for (const item of input) {
-      const productId = item && Object.hasOwn(item, "productId") ? item.productId : item?.id;
-      const quantity = item && Object.hasOwn(item, "quantity") ? item.quantity : item?.qty;
-      if (!Number.isSafeInteger(productId) || productId <= 0) return res.status(400).json({ error: "Each item must have a valid product ID" });
-      if (!Number.isSafeInteger(quantity) || quantity <= 0 || quantity > 10000) return res.status(400).json({ error: "Each item quantity must be a positive integer" });
-      if (seen.has(productId)) return res.status(400).json({ error: "Each product may appear only once in an order" });
-      seen.add(productId);
-      items.push({ productId, quantity });
+    if (hasClientDiscount(req.body)) return res.status(400).json({ error: "Discounts are calculated by the server" });
+    const items = parseCheckoutItems(req.body?.items);
+    if (!items) return res.status(400).json({ error: "Each order must contain 1–50 unique products with positive whole-number quantities" });
+    const rawCouponCode = req.body?.couponCode;
+    if (rawCouponCode !== undefined && rawCouponCode !== null && rawCouponCode !== "") {
+      if (typeof rawCouponCode !== "string" || !normalizeCouponCode(rawCouponCode)) return res.status(400).json({ error: "Enter a valid coupon code" });
     }
+    const couponCode = rawCouponCode ? normalizeCouponCode(rawCouponCode) : null;
     const idempotencyKey = req.get("Idempotency-Key") || req.body?.idempotencyKey || null;
     if (idempotencyKey !== null && (typeof idempotencyKey !== "string" || !/^[A-Za-z0-9_-]{8,100}$/.test(idempotencyKey))) return res.status(400).json({ error: "Invalid idempotency key" });
 
@@ -96,12 +151,13 @@ function createOrderRouter({ db, auth, reservationTtlMs, now = () => new Date() 
             const saved = decodeOrder(existing);
             const sameItems = saved.items.length === items.length && items.every(({ productId, quantity }) => saved.items.some(item => item.productId === productId && item.qty === quantity));
             const sameAddress = ["name", "phone", "street", "city", "pincode"].every(key => saved.address?.[key] === address[key]);
-            if (!sameItems || !sameAddress) throw Object.assign(new Error("idempotency_conflict"), { status: 409, publicMessage: "This checkout key belongs to a different order attempt. Start a new checkout attempt." });
+            const sameCoupon = (saved.couponCode || null) === couponCode;
+            if (!sameItems || !sameAddress || !sameCoupon) throw Object.assign(new Error("idempotency_conflict"), { status: 409, publicMessage: "This checkout key belongs to a different order attempt. Start a new checkout attempt." });
             return { order: saved, replayed: true };
           }
         }
         const marks = items.map(() => "?").join(",");
-        const rows = await all(db, `SELECT p.id,p.name,p.price,p.price_minor,p.owner_user_id,p.quantity,p.reserved_quantity,p.available,p.auto_sold_out,p.approval_status,p.archived_at,u.role AS owner_role,u.status AS owner_status,a.status AS farmer_status FROM products p LEFT JOIN users u ON u.id=p.owner_user_id LEFT JOIN farmer_applications a ON a.user_id=u.id WHERE p.id IN (${marks}) AND ${PUBLIC_PRODUCT_PREDICATE}`, items.map((item) => item.productId));
+        const rows = await all(db, `SELECT p.id,p.name,p.price,p.price_minor,p.owner_user_id,p.category_id,p.quantity,p.reserved_quantity,p.available,p.auto_sold_out,p.approval_status,p.archived_at,u.role AS owner_role,u.status AS owner_status,a.status AS farmer_status FROM products p LEFT JOIN users u ON u.id=p.owner_user_id LEFT JOIN farmer_applications a ON a.user_id=u.id WHERE p.id IN (${marks}) AND ${PUBLIC_PRODUCT_PREDICATE}`, items.map((item) => item.productId));
         const byId = new Map(rows.map((row) => [Number(row.id), row]));
         if (byId.size !== items.length) throw Object.assign(new Error("unavailable"), { status: 400, publicMessage: "One or more products are unavailable" });
         for (const { productId, quantity } of items) {
@@ -113,6 +169,9 @@ function createOrderRouter({ db, auth, reservationTtlMs, now = () => new Date() 
           if (p.owner_user_id !== null && Number(p.owner_user_id) === Number(req.user.id)) throw Object.assign(new Error("self_order"), { status: 403, publicMessage: "You cannot order a product that you own" });
           if (Number(p.quantity) < quantity) throw Object.assign(new Error("stock"), { status: 409, publicMessage: `Insufficient stock for ${p.name}` });
         }
+        const couponQuote = couponCode ? await quoteCoupon(db, { code: couponCode, userId: req.user.id, items, products: byId, now: now() }) : null;
+        if (couponQuote && !couponQuote.valid) throw Object.assign(new Error(couponQuote.reason), { status: couponQuote.reason === "limit_reached" || couponQuote.reason === "customer_limit_reached" ? 409 : 400, publicMessage: couponQuote.message });
+        const allocations = new Map((couponQuote?.allocations || []).map((line) => [line.productId, line.discountMinor]));
         let totalPaise = 0;
         const orderItems = items.map(({ productId, quantity }) => {
           const product = byId.get(productId);
@@ -120,9 +179,18 @@ function createOrderRouter({ db, auth, reservationTtlMs, now = () => new Date() 
           if (!Number.isSafeInteger(pricePaise) || pricePaise <= 0 || pricePaise * quantity > Number.MAX_SAFE_INTEGER) throw Object.assign(new Error("price"), { status: 400, publicMessage: "A product has an invalid price" });
           totalPaise += pricePaise * quantity;
           if (!Number.isSafeInteger(totalPaise)) throw Object.assign(new Error("total"), { status: 400, publicMessage: "Order total is too large" });
-          return { productId, name: product.name, price: pricePaise / 100, qty: quantity };
+          return {
+            productId,
+            name: product.name,
+            price: pricePaise / 100,
+            qty: quantity,
+            lineSubtotalMinor: pricePaise * quantity,
+            lineDiscountMinor: allocations.get(productId) || 0,
+          };
         });
-        const total = totalPaise / 100;
+        const discountPaise = couponQuote?.discountMinor || 0;
+        const payablePaise = totalPaise - discountPaise;
+        const total = payablePaise / 100;
         // Stock is reserved, not sold. The conditional decrement moves units
         // from available stock into reserved stock in the same atomic UPDATE,
         // and marks the listing automatically sold out only when checkout itself
@@ -144,7 +212,24 @@ function createOrderRouter({ db, auth, reservationTtlMs, now = () => new Date() 
         }
         const createdAt = now();
         const expiresAt = toSqlUtc(new Date(createdAt.getTime() + ttlMs));
-        const inserted = await run(db, "INSERT INTO orders(user_id, items, total, status, payment_status, currency, address, idempotency_key, reservation_expires_at, inventory_reserved, legacy) VALUES(?, ?, ?, ?, ?, 'INR', ?, ?, ?, 1, 0)", [req.user.id, JSON.stringify(orderItems), total, ORDER_STATUS.PENDING_PAYMENT, PAYMENT_STATUS.PENDING, JSON.stringify(address), idempotencyKey, expiresAt]);
+        const couponSnapshot = couponQuote ? {
+          code: couponQuote.coupon.code,
+          discountType: couponQuote.coupon.discountType,
+          value: couponQuote.coupon.value,
+          eligibleSubtotalMinor: couponQuote.eligibleSubtotalMinor,
+          discountMinor: couponQuote.discountMinor,
+          appliedAt: toSqlUtc(createdAt),
+        } : null;
+        const inserted = await run(db, `INSERT INTO orders(user_id,items,total,status,payment_status,currency,address,idempotency_key,
+          reservation_expires_at,inventory_reserved,legacy,subtotal_minor,discount_minor,payable_minor,coupon_id,coupon_code_snapshot,coupon_snapshot_json)
+          VALUES(?,?,?,?,?,'INR',?,?,?,1,0,?,?,?,?,?,?)`,
+        [req.user.id, JSON.stringify(orderItems), total, ORDER_STATUS.PENDING_PAYMENT, PAYMENT_STATUS.PENDING,
+          JSON.stringify(address), idempotencyKey, expiresAt, totalPaise, discountPaise, payablePaise,
+          couponQuote?.coupon.id ?? null, couponQuote?.coupon.code ?? null, couponSnapshot ? JSON.stringify(couponSnapshot) : null]);
+        if (couponQuote) {
+          await run(db, "INSERT INTO coupon_redemptions(coupon_id,order_id,customer_user_id,status,reserved_at) VALUES(?,?,?,'reserved',?)",
+            [couponQuote.coupon.id, inserted.lastID, req.user.id, toSqlUtc(createdAt)]);
+        }
         const row = await get(db, "SELECT * FROM orders WHERE id = ? AND user_id = ?", [inserted.lastID, req.user.id]);
         return { order: decodeOrder(row), replayed: false };
       });
@@ -196,6 +281,7 @@ function createOrderRouter({ db, auth, reservationTtlMs, now = () => new Date() 
           return { conflict: true, message: "This order is no longer awaiting payment" };
         }
         await restoreReservedStock(db, order.items);
+        await releaseCouponReservation(db, order, "customer_cancelled", stamp);
         const fresh = await get(db, "SELECT * FROM orders WHERE id = ? AND user_id = ?", [id, req.user.id]);
         return { order: decodeOrder(fresh) };
       });

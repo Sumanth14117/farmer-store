@@ -246,6 +246,12 @@ export const placeOrder = (body, idempotencyKey) => apiRequest("/orders", {
   },
   body: json(body)
 });
+export const validateCoupon = body => apiRequest("/orders/coupons/validate", { method: "POST", body: json(body) });
+export const getAdminCoupons = (params = {}) => { const query = new URLSearchParams(Object.entries(params).filter(([, value]) => value !== undefined && value !== "")); return apiRequest(`/admin/coupons${query.size ? `?${query}` : ""}`); };
+export const getAdminCouponOptions = () => apiRequest("/admin/coupons/options");
+export const createAdminCoupon = body => apiRequest("/admin/coupons", { method: "POST", body: json(body) });
+export const updateAdminCoupon = (id, body) => apiRequest(`/admin/coupons/${encodeURIComponent(id)}`, { method: "PATCH", body: json(body) });
+export const archiveAdminCoupon = id => apiRequest(`/admin/coupons/${encodeURIComponent(id)}/archive`, { method: "POST", body: "{}" });
 export const getMyFarmerApplication = () => apiRequest("/farmer-applications/me");
 export const createFarmerApplication = body => apiRequest("/farmer-applications", { method: "POST", body: json(body) });
 export const updateFarmerApplication = body => apiRequest("/farmer-applications/me", { method: "PATCH", body: json(body) });

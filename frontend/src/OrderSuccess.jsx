@@ -17,7 +17,7 @@ export default function OrderSuccess() {
     return () => { active = false; };
   }, [id, state]);
   return <section className="content-page success-page"><div className="success-card">
-    {loading ? <p role="status">Loading order confirmation…</p> : order ? <><p className="eyebrow">Order placed</p><h1>Thank you!</h1><p>Your order has been saved successfully.</p><p><strong>Order #{order.id}</strong> · {order.status}</p><ul>{order.items.map((item, i) => <li key={`${item.productId}-${i}`}>{item.name} × {item.qty}</li>)}</ul><p>Total: <strong>₹{Number(order.total).toFixed(2)}</strong></p></> : <><h1>No recent confirmation found</h1><p>{error || "Place an order before visiting this page."}</p></>}
+    {loading ? <p role="status">Loading order confirmation…</p> : order ? <><p className="eyebrow">Order placed</p><h1>Thank you!</h1><p>Your order has been saved successfully.</p><p><strong>Order #{order.id}</strong> · {order.status}</p><ul>{order.items.map((item, i) => <li key={`${item.productId}-${i}`}>{item.name} × {item.qty}</li>)}</ul>{order.couponCode && <p>Coupon {order.couponCode}: −₹{(order.discountMinor / 100).toFixed(2)}</p>}<p>Total: <strong>₹{Number(order.total).toFixed(2)}</strong></p></> : <><h1>No recent confirmation found</h1><p>{error || "Place an order before visiting this page."}</p></>}
     <div className="button-row"><Link className="button-link" to="/orders">View my orders</Link><Link className="text-link" to="/store">Continue shopping</Link></div>
   </div></section>;
 }

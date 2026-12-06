@@ -1,7 +1,7 @@
-// Browser-level Farmer Store regression and M6 workflow tests.
+// Browser-level Farmer Store regression and M10 coupon workflow tests.
 //
-// Runs the real backend (isolated SQLite + upload directory), builds and serves
-// the real production frontend bundle, and drives the locally installed Chrome
+// Runs the real test-mode backend (isolated SQLite + upload directory), builds
+// and serves the production frontend bundle, and drives the locally installed Chrome
 // (or Edge) through the complete farmer / admin / customer workflows.
 //
 //   cd e2e && npm test
@@ -24,6 +24,7 @@ const FRONTEND = path.join(ROOT, "frontend");
 const backendRequire = createRequire(path.join(BACKEND, "package.json"));
 const sqlite3 = backendRequire("sqlite3");
 const sharp = backendRequire("sharp");
+const { applyPaymentSucceeded, bindProviderPaymentIntent } = backendRequire("./orderLifecycle");
 
 const API_PORT = Number(process.env.E2E_API_PORT || 4310);
 const WEB_PORT = Number(process.env.E2E_WEB_PORT || 4311);
@@ -88,6 +89,22 @@ async function apiRequest(pathname, { token, method = "GET", body } = {}) {
   let data = null;
   try { data = await response.json(); } catch { data = null; }
   return { status: response.status, data };
+}
+
+async function captureE2EOrder(db, orderId, amountMinor) {
+  const providerPaymentIntentId = `intent_e2e_${orderId}`;
+  const providerPaymentReference = `payment_e2e_${orderId}`;
+  await bindProviderPaymentIntent(db, { orderId, provider: "e2e", providerPaymentIntentId, providerPaymentReference });
+  return applyPaymentSucceeded(db, {
+    orderId,
+    provider: "e2e",
+    providerEventId: `event_e2e_${orderId}`,
+    amountMinor,
+    currency: "INR",
+    providerPaymentIntentId,
+    providerPaymentReference,
+    verifiedAt: new Date().toISOString(),
+  });
 }
 
 async function signup(name, email) {
@@ -265,7 +282,10 @@ async function main() {
     cwd: BACKEND,
     env: {
       ...process.env,
-      NODE_ENV: "production",
+      NODE_ENV: "test",
+      DEPLOYMENT_ENV: "test",
+      M3_TEST_SECURITY_BYPASS: "true",
+      // This bypass is test-only and applies only to the disposable E2E server/database.
       PORT: String(API_PORT),
       DB_FILE: dbPath,
       UPLOAD_DIR: uploadDir,
@@ -279,6 +299,7 @@ async function main() {
       // from one loopback client; keep the production default untouched and raise only this
       // disposable E2E server's authentication request budget.
       AUTH_RATE_LIMIT_MAX: "20",
+      EMAIL_PROVIDER: "test",
       UPLOAD_MIN_FREE_BYTES: "0",
       HEALTH_TIMEOUT_MS: "2000",
       GOOGLE_CLIENT_ID: "",
@@ -290,7 +311,7 @@ async function main() {
 
   log("seeding users, applications and products through the public API");
   const customer = await signup("E2E Customer", "e2e-customer@example.test");
-  await signup("E2E Customer Two", "e2e-customer-two@example.test");
+  const customerTwo = await signup("E2E Customer Two", "e2e-customer-two@example.test");
   const farmer = await signup("E2E Farmer", "e2e-farmer@example.test");
   const farmer2 = await signup("E2E Farmer Two", "e2e-farmer2@example.test");
   const farmer3 = await signup("E2E Farmer Three", "e2e-farmer3@example.test");
@@ -305,6 +326,7 @@ async function main() {
   try {
     await sql(db, "UPDATE users SET role='farmer' WHERE id IN (?,?,?)", [farmer.user.id, farmer2.user.id, farmer3.user.id]);
     await sql(db, "UPDATE users SET role='admin', is_admin=1 WHERE id=?", [admin.user.id]);
+    await sql(db, "INSERT OR IGNORE INTO payment_providers(provider,display_name,active) VALUES('e2e','E2E test provider',1)");
     // M5.2 discovery fixtures for the disposable database. Consent is explicit: existing
     // farmers do not become visible merely because a later migration added the column.
     // Some fixtures retain private coordinates and one has none; discovery must match by
@@ -376,6 +398,7 @@ async function main() {
     });
     log("M8 customer uses search suggestions, wishlist, account isolation and recently viewed");
     const customerPage = customerSession.page;
+    await customerPage.setViewportSize({ width: 1280, height: 900 });
     await customerPage.goto(`${WEB}/store`);
     await customerPage.getByRole("heading", { name: "Featured from local farms" }).waitFor();
     await customerPage.locator("#market-search").fill("E2E Tom");
@@ -427,9 +450,11 @@ async function main() {
     const orderId = Number(confirmation.match(/\d+/)[0]);
     const stock = await sqlGet(readDb, "SELECT quantity FROM products WHERE id=?", [tomatoes.data.product.id]);
     assert.equal(stock.quantity, 4, "checkout must decrement inventory transactionally");
+    const captured = await captureE2EOrder(readDb, orderId, 2000);
+    assert.equal(captured.outcome, "applied", "the E2E test provider consumes the order through the existing internal verified-payment seam");
     log("checkout confirmed", `order ${orderId}, tomatoes stock ${stock.quantity}`);
 
-    log("2/13 farmer creates a product and uploads an image");
+    log("2/14 farmer creates a product and uploads an image");
     const farmerPage = farmerSession.page;
     await farmerPage.goto(`${WEB}/farmer/products`);
     await farmerPage.getByRole("button", { name: /Add product/ }).click();
@@ -475,7 +500,7 @@ async function main() {
     assert.equal(metadata.format, "png");
     assert.equal(metadata.exif, undefined, "uploaded metadata must be stripped");
 
-    log("3/13 admin approves the newly created product");
+    log("3/14 admin approves the newly created product");
     const adminPage = adminSession.page;
     await adminPage.goto(`${WEB}/admin/products`);
     await adminPage.getByLabel("Search products or farmers").fill("E2E Cucumbers Fresh");
@@ -491,7 +516,7 @@ async function main() {
     }
     assert.ok(approvedProduct, "approved product must appear in the public marketplace API");
 
-    log("4/13 customer sees the approved product");
+    log("4/14 customer sees the approved product");
     await customerPage.goto(`${WEB}/store`);
     await customerPage.getByRole("link", { name: "View E2E Cucumbers Fresh" }).waitFor();
     await adminPage.goto(`${WEB}/admin/products`);
@@ -506,7 +531,7 @@ async function main() {
     await adminPage.getByRole("button", { name: "Remove from featured" }).click();
     await adminPage.getByRole("status").filter({ hasText: "removed from featured products" }).waitFor();
 
-    log("5/13 admin rejects another product with a reason");
+    log("5/14 admin rejects another product with a reason");
     const reason = "Please add clearer harvest and storage details.";
     await adminPage.goto(`${WEB}/admin/products`);
     await adminPage.getByLabel("Search products or farmers").fill("E2E Cucumbers");
@@ -523,7 +548,7 @@ async function main() {
     assert.equal(rejected.data.product.approval_status, "rejected");
     assert.equal(rejected.data.product.moderation_reason, reason);
 
-    log("6/13 farmer edits the rejected product and resubmits it");
+    log("6/14 farmer edits the rejected product and resubmits it");
     await farmerPage.goto(`${WEB}/farmer/products`);
     const rejectedRow = farmerPage.locator("tr").filter({ has: farmerPage.getByText("E2E Cucumbers", { exact: true }) });
     await rejectedRow.waitFor();
@@ -542,7 +567,7 @@ async function main() {
     assert.equal(resubmitted.data.product.approval_status, "pending");
     assert.equal(resubmitted.data.product.moderation_reason, null);
 
-    log("7/13 admin approves the resubmitted product and history keeps the resubmission");
+    log("7/14 admin approves the resubmitted product and history keeps the resubmission");
     await adminPage.goto(`${WEB}/admin/products`);
     await adminPage.getByLabel("Search products or farmers").fill("E2E Cucumbers");
     await adminPage.getByLabel("Review status").selectOption("");
@@ -561,7 +586,7 @@ async function main() {
     }
     assert.ok(finalProduct, "the resubmitted product must be live after approval");
 
-    log("8/13 a zero-stock product cannot become purchasable");
+    log("8/14 a zero-stock product cannot become purchasable");
     await farmerPage.goto(`${WEB}/farmer/products`);
     await openFarmerEditor(farmerPage, "E2E Zero Stock");
     if (!(await farmerPage.getByLabel(/Available for purchase/).isChecked())) await farmerPage.getByLabel(/Available for purchase/).check();
@@ -572,7 +597,7 @@ async function main() {
     await customerPage.getByRole("button", { name: "Apply filters" }).click();
     await customerPage.getByText(/No products match/).waitFor();
 
-    log("9/13 another farmer cannot read or modify these products");
+    log("9/14 another farmer cannot read or modify these products");
     const otherContext = await browser.newContext({ viewport: { width: 1280, height: 900 } });
     const otherPage = await otherContext.newPage();
     otherPage.setDefaultTimeout(20000);
@@ -586,7 +611,7 @@ async function main() {
     assert.equal(foreignDelete.status, 404, "a farmer must not delete another farmer's product");
     await otherContext.close();
 
-    log("10/13 customer discovers approved farmers by locality and PIN without coordinate probing");
+    log("10/14 customer discovers approved farmers by locality and PIN without coordinate probing");
     const coordinateProbe = await apiRequest("/marketplace/farmers?latitude=12.2958&longitude=76.6394&sort=distance");
     assert.equal(coordinateProbe.status, 400, "public discovery must reject arbitrary coordinates");
     const pinProbe = await apiRequest("/marketplace/farmers?location=570001&limit=10");
@@ -606,7 +631,7 @@ async function main() {
     await customerPage.setViewportSize({ width: 390, height: 844 });
     assert.equal(await customerPage.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth), true, "nearby discovery must not overflow horizontally at 390px");
 
-    log("10b/13 farmer controls public directory visibility and opt-out is immediate");
+    log("10b/14 farmer controls public directory visibility and opt-out is immediate");
     await farmerPage.setViewportSize({ width: 1280, height: 900 });
     await farmerPage.goto(`${WEB}/farmer-application`);
     const visibility = farmerPage.getByLabel(/Allow my farm to appear in the public farmer directory/);
@@ -624,7 +649,7 @@ async function main() {
     await customerPage.getByRole("button", { name: "Find farmers" }).click();
     await customerPage.getByRole("heading", { name: "E2E Farm" }).waitFor();
 
-    log("11/13 customer compares identical products and sees the cheapest offer");
+    log("11/14 customer compares identical products and sees the cheapest offer");
     await customerPage.goto(`${WEB}/compare`);
     await customerPage.getByLabel("Product to compare").fill("E2E Compare Spinach");
     await customerPage.getByRole("button", { name: "Compare" }).click();
@@ -638,12 +663,13 @@ async function main() {
     assert.match(await compareGroup.textContent(), /Second Farm/);
     assert.equal(await customerPage.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth), true, "price comparison must not overflow horizontally at 390px");
 
-    log("12/13 farmer reviews analytics calculated from real orders and filters by period");
+    log("12/14 farmer reviews analytics calculated from real orders and filters by period");
     const basilListing = await apiRequest("/products/farmer", { token: farmer.accessToken, method: "POST", body: { name: "E2E Basil", description: "Analytics fixture grown for the browser workflow test.", price: 25, unit: "kg", quantity: 20, available: true, location: "E2E Farm", category_id: defaultCategoryId } });
     assert.equal(basilListing.status, 201, JSON.stringify(basilListing.data));
     assert.equal((await moderationRequest(basilListing.data.product.id, "approve", { token: admin.accessToken })).status, 200);
     const olderOrder = await apiRequest("/orders", { token: customer.accessToken, method: "POST", body: { items: [{ productId: basilListing.data.product.id, quantity: 4 }], address: { name: "E2E Buyer", phone: "+91 90000 00000", street: "1 Test Lane", city: "Mysuru", pincode: "570001" } } });
     assert.equal(olderOrder.status, 201, JSON.stringify(olderOrder.data));
+    assert.equal((await captureE2EOrder(readDb, olderOrder.data.order.id, 10000)).outcome, "applied");
     // Backdate the second real order so the 30-day and 90-day windows differ. This proves
     // the filter reaches the query, not only the label.
     await sql(readDb, "UPDATE orders SET created_at=datetime('now','-45 days') WHERE id=?", [olderOrder.data.order.id]);
@@ -655,6 +681,7 @@ async function main() {
     assert.equal((await moderationRequest(saffronListing.data.product.id, "approve", { token: admin.accessToken })).status, 200);
     const saffronOrder = await apiRequest("/orders", { token: customer.accessToken, method: "POST", body: { items: [{ productId: saffronListing.data.product.id, quantity: 1 }], address: { name: "E2E Buyer", phone: "+91 90000 00000", street: "1 Test Lane", city: "Mysuru", pincode: "570001" } } });
     assert.equal(saffronOrder.status, 201, JSON.stringify(saffronOrder.data));
+    assert.equal((await captureE2EOrder(readDb, saffronOrder.data.order.id, 50000)).outcome, "applied");
     await sql(readDb, "UPDATE orders SET created_at=datetime('now','-45 days') WHERE id=?", [saffronOrder.data.order.id]);
 
     // An approved listing with no stock is not publicly live, so its label has to
@@ -728,7 +755,19 @@ async function main() {
     await farmerPage.getByLabel("Color theme").selectOption("dark");
     await farmerPage.setViewportSize({ width: 390, height: 844 });
     await farmerPage.waitForFunction(() => document.documentElement.dataset.theme === "dark");
-    assert.equal(await farmerPage.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth), true, "analytics must not overflow at 390px");
+    const analyticsOverflow = await farmerPage.evaluate(() => ({
+      documentWidth: document.documentElement.scrollWidth,
+      viewportWidth: document.documentElement.clientWidth,
+      elements: [...document.querySelectorAll("body *")].filter((element) => {
+        const bounds = element.getBoundingClientRect();
+        return bounds.width > 0 && (bounds.left < -1 || bounds.right > innerWidth + 1);
+      }).slice(0, 12).map((element) => ({
+        tag: element.tagName.toLowerCase(), className: String(element.className).slice(0, 80),
+        left: Math.round(element.getBoundingClientRect().left), right: Math.round(element.getBoundingClientRect().right),
+        width: Math.round(element.getBoundingClientRect().width),
+      })),
+    }));
+    assert.ok(analyticsOverflow.documentWidth <= analyticsOverflow.viewportWidth, `analytics must not overflow at 390px: ${JSON.stringify(analyticsOverflow)}`);
     const analyticsWidth = await farmerPage.locator(".analytics-chart-wide").boundingBox();
     assert.ok(analyticsWidth.x >= 0 && analyticsWidth.x + analyticsWidth.width <= 390, "charts must fit the mobile viewport");
     const mobileTable = await farmerPage.locator('details[data-chart-table="top-products"]').boundingBox();
@@ -736,7 +775,7 @@ async function main() {
     await farmerPage.getByLabel("Color theme").selectOption("light");
     await farmerPage.setViewportSize({ width: 1280, height: 900 });
 
-    log("13/13 another farmer cannot see these analytics");
+    log("13/14 another farmer cannot see these analytics");
     const otherAnalyticsContext = await browser.newContext({ viewport: { width: 1280, height: 900 } });
     const otherAnalyticsPage = await otherAnalyticsContext.newPage();
     otherAnalyticsPage.setDefaultTimeout(20000);
@@ -751,7 +790,76 @@ async function main() {
     assert.equal(JSON.stringify(otherSummary.data).includes("E2E Basil"), false);
     await otherAnalyticsContext.close();
 
-    console.log("\n[e2e] PASS — all 13 browser workflows completed");
+    log("14/14 admin creates a coupon and customer reserves, cancels and releases it");
+    await adminPage.goto(`${WEB}/admin/coupons`);
+    await adminPage.getByRole("heading", { name: "Coupons and discounts" }).waitFor();
+    await adminPage.getByRole("button", { name: "Create coupon" }).click();
+    await adminPage.setViewportSize({ width: 390, height: 844 });
+    assert.equal(await adminPage.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth), true, "coupon editor must not overflow at 390px");
+    await adminPage.setViewportSize({ width: 1280, height: 900 });
+    await adminPage.getByLabel("Code", { exact: true }).fill("E2E10");
+    await adminPage.getByLabel("Percentage (up to 2 decimals)").fill("10");
+    await adminPage.getByLabel("Global redemption limit").fill("1");
+    await adminPage.getByLabel("Uses per customer").fill("1");
+    await adminPage.getByRole("button", { name: "Save coupon" }).click();
+    await adminPage.getByRole("status").filter({ hasText: "Coupon created." }).waitFor();
+    const couponRow = adminPage.locator("tr").filter({ has: adminPage.getByText("E2E10", { exact: true }) });
+    await couponRow.waitFor();
+    assert.match(await couponRow.textContent(), /Active/);
+
+    const couponCustomerPage = customerTwoSession.page;
+    await couponCustomerPage.goto(`${WEB}/products/${tomatoes.data.product.id}`);
+    await couponCustomerPage.getByRole("heading", { name: "E2E Tomatoes" }).waitFor();
+    await couponCustomerPage.getByRole("button", { name: "Add to cart" }).click();
+    await couponCustomerPage.getByRole("link", { name: /View cart/ }).click();
+    await couponCustomerPage.getByRole("button", { name: "Continue to checkout" }).click();
+    await couponCustomerPage.setViewportSize({ width: 390, height: 844 });
+    assert.equal(await couponCustomerPage.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth), true, "coupon checkout must not overflow at 390px");
+    await couponCustomerPage.setViewportSize({ width: 1280, height: 900 });
+    await couponCustomerPage.getByLabel("Enter a coupon code").fill(" e2e10 ");
+    await couponCustomerPage.getByRole("button", { name: "Apply" }).click();
+    await couponCustomerPage.getByRole("status").filter({ hasText: /E2E10 applied/ }).waitFor();
+    await couponCustomerPage.getByText("−₹2.00").waitFor();
+    await couponCustomerPage.getByLabel("Full name").fill("E2E Coupon Buyer");
+    await couponCustomerPage.getByLabel("Phone number").fill("+91 90000 00001");
+    await couponCustomerPage.getByLabel("Street and house number").fill("2 Coupon Lane");
+    await couponCustomerPage.getByLabel("City").fill("Mysuru");
+    await couponCustomerPage.getByLabel("Postal code").fill("570001");
+    await couponCustomerPage.getByRole("button", { name: "Place order" }).click();
+    await couponCustomerPage.waitForURL(/\/success\?id=\d+/, { timeout: 20000 });
+    const couponConfirmation = await couponCustomerPage.getByText(/^Order #\d+/).textContent();
+    const couponOrderId = Number(couponConfirmation.match(/\d+/)[0]);
+    const couponOrder = await sqlGet(readDb, "SELECT coupon_id,coupon_code_snapshot,subtotal_minor,discount_minor,payable_minor,total,coupon_snapshot_json FROM orders WHERE id=?", [couponOrderId]);
+    assert.equal(couponOrder.coupon_code_snapshot, "E2E10");
+    assert.equal(couponOrder.subtotal_minor, 2000);
+    assert.equal(couponOrder.discount_minor, 200);
+    assert.equal(couponOrder.payable_minor, 1800);
+    assert.equal(couponOrder.total, 18);
+    assert.equal(JSON.parse(couponOrder.coupon_snapshot_json).discountMinor, 200);
+    const redemption = await sqlGet(readDb, "SELECT status FROM coupon_redemptions WHERE order_id=?", [couponOrderId]);
+    assert.equal(redemption.status, "reserved");
+    const blockedPreview = await apiRequest("/orders/coupons/validate", {
+      token: customer.accessToken,
+      method: "POST",
+      body: { code: "E2E10", items: [{ productId: tomatoes.data.product.id, quantity: 1 }] }
+    });
+    assert.equal(blockedPreview.status, 422, "another customer's preview must respect a live global reservation");
+
+    const cancellation = await apiRequest(`/orders/${couponOrderId}/cancel`, { token: customerTwo.accessToken, method: "POST" });
+    assert.equal(cancellation.status, 200, JSON.stringify(cancellation.data));
+    const released = await sqlGet(readDb, "SELECT status,release_reason FROM coupon_redemptions WHERE order_id=?", [couponOrderId]);
+    assert.equal(released.status, "released");
+    assert.equal(released.release_reason, "customer_cancelled");
+    const availableAgain = await apiRequest("/orders/coupons/validate", {
+      token: customer.accessToken,
+      method: "POST",
+      body: { code: "E2E10", items: [{ productId: tomatoes.data.product.id, quantity: 1 }] }
+    });
+    assert.equal(availableAgain.status, 200, JSON.stringify(availableAgain.data));
+    await adminPage.getByRole("button", { name: "Search / refresh" }).click();
+    assert.match(await couponRow.textContent(), /0 consumed · 0 reserved of 1/);
+
+    console.log("\n[e2e] PASS — all 14 browser workflows completed");
   } catch (error) {
     for (const [name, session] of Object.entries({ customer: customerSession, farmer: farmerSession, admin: adminSession })) {
       try { await session.page.screenshot({ path: path.join(artifacts, `failure-${name}.png`), fullPage: true }); } catch {}
