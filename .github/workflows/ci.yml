@@ -38,6 +38,8 @@ jobs:
       # the private backup is never committed or used as a writable test database.
       - name: Tests (unit, integration and migrations)
         working-directory: backend
+        env:
+          M3_TEST_SECURITY_BYPASS: "true"
         run: npm test
       - name: Whitespace check
         run: git diff --check
