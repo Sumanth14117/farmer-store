@@ -45,6 +45,12 @@ const { createMarketplaceRouter } = require("./marketplaceRoutes");
 const { createWriteLimiter } = require("./writeLimits");
 const { createCustomerExperienceRouter } = require("./customerExperienceRoutes");
 const { createFarmerAnalyticsRouter } = require("./farmerAnalytics");
+const {
+  createAdminOrderWorkflowRouter,
+  createCustomerOrderTrackingRouter,
+  createFarmerOrderRouter,
+  createNotificationRouter,
+} = require("./orderTrackingRoutes");
 const { startReservationExpiryWorker, startPaymentApplicationRetryWorker } = require("./orderLifecycle");
 const { startWorker: startEmailOutboxWorker } = require("./emailOutbox");
 const SRL = require("./securityRateLimit");
@@ -245,6 +251,16 @@ function createApp(options = {}) {
     auth,
     analyticsLimit: farmerAnalyticsLimit
   }));
+  app.use("/api/order-tracking", createCustomerOrderTrackingRouter({ db, auth }));
+  app.use("/api/farmer/orders", createFarmerOrderRouter({ db, auth }));
+  app.use("/api/admin/order-requests", (req, res, next) => {
+    auth(req, res, (e) => {
+      if (e) return;
+      if (!req.user?.email_verified) return res.status(403).json({ error: "Email verification required" });
+      return enforceAdminMfa(req, res, next);
+    });
+  }, createAdminOrderWorkflowRouter({ db, auth }));
+  app.use("/api/notifications", createNotificationRouter({ db, auth }));
   app.use("/api/customer-experience", createCustomerExperienceRouter({
     db,
     auth,

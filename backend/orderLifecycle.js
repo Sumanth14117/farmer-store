@@ -1,4 +1,5 @@
 const { all, get, run, transaction } = require("./sqlite");
+const { createPaidOrderFulfillments, recordOrderEvent } = require("./orderTrackingService");
 
 // ---------------------------------------------------------------------------
 // Order lifecycle, inventory reservations and the payment boundary.
@@ -302,7 +303,7 @@ async function expireOverdueReservations(db, { limit = 50, now = new Date() } = 
   for (const { id } of candidates) {
     try {
       const claimed = await transaction(db, async () => {
-        const order = await get(db, "SELECT id,items,coupon_id FROM orders WHERE id = ?", [id]);
+        const order = await get(db, "SELECT id,items,coupon_id,user_id FROM orders WHERE id = ?", [id]);
         if (!order) return false;
         const updated = await run(
           db,
@@ -315,6 +316,16 @@ async function expireOverdueReservations(db, { limit = 50, now = new Date() } = 
         if (updated.changes !== 1) return false;
         await restoreReservedStock(db, order.items);
         await releaseCouponReservation(db, order, "order_expired", cutoff);
+        await recordOrderEvent(db, {
+          eventKey: `order:${id}:expired`,
+          orderId: id,
+          actorRole: "system",
+          eventType: "order_expired",
+          fromStatus: ORDER_STATUS.PENDING_PAYMENT,
+          toStatus: ORDER_STATUS.EXPIRED,
+          recipients: [order.user_id],
+          now: cutoff,
+        });
         return true;
       });
       if (claimed) expired += 1;
@@ -590,6 +601,8 @@ async function applyIngestedCapture(db, ingestionId, { retry = false, forceRetry
         else {
           await consumeReservedStock(db, order.items);
           await consumeCouponReservation(db, order, ingestion.received_at);
+          const paidOrder = await get(db, "SELECT * FROM orders WHERE id=?", [order.id]);
+          await createPaidOrderFulfillments(db, paidOrder, { now: ingestion.received_at });
           appliedAt = ingestion.received_at;
         }
       }
@@ -695,6 +708,16 @@ async function applyPaymentFailed(db, { orderId, now = new Date() } = {}) {
     if (updated.changes !== 1) return { conflict: true, reason: "order_state_changed" };
     await restoreReservedStock(db, order.items);
     await releaseCouponReservation(db, order, "payment_failed", timestamp);
+    await recordOrderEvent(db, {
+      eventKey: `order:${orderId}:payment-failed`,
+      orderId,
+      actorRole: "system",
+      eventType: "order_cancelled",
+      fromStatus: ORDER_STATUS.PENDING_PAYMENT,
+      toStatus: ORDER_STATUS.CANCELLED,
+      recipients: [order.user_id],
+      now: timestamp,
+    });
     return { order: await get(db, "SELECT * FROM orders WHERE id=?", [orderId]) };
   });
 }
@@ -727,7 +750,8 @@ function sameRefund(ingestion, event) {
     && Number(ingestion.amount_minor) === event.amountMinor
     && ingestion.currency === event.currency
     && ingestion.provider_payment_intent_id === event.providerPaymentIntentId
-    && ingestion.provider_payment_reference === event.providerPaymentReference;
+    && ingestion.provider_payment_reference === event.providerPaymentReference
+    && Number(ingestion.order_refund_request_id || 0) === Number(event.refundRequestId || 0);
 }
 
 // Internal application of one already-ingested refund event. Mirrors
@@ -752,6 +776,7 @@ async function applyIngestedRefund(db, ingestionId, { retry = false, forceRetry 
       const providerPaymentReference = ingestion.provider_payment_reference;
       const verifiedSql = ingestion.verified_at;
       const receivedAt = ingestion.received_at;
+      const refundRequestId = ingestion.order_refund_request_id === null ? null : Number(ingestion.order_refund_request_id);
       const order = await get(db, "SELECT * FROM orders WHERE id=?", [orderId]);
       let reason = null;
       const intent = await get(db, "SELECT * FROM payment_provider_intents WHERE provider=? AND provider_payment_intent_id=?", [provider, providerPaymentIntentId]);
@@ -765,6 +790,17 @@ async function applyIngestedRefund(db, ingestionId, { retry = false, forceRetry 
       const capturedMinor = Number(capture?.amount || 0), refundedMinor = Number(refunded?.amount || 0);
       if (!reason && (!Number.isSafeInteger(capturedMinor) || capturedMinor < 1)) reason = "verified_capture_missing";
       if (!reason && amountMinor > capturedMinor - refundedMinor) reason = "refund_exceeds_captured_balance";
+      let refundRequest = null;
+      if (!reason && refundRequestId !== null) {
+        refundRequest = await get(db, "SELECT * FROM order_refund_requests WHERE id=?", [refundRequestId]);
+        if (!refundRequest || Number(refundRequest.order_id) !== orderId || refundRequest.status !== "processing") reason = "refund_request_not_processing";
+        else {
+          const linked = await get(db, `SELECT COALESCE(SUM(r.amount_minor),0) AS amount
+            FROM payment_refund_events r JOIN payment_event_ingestions i ON i.id=r.ingestion_id
+            WHERE i.order_refund_request_id=?`, [refundRequestId]);
+          if (amountMinor > Number(refundRequest.amount_minor) - Number(linked?.amount || 0)) reason = "refund_exceeds_request";
+        }
+      }
       if (reason) {
         await run(db, "INSERT INTO payment_event_processing_outcomes(ingestion_id,order_id,outcome,reason,ledger,created_at) VALUES(?,?,'needs_reconciliation',?,'none',?)", [ingestionId, orderId, reason, receivedAt]);
         return { outcome: "needs_reconciliation", reason, ingestionId, refundedMinor };
@@ -774,10 +810,38 @@ async function applyIngestedRefund(db, ingestionId, { retry = false, forceRetry 
         await run(db, "INSERT INTO payment_event_processing_outcomes(ingestion_id,order_id,outcome,reason,ledger,created_at) VALUES(?,?,'duplicate','already_applied','none',?)", [ingestionId, orderId, receivedAt]);
         return { duplicate: true, outcome: "duplicate", reason: "already_applied", ingestionId };
       }
-      await run(db, "INSERT INTO payment_refund_events(ingestion_id,order_id,provider,amount_minor,currency,provider_payment_intent_id,provider_payment_reference,verified_at,received_at,created_at) VALUES(?,?,?,?,?,?,?,?,?,?)", [ingestionId, orderId, provider, amountMinor, currency, providerPaymentIntentId, providerPaymentReference, verifiedSql, receivedAt, receivedAt]);
+      const insertedRefund = await run(db, "INSERT INTO payment_refund_events(ingestion_id,order_id,provider,amount_minor,currency,provider_payment_intent_id,provider_payment_reference,verified_at,received_at,created_at) VALUES(?,?,?,?,?,?,?,?,?,?)", [ingestionId, orderId, provider, amountMinor, currency, providerPaymentIntentId, providerPaymentReference, verifiedSql, receivedAt, receivedAt]);
       const cumulativeRefundMinor = refundedMinor + amountMinor;
       const fullRefund = cumulativeRefundMinor === capturedMinor;
       if (fullRefund) await run(db, "UPDATE orders SET payment_status='refunded',refunded_at=? WHERE id=? AND payment_status IN ('paid','refunded')", [receivedAt, orderId]);
+      if (refundRequest) {
+        const requestRefunded = await get(db, `SELECT COALESCE(SUM(r.amount_minor),0) AS amount
+          FROM payment_refund_events r JOIN payment_event_ingestions i ON i.id=r.ingestion_id
+          WHERE i.order_refund_request_id=?`, [refundRequestId]);
+        const requestComplete = Number(requestRefunded?.amount || 0) >= Number(refundRequest.amount_minor);
+        const nextStatus = requestComplete ? "completed" : "processing";
+        if (requestComplete) {
+          const updateRequest = await run(db, "UPDATE order_refund_requests SET status='completed',payment_refund_event_id=?,completed_at=?,updated_at=? WHERE id=? AND status='processing' AND payment_refund_event_id IS NULL",
+            [insertedRefund.lastID, receivedAt, receivedAt, refundRequestId]);
+          if (updateRequest.changes !== 1) throw new Error("Refund request state changed while applying verified evidence");
+        }
+        await run(db, `INSERT INTO order_refund_request_events(event_key,refund_request_id,actor_user_id,actor_role,from_status,to_status,created_at)
+          VALUES(?,?,NULL,'system','processing',?,?)`,
+        [`refund:${refundRequestId}:evidence:${ingestionId}`, refundRequestId, nextStatus, receivedAt]);
+        const admins = await all(db, "SELECT id FROM users WHERE role='admin' AND status='active'");
+        const fulfillment = await get(db, "SELECT farmer_user_id FROM order_fulfillments WHERE id=?", [refundRequest.fulfillment_id]);
+        await recordOrderEvent(db, {
+          eventKey: `order:${orderId}:refund-evidence:${ingestionId}`,
+          orderId,
+          fulfillmentId: refundRequest.fulfillment_id,
+          actorRole: "system",
+          eventType: requestComplete ? "refund_completed" : "refund_processing",
+          fromStatus: "processing",
+          toStatus: nextStatus,
+          recipients: [order.user_id, fulfillment?.farmer_user_id, ...admins.map((row) => row.id)],
+          now: receivedAt,
+        });
+      }
       await run(db, "INSERT INTO payment_event_processing_outcomes(ingestion_id,order_id,outcome,reason,ledger,created_at) VALUES(?,?,'applied',?,'none',?)", [ingestionId, orderId, fullRefund ? "full_refund" : "partial_refund", receivedAt]);
       return { outcome: "applied", ingestionId, refundMinor: amountMinor, cumulativeRefundMinor, capturedMinor, fullRefund, paymentStatus: fullRefund ? PAYMENT_STATUS.REFUNDED : order.payment_status };
     });
@@ -806,7 +870,7 @@ async function applyIngestedRefund(db, ingestionId, { retry = false, forceRetry 
 
 async function applyRefundSucceeded(db, {
   orderId, provider, providerEventId, eventType = "refund.succeeded", amountMinor,
-  currency, providerPaymentIntentId, providerPaymentReference = null, now = new Date(), verifiedAt,
+  currency, providerPaymentIntentId, providerPaymentReference = null, refundRequestId = null, now = new Date(), verifiedAt,
 } = {}) {
   if (!Number.isSafeInteger(orderId) || orderId < 1) throw new Error("orderId must be a positive integer");
   provider = await canonicalProvider(db, provider);
@@ -816,13 +880,14 @@ async function applyRefundSucceeded(db, {
   if (typeof currency !== "string" || !CURRENCY_PATTERN.test(currency)) throw new Error("currency must be a three-letter upper-case code");
   if (typeof providerPaymentIntentId !== "string" || !PROVIDER_IDENTIFIER_PATTERN.test(providerPaymentIntentId)) throw new Error("providerPaymentIntentId is invalid");
   if (providerPaymentReference !== null && (typeof providerPaymentReference !== "string" || !PROVIDER_IDENTIFIER_PATTERN.test(providerPaymentReference))) throw new Error("providerPaymentReference is invalid");
+  if (refundRequestId !== null && (!Number.isSafeInteger(refundRequestId) || refundRequestId < 1)) throw new Error("refundRequestId must be a positive integer or null");
   if (!verifiedAt || verifiedAt === 0) throw new Error("verifiedAt is required and must be verified by the provider adapter");
   const receivedAt = asUtcTimestamp(now, "now"), verifiedSql = asUtcTimestamp(verifiedAt, "verifiedAt");
-  const payload = { orderId, eventType, amountMinor, currency, providerPaymentIntentId, providerPaymentReference };
+  const payload = { orderId, eventType, amountMinor, currency, providerPaymentIntentId, providerPaymentReference, refundRequestId };
   let ingestionId;
   try {
-    const inserted = await transaction(db, async () => run(db, `INSERT INTO payment_event_ingestions(provider,provider_event_id,event_type,amount_minor,currency,provider_payment_intent_id,provider_payment_reference,order_id,verified_at,received_at,legacy_evidence,source,created_at)
-      VALUES(?,?,?,?,?,?,?,?,?,?,0,'verified_refund',?)`, [provider, providerEventId, eventType, amountMinor, currency, providerPaymentIntentId, providerPaymentReference, orderId, verifiedSql, receivedAt, receivedAt]));
+    const inserted = await transaction(db, async () => run(db, `INSERT INTO payment_event_ingestions(provider,provider_event_id,event_type,amount_minor,currency,provider_payment_intent_id,provider_payment_reference,order_id,verified_at,received_at,legacy_evidence,source,created_at,order_refund_request_id)
+      VALUES(?,?,?,?,?,?,?,?,?,?,0,'verified_refund',?,?)`, [provider, providerEventId, eventType, amountMinor, currency, providerPaymentIntentId, providerPaymentReference, orderId, verifiedSql, receivedAt, receivedAt, refundRequestId]));
     ingestionId = inserted.lastID;
   } catch (error) {
     const existing = await get(db, "SELECT * FROM payment_event_ingestions WHERE provider=? AND provider_event_id=?", [provider, providerEventId]);

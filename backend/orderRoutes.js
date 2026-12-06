@@ -4,6 +4,7 @@ const config = require("./config");
 const { createWriteLimiter } = require("./writeLimits");
 const { PUBLIC_PRODUCT_PREDICATE } = require("./productVisibility");
 const { loadCartProducts, normalizeCouponCode, quoteCoupon } = require("./couponService");
+const { recordOrderEvent } = require("./orderTrackingService");
 const {
   ORDER_STATUS,
   PAYMENT_STATUS,
@@ -184,6 +185,9 @@ function createOrderRouter({ db, auth, reservationTtlMs, now = () => new Date() 
             name: product.name,
             price: pricePaise / 100,
             qty: quantity,
+            farmerUserId: Number.isSafeInteger(Number(product.owner_user_id)) && Number(product.owner_user_id) > 0
+              ? Number(product.owner_user_id)
+              : null,
             lineSubtotalMinor: pricePaise * quantity,
             lineDiscountMinor: allocations.get(productId) || 0,
           };
@@ -230,6 +234,16 @@ function createOrderRouter({ db, auth, reservationTtlMs, now = () => new Date() 
           await run(db, "INSERT INTO coupon_redemptions(coupon_id,order_id,customer_user_id,status,reserved_at) VALUES(?,?,?,'reserved',?)",
             [couponQuote.coupon.id, inserted.lastID, req.user.id, toSqlUtc(createdAt)]);
         }
+        await recordOrderEvent(db, {
+          eventKey: `order:${inserted.lastID}:placed`,
+          orderId: inserted.lastID,
+          actorUserId: req.user.id,
+          actorRole: "customer",
+          eventType: "order_placed",
+          toStatus: ORDER_STATUS.PENDING_PAYMENT,
+          recipients: [req.user.id],
+          now: createdAt,
+        });
         const row = await get(db, "SELECT * FROM orders WHERE id = ? AND user_id = ?", [inserted.lastID, req.user.id]);
         return { order: decodeOrder(row), replayed: false };
       });
@@ -282,6 +296,17 @@ function createOrderRouter({ db, auth, reservationTtlMs, now = () => new Date() 
         }
         await restoreReservedStock(db, order.items);
         await releaseCouponReservation(db, order, "customer_cancelled", stamp);
+        await recordOrderEvent(db, {
+          eventKey: `order:${id}:unpaid-cancelled`,
+          orderId: id,
+          actorUserId: req.user.id,
+          actorRole: "customer",
+          eventType: "order_cancelled",
+          fromStatus: ORDER_STATUS.PENDING_PAYMENT,
+          toStatus: ORDER_STATUS.CANCELLED,
+          recipients: [req.user.id],
+          now: stamp,
+        });
         const fresh = await get(db, "SELECT * FROM orders WHERE id = ? AND user_id = ?", [id, req.user.id]);
         return { order: decodeOrder(fresh) };
       });

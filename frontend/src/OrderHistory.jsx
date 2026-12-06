@@ -21,5 +21,6 @@ export default function OrderHistory() {
     {order.address && Object.keys(order.address).length > 0 && <p className="muted">Delivering to {order.address.name}, {order.address.street}, {order.address.city} {order.address.pincode}</p>}
     {order.couponCode && <p className="muted">Coupon {order.couponCode}: −₹{(order.discountMinor / 100).toFixed(2)}</p>}
     <p className="order-total">{order.couponCode ? "Amount paid / payable" : "Order total"}: ₹{Number(order.total).toFixed(2)}</p>
+    <Link className="button-link" to={`/orders/${encodeURIComponent(order.id)}`}>Track order</Link>
   </article>)}</div></section>;
 }

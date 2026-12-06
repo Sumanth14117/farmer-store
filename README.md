@@ -1,12 +1,13 @@
-# Farmer Store 2.0 - Catalogue, Product Imagery, Themes and Coupons
+# Farmer Store 2.0 - Marketplace, Coupons and Order Tracking
 
-A React and Express agricultural marketplace backed by SQLite. M6 adds an expandable, administrator-managed category and attribute catalogue, farmer-submitted product photography, optional official Pexels image search with source and licence metadata, and richer marketplace search and product galleries. M7 adds complete light, dark and system theme support. M10 adds server-calculated coupons and discount reservations to the existing checkout. M1–M9 authentication, moderation, inventory, privacy, checkout, review, discovery, analytics and image-authorization safeguards remain in place.
+A React and Express agricultural marketplace backed by SQLite. M6 adds an expandable, administrator-managed category and attribute catalogue, farmer-submitted product photography, optional official Pexels image search with source and licence metadata, and richer marketplace search and product galleries. M7 adds complete light, dark and system theme support. M10 adds server-calculated coupons and discount reservations to the existing checkout. M11 adds customer order tracking, per-farmer fulfillment, cancellation/refund review records and in-app/email notifications. M1–M10 authentication, moderation, inventory, privacy, checkout, review, discovery, analytics and image-authorization safeguards remain in place.
 
 ## Architecture
 
 - Frontend: React 19, Vite, React Router, and Recharts (`frontend/src`).
 - Backend: Express 5, bcrypt, jsonwebtoken, and SQLite (`backend`).
 - SQLite schema migrations are versioned in `schema_migrations` and applied transactionally by the backend at startup.
+- Migration 34 adds order tracking; additive migration 35 adds refund idempotency, safe legacy ownership classification, explicit admin assignment audit history and supporting indexes without rewriting migrations 1–34.
 - Products are read from SQLite. Checkout price and totals are calculated by the API. Reviews and order history are associated with database IDs.
 - Product images are validated, re-encoded with `sharp` (metadata removed, orientation applied), stored outside the source tree and served by the API with defensive headers.
 - The frontend uses semantic CSS design tokens for both light and dark themes; theme selection is independent of authentication and is applied before the app renders to prevent a flash of the wrong theme.
@@ -82,6 +83,8 @@ The authoritative schema and migration code are in `backend/db.js`. Version 1 re
 
 To initialize a fresh database, set `DB_FILE` to a new file and start the API. To migrate an existing database, first use SQLite's online backup API or another consistent SQLite backup method and verify the backup. Then start the API with the intended `DB_FILE`; check `PRAGMA integrity_check` and compare table counts afterward. Migration failures roll back their schema transaction and do not trigger automatic destructive repair.
 
+Migration 34 adds the M11 tracking and notification records. See [docs/M11_ORDER_TRACKING.md](docs/M11_ORDER_TRACKING.md) for the order/payment state separation, API authorization, backup-and-upgrade steps, rollback guidance, and limitations. Do not run migration tests against an application database; the M11 migration suite uses disposable SQLite files.
+
 ## Tests and checks
 
 ```powershell
@@ -94,6 +97,9 @@ cd ..\frontend
 npm test
 npm run lint
 npm run build
+
+cd ..\e2e
+npm test
 ```
 
 Backend migration tests use a temporary copy of `M1_BACKUP_DB`; API tests use a separate temporary SQLite file. Tests do not target `backend/db.sqlite`. Do not point test `DB_FILE` values at a real database.
@@ -251,8 +257,9 @@ Migration 15 adds one additive index, `idx_orders_created_at (created_at, id)`. 
 
 ## Known limitations
 
-- No email verification, password-reset email or review notifications, payment gateway, delivery assignment/tracking, or AI features. Farmer uploads use local storage; Pexels images remain provider-hosted hotlinks. No arbitrary-URL image download is supported.
+- No payment gateway, carrier assignment, or external delivery-event verification. Order email notifications require the existing encrypted outbox configuration; in-app notifications remain available when email delivery is unavailable. Farmer uploads use local storage; Pexels images remain provider-hosted hotlinks. No arbitrary-URL image download is supported.
 - Coupon free orders are not supported; coupon use is reserved at checkout and consumed only through the existing verified payment lifecycle. No payment gateway or public payment callback is included. See [docs/M10_COUPONS.md](docs/M10_COUPONS.md).
+- M11 fulfillment statuses are recorded by authorized farmers; delivery progress is not independently verified by an external carrier. Refund completion requires verified provider evidence through the existing payment-event ingestion path; M11 does not connect to a payment gateway or issue real refunds. See [docs/M11_ORDER_TRACKING.md](docs/M11_ORDER_TRACKING.md).
 - Existing access JWTs from M1 do not contain a server session ID and are rejected after the upgrade; users sign in again with their existing password, with no password reset required.
 - Google OAuth has only been verified with a mocked identity provider in tests; configure Google credentials and perform a live OAuth check before launch.
 - All rate limits (authentication/public marketplace reads by client IP, checkout/reviews/product writes by authenticated user, and the separate wishlist/history, view-token-issuance and view-recording buckets) are in-memory and per process; multiple backend replicas each enforce their own windows. `RATE_LIMIT_MAX_BUCKETS` bounds process memory, but a shared limiter is still required before horizontal scaling.
@@ -263,7 +270,7 @@ Migration 15 adds one additive index, `idx_orders_created_at (created_at, id)`. 
 - The development Compose topology still runs Vite and nodemon with bind mounts; production uses `docker-compose.production.yml` and `frontend/server.js`. The two production images are digest-pinned to `node:22.22.2` (see the deployment section); only the development Dockerfiles still use the floating `node:22-bookworm` tag.
 - Upload quotas and rate limits are enforced per authenticated farmer, but the hourly window is process-local: multiple backend replicas each allow their own window.
 - Product image storage is local disk. A shared durable volume is required if the backend is ever scaled beyond one host.
-- Delivery-partner workflows (assignment, tracking, status transitions) are not implemented; the `delivery_partner` role exists for administration only.
+- The `delivery_partner` role has no M11 assignment interface or external status feed; fulfillment and delivery handoff states are manually recorded by the owning farmer, with no carrier SLA or proof-of-delivery integration.
 - Responsive layout has two separate kinds of evidence, and they are not interchangeable. **Automated:** Playwright E2E workflows assert programmatic horizontal overflow at 390 px on the pages and components they cover. **Manual:** viewport inspection at 1280×800 (desktop), 768×1024 (tablet) and 390×844 (mobile) in light and dark themes is a by-hand release check performed outside the repository; it produces no automated result and no pass count. This repository contains no automated visual-regression or screenshot-comparison suite.
 - Farmer analytics reports **order value**, not verified revenue: the schema records no payment, settlement or refund amount, so partially refunded orders are excluded rather than credited partially, and no payment claim is made. Historical lines whose product row was hard-deleted cannot be attributed to a farmer and are omitted.
 - Each analytics request expands every order's JSON items in the selected window (and the full orders table for all-time), so its cost grows with the number of orders, not with the farmer's own line count. Migration 15's `idx_orders_created_at (created_at, id)` bounds date-filtered scans; an order-line table would be required to make all-time proportional to a farmer's sales. That is deliberately **not** added in M9, because it would introduce a denormalised analytics table. Every endpoint scans independently (about fourteen statements per page load) rather than sharing one snapshot query; measured plans and timings are reported in the remediation report.
