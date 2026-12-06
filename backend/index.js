@@ -40,6 +40,7 @@ const { createApplicantRouter, createAdminApplicationsRouter } = require("./farm
 const { createAdminProductRouter } = require("./adminProductRoutes");
 const { createAdminCategoryRouter } = require("./adminCategoryRoutes");
 const { createAdminImageSourceRouter } = require("./adminImageSourceRoutes");
+const { createAdminCouponRouter } = require("./couponRoutes");
 const { createMarketplaceRouter } = require("./marketplaceRoutes");
 const { createWriteLimiter } = require("./writeLimits");
 const { createCustomerExperienceRouter } = require("./customerExperienceRoutes");
@@ -237,6 +238,7 @@ function createApp(options = {}) {
   app.use("/api/admin/farmer-applications", (req, res, next) => { auth(req, res, (e) => { if (e) return; if (!req.user?.email_verified) return res.status(403).json({ error: "Email verification required" }); return enforceAdminMfa(req, res, next); }); }, createAdminApplicationsRouter({ db, auth, applicationWriteLimit: farmerApplicationWriteLimit }));
   app.use("/api/admin/products/categories", (req, res, next) => { auth(req, res, (e) => { if (e) return; if (!req.user?.email_verified) return res.status(403).json({ error: "Email verification required" }); return enforceAdminMfa(req, res, next); }); }, createAdminCategoryRouter({ db, auth }));
   app.use("/api/admin/image-sources", (req, res, next) => { auth(req, res, (e) => { if (e) return; if (!req.user?.email_verified) return res.status(403).json({ error: "Email verification required" }); return enforceAdminMfa(req, res, next); }); }, createAdminImageSourceRouter({ db, auth, pexelsProvider, rateLimitMaxBuckets: config.rateLimitMaxBuckets }));
+  app.use("/api/admin/coupons", (req, res, next) => { auth(req, res, (e) => { if (e) return; if (!req.user?.email_verified) return res.status(403).json({ error: "Email verification required" }); return enforceAdminMfa(req, res, next); }); }, createAdminCouponRouter({ db, auth }));
   app.use("/api/admin/products", (req, res, next) => { auth(req, res, (e) => { if (e) return; if (!req.user?.email_verified) return res.status(403).json({ error: "Email verification required" }); return enforceAdminMfa(req, res, next); }); }, createAdminProductRouter({ db, auth }));
   app.use("/api/farmer/analytics", createFarmerAnalyticsRouter({
     db,

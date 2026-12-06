@@ -249,6 +249,30 @@ async function consumeReservedStock(db, itemsJson) {
   }
 }
 
+async function releaseCouponReservation(db, order, reason, timestamp = toSqlUtc(new Date())) {
+  if (!order?.coupon_id) return false;
+  const updated = await run(db, `UPDATE coupon_redemptions
+    SET status='released',released_at=?,release_reason=?
+    WHERE order_id=? AND coupon_id=? AND status='reserved'`,
+  [timestamp, String(reason).slice(0, 80), order.id, order.coupon_id]);
+  if (updated.changes !== 1) {
+    throw Object.assign(new Error("Coupon reservation is missing or already terminal"), { code: "COUPON_RESERVATION_STATE" });
+  }
+  return true;
+}
+
+async function consumeCouponReservation(db, order, timestamp) {
+  if (!order?.coupon_id) return false;
+  const updated = await run(db, `UPDATE coupon_redemptions
+    SET status='consumed',consumed_at=?
+    WHERE order_id=? AND coupon_id=? AND status='reserved'`,
+  [timestamp, order.id, order.coupon_id]);
+  if (updated.changes !== 1) {
+    throw Object.assign(new Error("Coupon reservation is missing or already terminal"), { code: "COUPON_RESERVATION_STATE" });
+  }
+  return true;
+}
+
 const OVERDUE_PREDICATE = `inventory_reserved = 1
   AND status = ?
   AND payment_status = ?
@@ -278,7 +302,7 @@ async function expireOverdueReservations(db, { limit = 50, now = new Date() } = 
   for (const { id } of candidates) {
     try {
       const claimed = await transaction(db, async () => {
-        const order = await get(db, "SELECT id, items FROM orders WHERE id = ?", [id]);
+        const order = await get(db, "SELECT id,items,coupon_id FROM orders WHERE id = ?", [id]);
         if (!order) return false;
         const updated = await run(
           db,
@@ -290,6 +314,7 @@ async function expireOverdueReservations(db, { limit = 50, now = new Date() } = 
         );
         if (updated.changes !== 1) return false;
         await restoreReservedStock(db, order.items);
+        await releaseCouponReservation(db, order, "order_expired", cutoff);
         return true;
       });
       if (claimed) expired += 1;
@@ -564,6 +589,7 @@ async function applyIngestedCapture(db, ingestionId, { retry = false, forceRetry
         if (updated.changes !== 1) reason = "order_state_changed";
         else {
           await consumeReservedStock(db, order.items);
+          await consumeCouponReservation(db, order, ingestion.received_at);
           appliedAt = ingestion.received_at;
         }
       }
@@ -645,6 +671,32 @@ async function applyPaymentSucceeded(db, {
     if (outcome && outcome.outcome !== "failed") return { duplicate: true, outcome: outcome.outcome, reason: outcome.reason, ingestionId, notFound: outcome.reason === "order_not_found", reconciliationRequired: outcome.outcome === PROCESSING_OUTCOME.NEEDS_RECONCILIATION };
   }
   return applyIngestedCapture(db, ingestionId, { retry: true });
+}
+
+// Internal, non-HTTP seam for a verified payment failure. It releases both
+// inventory and coupon capacity in the same transaction and is idempotent.
+async function applyPaymentFailed(db, { orderId, now = new Date() } = {}) {
+  if (!Number.isSafeInteger(orderId) || orderId < 1) throw new Error("orderId must be a positive integer");
+  const timestamp = asUtcTimestamp(now, "now");
+  return transaction(db, async () => {
+    const order = await get(db, "SELECT * FROM orders WHERE id=?", [orderId]);
+    if (!order) return { notFound: true };
+    if (order.status === ORDER_STATUS.CANCELLED && order.payment_status === PAYMENT_STATUS.FAILED
+      && Number(order.inventory_reserved) === 0) return { duplicate: true, order };
+    if (Number(order.legacy) === 1 || order.status !== ORDER_STATUS.PENDING_PAYMENT
+      || order.payment_status !== PAYMENT_STATUS.PENDING || Number(order.inventory_reserved) !== 1) {
+      return { conflict: true, reason: "order_not_payable" };
+    }
+    const updated = await run(db, `UPDATE orders SET status=?,payment_status=?,cancelled_at=?,
+      inventory_reserved=0,stock_restored_at=?,reservation_expires_at=NULL
+      WHERE id=? AND status=? AND payment_status=? AND inventory_reserved=1 AND legacy=0`,
+    [ORDER_STATUS.CANCELLED, PAYMENT_STATUS.FAILED, timestamp, timestamp, orderId,
+      ORDER_STATUS.PENDING_PAYMENT, PAYMENT_STATUS.PENDING]);
+    if (updated.changes !== 1) return { conflict: true, reason: "order_state_changed" };
+    await restoreReservedStock(db, order.items);
+    await releaseCouponReservation(db, order, "payment_failed", timestamp);
+    return { order: await get(db, "SELECT * FROM orders WHERE id=?", [orderId]) };
+  });
 }
 
 // Admin-only reconciliation primitive. No HTTP route is mounted for financial
@@ -811,10 +863,13 @@ module.exports = {
   aggregateOrderLineItems,
   restoreReservedStock,
   consumeReservedStock,
+  releaseCouponReservation,
+  consumeCouponReservation,
   expireOverdueReservations,
   startReservationExpiryWorker,
   startPaymentApplicationRetryWorker,
   applyPaymentSucceeded,
+  applyPaymentFailed,
   applyRefundSucceeded,
   applyIngestedCapture,
   applyIngestedRefund,

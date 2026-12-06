@@ -198,7 +198,7 @@ test("migration 32 installs encrypted outbox recipient and case-insensitive pend
   const migrateDb = database.createDatabase(path.join(root, "migration.sqlite"));
   await migrateDb.ready;
   try {
-    assert.equal((await get(migrateDb, "SELECT MAX(version) AS v FROM schema_migrations")).v, 32);
+    assert.equal((await get(migrateDb, "SELECT MAX(version) AS v FROM schema_migrations")).v, 33);
     const columns = new Map((await all(migrateDb, "PRAGMA table_info(email_outbox)")).map((c) => [c.name, c]));
     assert.ok(columns.has("recipient_ciphertext"));
     assert.equal(columns.get("to_email").notnull, 0);

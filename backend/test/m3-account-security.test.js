@@ -48,7 +48,7 @@ test("rate limit config: invalid env rejected", () => {
 
 test("migration count includes Google reauthentication protections", async () => {
   const v = (await get(db, "SELECT MAX(version) AS version FROM schema_migrations")).version;
-  assert.equal(v, 32);
+  assert.equal(v, 33);
 });
 
 test("Google reauthentication flow and proof tables are installed", async () => {

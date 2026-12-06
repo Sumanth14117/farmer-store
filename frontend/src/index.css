@@ -187,6 +187,21 @@ input, textarea, select { width: 100%; border: 1px solid var(--border-input); bo
 .quantity-control button { width: 34px; height: 34px; border: 1px solid var(--border-input); border-radius: 7px; background: var(--surface-soft); }
 .cart-total { display: flex; justify-content: space-between; margin: 20px 0; font-size: 1.2rem; }
 .checkout-page form { display: grid; gap: 22px; }
+.coupon-entry { display: grid; gap: 10px; padding: 18px; border: 1px solid var(--border-default); border-radius: 12px; background: var(--surface); }
+.coupon-entry h2 { margin: 0; font-size: 1.05rem; }
+.coupon-entry-row { display: flex; flex-wrap: wrap; align-items: end; gap: 10px; }
+.coupon-entry-row label { flex-basis: 100%; }
+.coupon-entry-row input { flex: 1 1 180px; min-width: 0; }
+.coupon-editor { display: grid; gap: 18px; margin: 24px 0; }
+.coupon-editor select[multiple] { min-height: 110px; }
+.coupon-editor small, .farmer-table td small { display: block; margin-top: 4px; color: var(--text-muted); }
+.admin-coupons .section-heading { align-items: center; }
+.admin-coupons .action-cell { min-width: 150px; }
+@media (max-width: 600px) {
+  .coupon-entry-row { align-items: stretch; }
+  .coupon-entry-row input, .coupon-entry-row button { flex-basis: 100%; }
+  .coupon-editor .farmer-form-actions { flex-wrap: wrap; }
+}
 .address-form { display: grid; grid-template-columns: repeat(2, minmax(0,1fr)); gap: 15px; border: 1px solid var(--border-default); border-radius: 12px; padding: 20px; }
 .address-form legend { padding: 0 8px; font-weight: 750; }
 .order-summary { padding: 20px; border-radius: 12px; background: var(--surface); }

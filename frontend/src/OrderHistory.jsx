@@ -17,8 +17,9 @@ export default function OrderHistory() {
   if (!orders.length) return <section className="content-page"><h1>My orders</h1><p className="empty-state">You have not placed an order yet. <Link to="/store">Explore the store</Link></p></section>;
   return <section className="content-page"><h1>My orders</h1><div className="order-list">{orders.map((order) => <article className="order-card" key={order.id}>
     <div className="order-heading"><div><h2>Order #{order.id}</h2><p>{order.createdAt ? new Date(order.createdAt + (order.createdAt.endsWith("Z") ? "" : "Z")).toLocaleString() : "Date unavailable"}</p></div><span className="status-pill">{order.status}</span></div>
-    <ul>{order.items.map((item, index) => <li key={`${item.productId ?? item.name}-${index}`}>{item.name} × {item.qty} — ₹{(Number(item.price) * Number(item.qty)).toFixed(2)}</li>)}</ul>
+    <ul>{order.items.map((item, index) => <li key={`${item.productId ?? item.name}-${index}`}>{item.name} × {item.qty} — ₹{(Number(item.price) * Number(item.qty)).toFixed(2)}{item.lineDiscountMinor > 0 && <span className="muted"> (coupon share −₹{(item.lineDiscountMinor / 100).toFixed(2)})</span>}</li>)}</ul>
     {order.address && Object.keys(order.address).length > 0 && <p className="muted">Delivering to {order.address.name}, {order.address.street}, {order.address.city} {order.address.pincode}</p>}
-    <p className="order-total">Order total: ₹{Number(order.total).toFixed(2)}</p>
+    {order.couponCode && <p className="muted">Coupon {order.couponCode}: −₹{(order.discountMinor / 100).toFixed(2)}</p>}
+    <p className="order-total">{order.couponCode ? "Amount paid / payable" : "Order total"}: ₹{Number(order.total).toFixed(2)}</p>
   </article>)}</div></section>;
 }

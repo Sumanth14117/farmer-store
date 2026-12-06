@@ -153,7 +153,7 @@ test("checkout reserves stock, prices server-side and rejects self-orders", asyn
   const placed = await api.request("/orders", {
     token: customer.accessToken,
     method: "POST",
-    body: { items: [{ productId: apples, quantity: 2, price: 0.01 }], total: 0.01, address: ADDRESS },
+    body: { items: [{ productId: apples, quantity: 2, price: 0.01 }], address: ADDRESS },
   });
   assert.equal(placed.status, 201, JSON.stringify(placed.data));
   assert.equal(placed.data.order.status, ORDER_STATUS.PENDING_PAYMENT);

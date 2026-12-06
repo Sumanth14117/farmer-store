@@ -88,7 +88,7 @@ test("auth, authorization, product, checkout, ownership, and review API integrat
   const badProduct = await request("/orders", { method: "POST", token: userToken, body: { items: [{ productId: 999999, quantity: 1 }], address } });
   assert.equal(badProduct.response.status, 400);
   for (const quantity of [0, -1]) assert.equal((await request("/orders", { method: "POST", token: userToken, body: { items: [{ productId, quantity }], address } })).response.status, 400);
-  const orderBody = { items: [{ productId, quantity: 2, price: 0.01 }], total: 0.01, address };
+  const orderBody = { items: [{ productId, quantity: 2, price: 0.01 }], address };
   const placed = await request("/orders", { method: "POST", token: userToken, headers: { "Idempotency-Key": "test-order-key-0001" }, body: orderBody });
   assert.equal(placed.response.status, 201);
   assert.equal(placed.data.order.total, 111);

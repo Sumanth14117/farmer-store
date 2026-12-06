@@ -57,7 +57,7 @@ export default function Navbar({
         {user?.role === "customer" && <><Link to="/wishlist" onClick={closeOnNavigate}>Wishlist</Link><Link to="/recently-viewed" onClick={closeOnNavigate}>Recently viewed</Link></>}
         {user?.role === "customer" && <Link to="/farmer-application" onClick={closeOnNavigate}>Become a Farmer</Link>}
         {user?.role === "farmer" && <><Link to="/farmer-application" onClick={closeOnNavigate}>Farmer status</Link><Link to="/farmer/products" onClick={closeOnNavigate}>My products</Link><Link to="/farmer/analytics" onClick={closeOnNavigate}>Analytics</Link></>}
-        {user?.role === "admin" && <><Link to="/dashboard" onClick={closeOnNavigate}>Admin dashboard</Link><Link to="/admin/products" onClick={closeOnNavigate}>Products</Link><Link to="/admin/users" onClick={closeOnNavigate}>Users</Link><Link to="/admin/farmer-applications" onClick={closeOnNavigate}>Farmer applications</Link></>}
+        {user?.role === "admin" && <><Link to="/dashboard" onClick={closeOnNavigate}>Admin dashboard</Link><Link to="/admin/products" onClick={closeOnNavigate}>Products</Link><Link to="/admin/coupons" onClick={closeOnNavigate}>Coupons</Link><Link to="/admin/users" onClick={closeOnNavigate}>Users</Link><Link to="/admin/farmer-applications" onClick={closeOnNavigate}>Farmer applications</Link></>}
         <Link to="/cart" onClick={closeOnNavigate}>Cart <span className="cart-count">{cartCount}</span></Link>
         <button type="button" className="nav-logout" onClick={handleLogout}>Sign out</button>
       </nav>
