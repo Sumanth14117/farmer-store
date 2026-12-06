@@ -3,6 +3,9 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs/promises");
 const os = require("node:os");
 const path = require("node:path");
+// Keep the module-level handle in memory so this test cannot migrate a real database.
+process.env.DB_FILE = ":memory:";
+process.env.ENV_FILE = path.join(os.tmpdir(), "farmer-store-m1.3-absent.env");
 const database = require("../db");
 const { createDatabase } = database;
 const { all, get, run, transaction } = require("../sqlite");

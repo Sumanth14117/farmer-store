@@ -1,5 +1,5 @@
 const jwt = require("jsonwebtoken");
-const { get } = require("./sqlite");
+const { get, run } = require("./sqlite");
 function createAuthMiddleware(db, secret) {
   return async function authenticate(req,res,next) {
     const parts=(req.get("authorization")||"").trim().split(/\s+/);
@@ -7,7 +7,9 @@ function createAuthMiddleware(db, secret) {
     try {
       const claims=jwt.verify(parts[1],secret,{algorithms:["HS256"],issuer:"farmer-store",audience:"farmer-store-api"});
       const id=Number(claims.sub); if(!Number.isSafeInteger(id)||id<=0||typeof claims.sid!=="string") throw new Error("bad claims");
-      const user=await get(db,"SELECT u.id,u.name,u.email,u.is_admin,u.role,u.status,u.created_at,u.phone,u.profile_image_url,u.google_sub,u.password_hash,s.id AS session_id FROM users u JOIN sessions s ON s.user_id=u.id WHERE u.id=? AND s.id=? AND s.revoked_at IS NULL AND s.expires_at>?",[id,claims.sid,new Date().toISOString()]);
+      const now=new Date().toISOString();
+      const user=await get(db,"SELECT u.id,u.name,u.email,u.is_admin,u.role,u.status,u.created_at,u.phone,u.profile_image_url,u.google_sub,u.password_hash,u.email_verified,u.mfa_enabled,s.id AS session_id,s.mfa_completed_at,s.idle_expires_at,s.absolute_expires_at FROM users u JOIN sessions s ON s.user_id=u.id WHERE u.id=? AND s.id=? AND s.revoked_at IS NULL AND s.expires_at>?",[id,claims.sid,now]);
+      if(user && ((user.idle_expires_at && user.idle_expires_at <= now) || (user.absolute_expires_at && user.absolute_expires_at <= now))) { await run(db,"UPDATE sessions SET revoked_at=COALESCE(revoked_at,?) WHERE id=?",[now,claims.sid]); return res.status(401).json({error:"Session expired"}); }
       if(!user||user.status!=="active") return res.status(401).json({error:"Invalid or expired session"});
       req.user={...user,is_admin:user.role==="admin"};return next();
     } catch { return res.status(401).json({error:"Invalid or expired session"}); }
@@ -15,6 +17,8 @@ function createAuthMiddleware(db, secret) {
 }
 function requireRoles(...roles) { return (req,res,next)=>req.user&&roles.includes(req.user.role)?next():res.status(403).json({error:"Insufficient permissions"}); }
 const requireAdmin=requireRoles("admin");
+function requireVerifiedEmail(req,res,next){ if(!req.user) return res.status(401).json({error:"Authentication required"}); if(req.user.role==="admin" && !req.user.email_verified) return res.status(403).json({error:"Verified email required"}); if(["customer","farmer"].includes(req.user.role) && req.user.email_verified!==true && req.user.email_verified!==1) { /* allow browsing; only enforce on sensitive routes applied per-route */ } return next(); }
+function requireVerifiedEmailStrict(req,res,next){ if(!req.user) return res.status(401).json({error:"Authentication required"}); if(!req.user.email_verified) return res.status(403).json({error:"Email verification required"}); return next(); }
 function createRateLimiter({ windowMs, max, globalMax, message = "Too many requests. Try again later.", now = Date.now, maxBuckets = 10000 }) {
   if (!Number.isSafeInteger(max) || max < 1) throw new Error("The rate limit needs a positive maximum.");
   if (!Number.isSafeInteger(windowMs) || windowMs < 1000) throw new Error("The rate limit needs a window of at least one second.");
@@ -87,4 +91,4 @@ function createRateLimiter({ windowMs, max, globalMax, message = "Too many reque
   return limiter;
 }
 function safeErrorHandler(error,req,res,_next) { if(res.headersSent)return;if(error?.type==="entity.parse.failed"||error?.type==="entity.too.large")return res.status(error.type==="entity.too.large"?413:400).json({error:error.type==="entity.too.large"?"Request body is too large":"Malformed JSON request"});if(error?.message==="CORS origin denied")return res.status(403).json({error:"Origin not allowed"});return res.status(500).json({error:"Internal server error"}); }
-module.exports={createAuthMiddleware,requireAdmin,requireRoles,createRateLimiter,safeErrorHandler};
+module.exports={createAuthMiddleware,requireAdmin,requireRoles,requireVerifiedEmail,requireVerifiedEmailStrict,createRateLimiter,safeErrorHandler};

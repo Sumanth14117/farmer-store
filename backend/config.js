@@ -1,20 +1,34 @@
 const path = require("node:path");
 require("dotenv").config({ path: process.env.ENV_FILE || path.join(__dirname, ".env") });
+const securityMode = require("./securityMode");
+const isProduction = securityMode.deploymentEnv === "production";
+const configuredProcessCounts = ["INSTANCE_COUNT", "WEB_CONCURRENCY", "CLUSTER_WORKERS"].filter((key) => process.env[key] !== undefined && process.env[key] !== "").map((key) => {
+  if (!/^\d+$/.test(process.env[key]) || Number(process.env[key]) !== 1) throw new Error(`${key} must be 1; this SQLite deployment supports one application process`);
+  return [key, 1];
+});
 const jwtSecret = process.env.JWT_SECRET || "";
 if (jwtSecret.length < 32 || /^(replace_with|your_jwt|change_me)/i.test(jwtSecret)) {
   throw new Error("Startup blocked: configure JWT_SECRET with a random value of at least 32 characters in backend/.env or the deployment environment.");
 }
-const allowedOrigins = (process.env.CORS_ALLOWED_ORIGINS || (process.env.NODE_ENV === "production" ? "" : "http://localhost:5173"))
+const allowedOrigins = (process.env.CORS_ALLOWED_ORIGINS || (isProduction ? "" : "http://localhost:5173"))
   .split(",").map((value) => value.trim()).filter(Boolean);
 const sameSite = (process.env.SESSION_COOKIE_SAME_SITE || "lax").toLowerCase();
 if (!["lax", "strict", "none"].includes(sameSite)) throw new Error("SESSION_COOKIE_SAME_SITE must be Lax, Strict, or None.");
-const cookieSecure = process.env.COOKIE_SECURE === "true" || process.env.NODE_ENV === "production";
+const cookieSecure = process.env.COOKIE_SECURE === "true" || isProduction;
 const refreshTokenLifetimeMs = Number(process.env.REFRESH_TOKEN_LIFETIME_MS || 30 * 24 * 60 * 60 * 1000);
 if (!Number.isSafeInteger(refreshTokenLifetimeMs) || refreshTokenLifetimeMs < 60 * 60 * 1000 || refreshTokenLifetimeMs > 90 * 24 * 60 * 60 * 1000) throw new Error("REFRESH_TOKEN_LIFETIME_MS must be between 1 hour and 90 days.");
 if (sameSite === "none" && !cookieSecure) throw new Error("SameSite=None cookies require COOKIE_SECURE=true.");
 function boundedInteger(name, fallback, min, max) {
   const raw = process.env[name];
   const value = raw === undefined || raw === "" ? fallback : Number(raw);
+  if (!Number.isSafeInteger(value) || value < min || value > max) throw new Error(`${name} must be an integer between ${min} and ${max}.`);
+  return value;
+}
+function strictBoundedInteger(name, fallback, min, max) {
+  const raw = process.env[name];
+  if (raw === undefined || raw === "") return fallback;
+  if (!/^\d+$/.test(raw)) throw new Error(`${name} must be a decimal integer between ${min} and ${max}.`);
+  const value = Number(raw);
   if (!Number.isSafeInteger(value) || value < min || value > max) throw new Error(`${name} must be an integer between ${min} and ${max}.`);
   return value;
 }
@@ -84,14 +98,31 @@ const marketplaceReadGlobalRateLimitMax = boundedInteger("MARKETPLACE_READ_RATE_
 // Process-local bucket storage is bounded to avoid unbounded memory under high-cardinality
 // client-IP traffic. When full, new clients are rejected until expired buckets are pruned.
 const rateLimitMaxBuckets = boundedInteger("RATE_LIMIT_MAX_BUCKETS", 10000, 100, 1000000);
+const emailProviderTimeoutMs = boundedInteger("EMAIL_PROVIDER_TIMEOUT_MS", 10000, 100, 120000);
+const reauthTokenCleanupIntervalMs = boundedInteger("REAUTH_TOKEN_CLEANUP_INTERVAL_MS", 60 * 60 * 1000, 60 * 1000, 24 * 60 * 60 * 1000);
+const reauthTokenCleanupBatchSize = boundedInteger("REAUTH_TOKEN_CLEANUP_BATCH_SIZE", 100, 1, 1000);
+const authRateLimitMax = strictBoundedInteger("AUTH_RATE_LIMIT_MAX", 10, 1, 1000000);
+const authRateLimitWindowMs = strictBoundedInteger("AUTH_RATE_LIMIT_WINDOW_MS", 15 * 60 * 1000, 1000, 24 * 60 * 60 * 1000);
+function requireProductionKey(name) {
+  const value = process.env[name] || "";
+  if (isProduction && !/^[0-9a-fA-F]{64}$/.test(value)) {
+    throw new Error(`${name} must be a 32-byte hexadecimal key in production`);
+  }
+}
+requireProductionKey("MFA_ENCRYPTION_KEY");
+requireProductionKey("OAUTH_FLOW_ENCRYPTION_KEY");
 module.exports = Object.freeze({
   jwtSecret,
   port: Number(process.env.PORT || 4000),
   allowedOrigins,
   databaseFile: process.env.DB_FILE || path.join(__dirname, "db.sqlite"),
   nodeEnv: process.env.NODE_ENV || "development",
-  authRateLimitMax: Number(process.env.AUTH_RATE_LIMIT_MAX || 10),
-  authRateLimitWindowMs: Number(process.env.AUTH_RATE_LIMIT_WINDOW_MS || 15 * 60 * 1000),
+  deploymentEnv: securityMode.deploymentEnv,
+  isProduction,
+  testSecurityBypass: securityMode.testSecurityBypass,
+  configuredProcessCounts: Object.freeze(Object.fromEntries(configuredProcessCounts)),
+  authRateLimitMax,
+  authRateLimitWindowMs,
   accessTokenTtl: "10m",
   refreshTokenLifetimeMs,
   cookieSecure,
@@ -133,4 +164,7 @@ module.exports = Object.freeze({
   marketplaceReadRateLimitWindowMs,
   marketplaceReadGlobalRateLimitMax,
   rateLimitMaxBuckets,
+  emailProviderTimeoutMs,
+  reauthTokenCleanupIntervalMs,
+  reauthTokenCleanupBatchSize,
 });

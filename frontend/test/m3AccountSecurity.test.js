@@ -1,0 +1,174 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import React, { act } from "react";
+import { createServer } from "vite";
+import { JSDOM } from "jsdom";
+import { MemoryRouter } from "react-router-dom";
+
+const frontendRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+
+function json(body, status = 200) {
+  return new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
+}
+
+async function harness(t, url, fetchHandler) {
+  const dom = new JSDOM("<!doctype html><html><body><div id='root'></div></body></html>", { url });
+  const old = { window: globalThis.window, document: globalThis.document, navigator: Object.getOwnPropertyDescriptor(globalThis, "navigator"), fetch: globalThis.fetch, BroadcastChannel: globalThis.BroadcastChannel, act: globalThis.IS_REACT_ACT_ENVIRONMENT };
+  globalThis.window = dom.window;
+  globalThis.document = dom.window.document;
+  Object.defineProperty(globalThis, "navigator", { configurable: true, value: dom.window.navigator });
+  globalThis.BroadcastChannel = undefined;
+  globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+  globalThis.fetch = fetchHandler;
+  const { createRoot } = await import("react-dom/client");
+  const vite = await createServer({ root: frontendRoot, configFile: path.join(frontendRoot, "vite.config.js"), server: { middlewareMode: true }, optimizeDeps: { noDiscovery: true, include: [] }, appType: "custom" });
+  const root = createRoot(dom.window.document.getElementById("root"));
+  t.after(async () => {
+    await act(async () => root.unmount());
+    await vite.close();
+    dom.window.close();
+    globalThis.fetch = old.fetch;
+    globalThis.window = old.window;
+    globalThis.document = old.document;
+    globalThis.BroadcastChannel = old.BroadcastChannel;
+    globalThis.IS_REACT_ACT_ENVIRONMENT = old.act;
+    if (old.navigator) Object.defineProperty(globalThis, "navigator", old.navigator);
+    else delete globalThis.navigator;
+  });
+  return { dom, root, vite };
+}
+
+function setInput(input, value) {
+  const setter = Object.getOwnPropertyDescriptor(input.ownerDocument.defaultView.HTMLInputElement.prototype, "value").set;
+  setter.call(input, value);
+  input.dispatchEvent(new input.ownerDocument.defaultView.Event("input", { bubbles: true }));
+  input.dispatchEvent(new input.ownerDocument.defaultView.Event("change", { bubbles: true }));
+}
+
+test("login component handles password login, MFA recovery code, loading, and invalid-code feedback", async (t) => {
+  const calls = [];
+  let rejectMfa = true;
+  const { root, vite, dom } = await harness(t, "http://localhost/login", async (url, options = {}) => {
+    const pathname = new URL(String(url), "http://localhost").pathname;
+    calls.push({ pathname, options, body: options.body ? JSON.parse(options.body) : null });
+    if (pathname.endsWith("/auth/google/status")) return json({ enabled: false });
+    if (pathname.endsWith("/auth/login")) return json({ mfaRequired: true, challengeToken: "one-time-challenge" });
+    if (pathname.endsWith("/auth/mfa/verify-login")) {
+      if (rejectMfa) return json({ error: "Invalid challenge or code" }, 401);
+      return json({ accessToken: "short-lived-access", user: { id: 1, email: "customer@example.test" } });
+    }
+    return json({});
+  });
+  const { default: Login } = await vite.ssrLoadModule("/src/Login.jsx");
+  const { AuthContext } = await vite.ssrLoadModule("/src/authContext.js");
+  const { ThemeProvider } = await vite.ssrLoadModule("/src/ThemeContext.jsx");
+  const logins = [];
+  const element = React.createElement(ThemeProvider, null, React.createElement(MemoryRouter, null, React.createElement(AuthContext.Provider, { value: { login: (...args) => logins.push(args) } }, React.createElement(Login))));
+  await act(async () => root.render(element));
+  const inputs = dom.window.document.querySelectorAll("input");
+  await act(async () => { setInput(inputs[0], "customer@example.test"); setInput(inputs[1], "correct password"); });
+  await act(async () => dom.window.document.querySelector("form").dispatchEvent(new dom.window.Event("submit", { bubbles: true, cancelable: true })));
+  assert.match(dom.window.document.body.textContent, /MFA verification/);
+  assert.match(dom.window.document.body.textContent, /Authenticator code/);
+  const toggle = [...dom.window.document.querySelectorAll("button")].find(button => button.textContent.includes("Use recovery code"));
+  await act(async () => toggle.dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true })));
+  await act(async () => setInput(dom.window.document.querySelector("input"), "A1B2-C3D4"));
+  await act(async () => dom.window.document.querySelector("form").dispatchEvent(new dom.window.Event("submit", { bubbles: true, cancelable: true })));
+  assert.match(dom.window.document.querySelector('[role="alert"]').textContent, /Invalid challenge or code/);
+  assert.deepEqual(calls.find(call => call.pathname.endsWith("/auth/mfa/verify-login")).body, { challengeToken: "one-time-challenge", recoveryCode: "A1B2-C3D4" });
+  rejectMfa = false;
+  await act(async () => dom.window.document.querySelector("form").dispatchEvent(new dom.window.Event("submit", { bubbles: true, cancelable: true })));
+  assert.equal(logins.length, 1);
+  assert.equal(logins[0][0], "short-lived-access");
+  assert.equal(calls.filter(call => call.pathname.endsWith("/auth/login")).length, 1);
+});
+
+test("Google-only password setup consumes the URL fragment and never persists its proof", async (t) => {
+  const proof = "QwErTyUiOpAsDfGhJkLzXcVbNm1234567890abcd";
+  const calls = [];
+  const { root, vite, dom } = await harness(t, `http://localhost/account-security#google-reauth=${proof}`, async (url, options = {}) => {
+    const pathname = new URL(String(url), "http://localhost").pathname;
+    calls.push({ pathname, method: options.method || "GET", body: options.body ? JSON.parse(options.body) : null });
+    if (pathname.endsWith("/auth/verification-status")) return json({ emailVerified: true, canSetPasswordWithGoogle: true, mfaEnabled: false });
+    if (pathname.endsWith("/auth/sessions")) return json({ sessions: [{ id: "s1", isCurrent: true, device: "This device" }, { id: "s2", isCurrent: false, device: "Other device" }] });
+    if (pathname.endsWith("/auth/security-events")) return json({ events: [{ event_type: "login_success", created_at: "2026-12-05T00:00:00.000Z" }] });
+    if (pathname.endsWith("/auth/password")) return json({ ok: true });
+    if (pathname.endsWith("/auth/mfa/setup")) return json({ secret: "TEST-SECRET" });
+    if (pathname.endsWith("/auth/mfa/verify-enable")) return json({ recoveryCodes: ["RECOVERY-CODE"] });
+    return json({ ok: true });
+  });
+  const stored = [];
+  const originalSet = dom.window.Storage.prototype.setItem;
+  const originalGet = dom.window.Storage.prototype.getItem;
+  dom.window.Storage.prototype.setItem = function (key, value) { stored.push([key, value]); return originalSet.call(this, key, value); };
+  dom.window.Storage.prototype.getItem = function (key) { stored.push(["read", key]); return originalGet.call(this, key); };
+  const { default: AccountSecurity } = await vite.ssrLoadModule("/src/AccountSecurity.jsx");
+  await act(async () => root.render(React.createElement(AccountSecurity)));
+  assert.equal(dom.window.location.hash, "");
+  assert.match(dom.window.document.body.textContent, /Google verification complete/);
+  assert.match(dom.window.document.body.textContent, /This device \(current session\)/);
+  assert.match(dom.window.document.body.textContent, /Other device/);
+  assert.match(dom.window.document.body.textContent, /login_success/);
+  const password = [...dom.window.document.querySelectorAll("input")].find(input => input.type === "password");
+  await act(async () => setInput(password, "new-account-password-long-12345"));
+  const form = [...dom.window.document.querySelectorAll("form")].find(candidate => candidate.textContent.includes("New password"));
+  await act(async () => form.dispatchEvent(new dom.window.Event("submit", { bubbles: true, cancelable: true })));
+  const body = calls.find(call => call.pathname.endsWith("/auth/password")).body;
+  assert.equal(body.googleReauthProof, proof);
+  assert.deepEqual(stored, [], "proof is held in component memory and not read or written through Web Storage");
+  assert.equal(dom.window.localStorage.length, 0);
+  assert.equal(dom.window.sessionStorage.length, 0);
+
+  const resend = [...dom.window.document.querySelectorAll("button")].find(button => button.textContent === "Resend verification");
+  await act(async () => resend.dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true })));
+  assert.ok(calls.some(call => call.pathname.endsWith("/auth/resend-verification") && call.method === "POST"));
+  const revokeOthers = [...dom.window.document.querySelectorAll("button")].find(button => button.textContent === "Revoke other sessions");
+  await act(async () => revokeOthers.dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true })));
+  assert.ok(calls.some(call => call.pathname.endsWith("/auth/sessions/others") && call.method === "DELETE"));
+  const revokeOne = [...dom.window.document.querySelectorAll("button")].find(button => button.textContent === "Revoke");
+  await act(async () => revokeOne.dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true })));
+  assert.ok(calls.some(call => call.pathname.endsWith("/auth/sessions/s2") && call.method === "DELETE"));
+  const setupMfa = [...dom.window.document.querySelectorAll("button")].find(button => button.textContent === "Setup MFA");
+  await act(async () => setupMfa.dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true })));
+  assert.match(dom.window.document.body.textContent, /TEST-SECRET/);
+  const confirmForm = [...dom.window.document.querySelectorAll("form")].find(candidate => candidate.textContent.includes("Confirm enable"));
+  await act(async () => setInput(confirmForm.querySelector("input"), "123456"));
+  await act(async () => confirmForm.dispatchEvent(new dom.window.Event("submit", { bubbles: true, cancelable: true })));
+  assert.match(dom.window.document.body.textContent, /RECOVERY-CODE/);
+  assert.ok(calls.some(call => call.pathname.endsWith("/auth/mfa/verify-enable") && call.method === "POST"));
+});
+
+test("email verification and password recovery components show generic, success, and expired-token states", async (t) => {
+  const calls = [];
+  const { root, vite, dom } = await harness(t, "http://localhost", async (url, options = {}) => {
+    const pathname = new URL(String(url), "http://localhost").pathname;
+    const body = typeof options.body === "string" ? JSON.parse(options.body) : options.body || null;
+    calls.push({ pathname, body });
+    if (pathname.endsWith("/auth/verify-email")) return body.token === "expired" ? json({ error: "Verification link expired" }, 400) : json({ ok: true });
+    if (pathname.endsWith("/auth/forgot-password")) return json({ message: "If an account exists, a reset link has been sent." });
+    if (pathname.endsWith("/auth/reset-password")) return json({ error: "Reset link expired" }, 400);
+    return json({});
+  });
+  const { default: VerifyEmail } = await vite.ssrLoadModule("/src/VerifyEmail.jsx");
+  const { default: ForgotPassword } = await vite.ssrLoadModule("/src/ForgotPassword.jsx");
+  const { default: ResetPassword } = await vite.ssrLoadModule("/src/ResetPassword.jsx");
+  dom.window.history.replaceState(null, "", "/verify-email#token=valid");
+  await act(async () => root.render(React.createElement(MemoryRouter, { initialEntries: ["/verify-email"] }, React.createElement(VerifyEmail))));
+  assert.match(dom.window.document.body.textContent, /Email verified successfully/);
+  assert.equal(dom.window.location.hash, "", "verification token fragment is removed from history");
+  await act(async () => root.render(React.createElement(MemoryRouter, { initialEntries: ["/forgot-password"] }, React.createElement(ForgotPassword))));
+  await act(async () => setInput(dom.window.document.querySelector("input[type=email]"), "person@example.test"));
+  await act(async () => dom.window.document.querySelector("form").dispatchEvent(new dom.window.Event("submit", { bubbles: true, cancelable: true })));
+  assert.match(dom.window.document.body.textContent, /If an account exists/);
+  assert.deepEqual(calls.find(call => call.pathname.endsWith("/auth/forgot-password")).body, { email: "person@example.test" });
+  dom.window.history.replaceState(null, "", "/reset-password#token=expired");
+  await act(async () => root.render(React.createElement(MemoryRouter, { initialEntries: ["/reset-password"] }, React.createElement(ResetPassword))));
+  assert.equal(dom.window.location.hash, "", "reset token fragment is removed from history");
+  await act(async () => setInput(dom.window.document.querySelector("input[type=password]"), "long-enough-password-12345"));
+  await act(async () => dom.window.document.querySelector("form").dispatchEvent(new dom.window.Event("submit", { bubbles: true, cancelable: true })));
+  assert.match(dom.window.document.querySelector('[role="alert"]').textContent, /Reset link expired/);
+  assert.ok(calls.some(call => call.pathname.endsWith("/auth/verify-email") && call.body.token === "valid"));
+  assert.ok(calls.some(call => call.pathname.endsWith("/auth/reset-password") && call.body.token === "expired"));
+});

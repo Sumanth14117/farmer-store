@@ -33,9 +33,9 @@ async function main(t) {
     return { response, data };
   }
 
-  const su = await request("/auth/signup", { method: "POST", body: { name: "Cust", email: "c@example.test", password: "password-123" } });
+  const su = await request("/auth/signup", { method: "POST", body: { name: "Cust", email: "c@example.test", password: "password-1234567890" } });
   const userToken = su.data.accessToken; const userId = su.data.user.id;
-  const sa = await request("/auth/signup", { method: "POST", body: { name: "Admin", email: "a@example.test", password: "password-123" } });
+  const sa = await request("/auth/signup", { method: "POST", body: { name: "Admin", email: "a@example.test", password: "password-1234567890" } });
   const adminToken = sa.data.accessToken; const adminId = sa.data.user.id;
   await run(db, "UPDATE users SET role='admin', is_admin=1 WHERE id=?", [adminId]);
 
@@ -69,7 +69,7 @@ async function main(t) {
 
   // product deletion 409
   {
-    const farmerSignup = await request("/auth/signup", { method: "POST", body: { name: "Farmer", email: "f@example.test", password: "password-123" } });
+    const farmerSignup = await request("/auth/signup", { method: "POST", body: { name: "Farmer", email: "f@example.test", password: "password-1234567890" } });
     const farmerToken = farmerSignup.data.accessToken;
     const farmerId = farmerSignup.data.user.id;
     await run(db, "UPDATE users SET role='farmer', status='active' WHERE id=?", [farmerId]);

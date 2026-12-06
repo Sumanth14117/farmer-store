@@ -8,6 +8,7 @@ const test = require("node:test"),
   } = require("node:child_process");
 const temp = fs.mkdtempSync(path.join(os.tmpdir(), "fs-m2-auth-"));
 process.env.NODE_ENV = "test";
+process.env.OAUTH_FLOW_ENCRYPTION_KEY = "78".repeat(32);
 process.env.JWT_SECRET = "m2-test-secret-not-a-real-credential-123456";
 process.env.DB_FILE = path.join(temp, "test.sqlite");
 process.env.ENV_FILE = path.join(temp, "missing-env");
@@ -89,7 +90,7 @@ test("M2 session auth, role controls, profile, rotation, suspension, and Google 
       body: {
         name: "Test Customer",
         email: "customer@example.test",
-        password: "password-123",
+        password: "password-1234567890",
         role: "admin"
       },
       cookies: userCookies
@@ -130,7 +131,7 @@ test("M2 session auth, role controls, profile, rotation, suspension, and Google 
     body: {
       name: "Admin User",
       email: "admin@example.test",
-      password: "admin-password"
+      password: "admin-password-12345"
     }
   });
   await run(db, "UPDATE users SET role='admin',is_admin=1 WHERE id=?", [existing.data.user.id]);
@@ -138,7 +139,7 @@ test("M2 session auth, role controls, profile, rotation, suspension, and Google 
     method: "POST",
     body: {
       email: "admin@example.test",
-      password: "admin-password"
+      password: "admin-password-12345"
     }
   });
   const adminToken = login.data.accessToken;
@@ -324,9 +325,8 @@ test("Google OAuth flow validates state, nonce, verified email, linking, and fir
       force: true
     });
   });
-  async function begin(pathname = "/auth/google/start", token) {
-    const cookies = jar(),
-      start = await request(pathname, {
+  async function begin(pathname = "/auth/google/start", token, cookies = jar()) {
+    const start = await request(pathname, {
         method: "POST",
         body: {},
         cookies,
@@ -414,6 +414,35 @@ test("Google OAuth flow validates state, nonce, verified email, linking, and fir
     cookies: flow.cookies
   });
   assert.equal(googleSession.response.status, 200);
+  const staleReauth = await begin("/auth/google/reauth/start", googleSession.data.accessToken, flow.cookies);
+  assert.equal(options.max_age, 300);
+  assert.equal(options.prompt, "select_account");
+  assert.deepEqual(options.claims, { id_token: { auth_time: { essential: true } } });
+  result = await callback(staleReauth, { identity: {
+    nonce: staleReauth.nonce,
+    email_verified: true,
+    email: "google@example.test",
+    sub: "google-sub-1",
+    auth_time: Math.floor(Date.now() / 1000) - 301,
+    exp: Math.floor(Date.now() / 1000) + 600,
+  } });
+  assert.match(result.response.headers.get("location"), /reauth_stale/);
+  const freshReauth = await begin("/auth/google/reauth/start", googleSession.data.accessToken, flow.cookies);
+  result = await callback(freshReauth, { identity: {
+    nonce: freshReauth.nonce,
+    email_verified: true,
+    email: "google@example.test",
+    sub: "google-sub-1",
+    auth_time: Math.floor(Date.now() / 1000),
+    exp: Math.floor(Date.now() / 1000) + 600,
+  } });
+  assert.match(result.response.headers.get("location"), /#google-reauth=/);
+  assert.equal((await get(gdb, "SELECT COUNT(*) AS n FROM google_reauth_proofs")).n, 1);
+  const replay = await callback(freshReauth, { identity: {
+    nonce: freshReauth.nonce, email_verified: true, email: "google@example.test", sub: "google-sub-1",
+    auth_time: Math.floor(Date.now() / 1000), exp: Math.floor(Date.now() / 1000) + 600,
+  } });
+  assert.match(replay.response.headers.get("location"), /invalid_state|expired_flow/);
   assert.equal((await request("/auth/google/link", {
     method: "DELETE",
     token: googleSession.data.accessToken
@@ -421,6 +450,7 @@ test("Google OAuth flow validates state, nonce, verified email, linking, and fir
   assert.equal((await request("/auth/password", {
     method: "POST",
     token: googleSession.data.accessToken,
+    cookies: flow.cookies,
     body: {
       newPassword: "google-password"
     }
@@ -441,7 +471,7 @@ test("Google OAuth flow validates state, nonce, verified email, linking, and fir
     body: {
       name: "Link Owner",
       email: "owner@example.test",
-      password: "owner-password"
+      password: "owner-password-12345"
     }
   });
   const link = await begin("/auth/google/link/start", owner.data.accessToken);
@@ -461,7 +491,7 @@ test("Google OAuth flow validates state, nonce, verified email, linking, and fir
     body: {
       name: "Other Owner",
       email: "other-owner@example.test",
-      password: "other-password"
+      password: "other-password-12345"
     }
   });
   const collision = await begin("/auth/google/link/start", other.data.accessToken);

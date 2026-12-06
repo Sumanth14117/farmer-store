@@ -3,6 +3,11 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs/promises");
 const os = require("node:os");
 const path = require("node:path");
+// Requiring ../db opens the module's default database before the per-test isolated
+// databases exist. Keep that module-level handle entirely in memory so this test can
+// never migrate or write the developer/demo database.
+process.env.DB_FILE = ":memory:";
+process.env.ENV_FILE = path.join(os.tmpdir(), "farmer-store-m1.2-absent.env");
 const database = require("../db");
 const { createDatabase } = database;
 const sqlite3 = require("sqlite3");
@@ -50,7 +55,7 @@ async function bind(db, o, values = {}) {
 
 test("M1.2 migration 22 is additive, repeatable, integrity-safe and persistent after reopen", async (t) => {
   const db = await harness(t);
-  assert.equal((await get(db, "SELECT MAX(version) AS version FROM schema_migrations")).version, 22);
+  assert.equal((await get(db, "SELECT MAX(version) AS version FROM schema_migrations")).version, 32);
   for (const table of ["payment_providers", "payment_event_ingestions", "payment_event_processing_outcomes", "payment_provider_intents", "payment_refund_events", "payment_reconciliations", "inventory_reconciliation_events", "payment_evidence_guard"]) {
     assert.ok((await all(db, "SELECT name FROM sqlite_master WHERE type='table' AND name=?", [table])).length, `${table} exists`);
   }
@@ -236,7 +241,7 @@ test("success capture rejects invalid amounts, timestamps and non-success semant
 });
 
 test("reconciliation links original unmatched evidence only after admin validation", async (t) => {
-  const db = await harness(t), o = await order(db), admin = await run(db, "INSERT INTO users(name,email,password,role,status,is_admin) VALUES('Admin','admin-m12@example.test','x','admin','active',1)");
+  const db = await harness(t), o = await order(db), admin = await run(db, "INSERT INTO users(name,email,password,password_hash,role,status,is_admin,email_verified,mfa_enabled) VALUES('Admin','admin-m12@example.test','x','x','admin','active',1,0,0)");
   const event = capture(o, { orderId: 999999 });
   await bind(db, o, event);
   const unmatched = await applyPaymentSucceeded(db, event);

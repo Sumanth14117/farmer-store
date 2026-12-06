@@ -5,7 +5,7 @@ try {
   config = require("./config");
 } catch (error) {
   if (require.main === module) {
-    console.error(error.message);
+    console.error("Configuration error:", error?.stack || error?.message || error);
     process.exit(1);
   }
   throw error;
@@ -15,7 +15,8 @@ const { get } = require("./sqlite");
 const {
   createAuthMiddleware,
   createRateLimiter,
-  safeErrorHandler
+  safeErrorHandler,
+  requireVerifiedEmailStrict
 } = require("./middleware");
 const {
   createAuthRouter
@@ -44,6 +45,14 @@ const { createWriteLimiter } = require("./writeLimits");
 const { createCustomerExperienceRouter } = require("./customerExperienceRoutes");
 const { createFarmerAnalyticsRouter } = require("./farmerAnalytics");
 const { startReservationExpiryWorker, startPaymentApplicationRetryWorker } = require("./orderLifecycle");
+const { startWorker: startEmailOutboxWorker } = require("./emailOutbox");
+const SRL = require("./securityRateLimit");
+const HASH_LIMITER = require("./passwordResetHashLimiter");
+const AS = require("./authSessions");
+const securityMode = require("./securityMode");
+const EO = require("./emailOutbox");
+const { startReauthCleanupWorker } = require("./reauthCleanup");
+const { acquireInstanceLock } = require("./instanceLock");
 const productImages = require("./productImageStorage");
 const { createPexelsProvider } = require("./pexelsProvider");
 const { PUBLIC_PRODUCT_PREDICATE } = require("./productVisibility");
@@ -113,6 +122,15 @@ function createApp(options = {}) {
       maxBuckets: config.rateLimitMaxBuckets
     }),
     app = express();
+  // Admin access requires both account-level MFA enrollment and a session that actually
+  // completed the second factor. The session marker comes only from the server-side MFA
+  // verification transaction, never from a request header, body or access token.
+  function enforceAdminMfa(req, res, next) {
+    if (securityMode.testSecurityBypass || req.user?.role !== "admin") return next();
+    if (!req.user.mfa_enabled) return res.status(403).json({ error: "MFA enrollment required" });
+    if (!req.user.mfa_completed_at) return res.status(403).json({ error: "MFA verification required" });
+    return next();
+  }
   app.disable("x-powered-by");
   // Disable ETag/conditional responses globally so sensitive API responses cannot be
   // served as 304 Not Modified and accidentally retained by caches.
@@ -205,17 +223,21 @@ function createApp(options = {}) {
     secret,
     auth,
     rateLimit,
-    googleClient: options.googleClient
+    googleClient: options.googleClient,
+    enumerationTimer: options.enumerationTimer,
+    emailChangeAdmit: options.emailChangeAdmit,
+    resetPasswordFn: options.resetPasswordFn,
+    passwordResetAdmit: options.passwordResetAdmit,
   }));
   app.use("/api/profile", createProfileRouter({
     db,
     auth
   }));
-  app.use("/api/farmer-applications", createApplicantRouter({ db, auth, applicationWriteLimit: farmerApplicationWriteLimit }));
-  app.use("/api/admin/farmer-applications", createAdminApplicationsRouter({ db, auth, applicationWriteLimit: farmerApplicationWriteLimit }));
-  app.use("/api/admin/products/categories", createAdminCategoryRouter({ db, auth }));
-  app.use("/api/admin/image-sources", createAdminImageSourceRouter({ db, auth, pexelsProvider, rateLimitMaxBuckets: config.rateLimitMaxBuckets }));
-  app.use("/api/admin/products", createAdminProductRouter({ db, auth }));
+  app.use("/api/farmer-applications", (req,res,next)=>{ auth(req,res,(e)=>{ if(e) return; if(!req.user?.email_verified) return res.status(403).json({error:"Email verification required"}); next(); }); }, createApplicantRouter({ db, auth, applicationWriteLimit: farmerApplicationWriteLimit }));
+  app.use("/api/admin/farmer-applications", (req, res, next) => { auth(req, res, (e) => { if (e) return; if (!req.user?.email_verified) return res.status(403).json({ error: "Email verification required" }); return enforceAdminMfa(req, res, next); }); }, createAdminApplicationsRouter({ db, auth, applicationWriteLimit: farmerApplicationWriteLimit }));
+  app.use("/api/admin/products/categories", (req, res, next) => { auth(req, res, (e) => { if (e) return; if (!req.user?.email_verified) return res.status(403).json({ error: "Email verification required" }); return enforceAdminMfa(req, res, next); }); }, createAdminCategoryRouter({ db, auth }));
+  app.use("/api/admin/image-sources", (req, res, next) => { auth(req, res, (e) => { if (e) return; if (!req.user?.email_verified) return res.status(403).json({ error: "Email verification required" }); return enforceAdminMfa(req, res, next); }); }, createAdminImageSourceRouter({ db, auth, pexelsProvider, rateLimitMaxBuckets: config.rateLimitMaxBuckets }));
+  app.use("/api/admin/products", (req, res, next) => { auth(req, res, (e) => { if (e) return; if (!req.user?.email_verified) return res.status(403).json({ error: "Email verification required" }); return enforceAdminMfa(req, res, next); }); }, createAdminProductRouter({ db, auth }));
   app.use("/api/farmer/analytics", createFarmerAnalyticsRouter({
     db,
     auth,
@@ -265,16 +287,19 @@ function createApp(options = {}) {
     db,
     auth
   }));
-  app.use("/api/orders", createOrderRouter({
+  app.use("/api/orders", (req,res,next)=>{ if(req.method==="GET"||req.method==="OPTIONS") return next(); auth(req,res,(e)=>{ if(e) return; if(!req.user?.email_verified) return res.status(403).json({error:"Email verification required"}); next(); }); }, createOrderRouter({
     db,
     auth,
     reservationTtlMs: options.orderReservationTtlMs,
     now: options.now
   }));
-  app.use("/api/admin", createAdminRouter({
-    db,
-    auth
-  }));
+  app.use("/api/admin", (req, res, next) => {
+    auth(req, res, (e) => {
+      if (e) return;
+      if (!req.user?.email_verified) return res.status(403).json({ error: "Email verification required" });
+      return enforceAdminMfa(req, res, next);
+    });
+  }, createAdminRouter({ db, auth }));
   app.use((_req, res) => res.status(404).json({
     error: "Route not found"
   }));
@@ -283,11 +308,54 @@ function createApp(options = {}) {
 }
 const app = createApp();
 let shuttingDown = false;
+let shutdownPromise = null;
+const SHUTDOWN_TIMEOUT_MS = Math.max(1000, Number(process.env.SHUTDOWN_TIMEOUT_MS || 10000));
 let expiryWorkerHandle = null;
 let retryWorkerHandle = null;
+let reauthCleanupWorkerHandle = null;
 let serverHandle = null;
 async function startServer() {
+  SRL.validateConfig();
+  AS.validateConfig();
+  HASH_LIMITER.validateConfig();
+  EO.validateConfig();
+  // Deployment topology guard: SQLite-backed rate limits require a single instance.
+  const instanceCount = Number(process.env.INSTANCE_COUNT || process.env.WEB_CONCURRENCY || process.env.CLUSTER_WORKERS || 1);
+  if (!Number.isSafeInteger(instanceCount) || instanceCount < 1 || instanceCount > 1) {
+    throw new Error("SQLite-backed rate limiting supports a single application instance only (INSTANCE_COUNT/WEB_CONCURRENCY must be 1)");
+  }
   await database.ready;
+  if (!global.__instanceLock) {
+    global.__instanceLock = await acquireInstanceLock(database, {
+      onLockLost: (error) => { console.error("Instance lock lost; shutting down.", error?.message || error); void shutdown("INSTANCE_LOCK_LOST"); }
+    });
+  }
+  // A lease-loss callback can fire while startup is still between awaits. Do not begin
+  // workers or bind the listener after shutdown has already started; the shutdown path
+  // owns cleanup from that point.
+  if (shuttingDown) return null;
+  // Periodic bounded cleanup (sessions + rate-limit counters).
+  if (!global.__m3CleanupHandle) {
+    const runCleanup = () => {
+      if (shuttingDown || global.__m3CleanupInFlight) return global.__m3CleanupInFlight;
+      global.__m3CleanupInFlight = (async () => {
+      try { await AS.cleanupExpiredSessions(database); } catch {}
+      try { await SRL.cleanup(database); } catch {}
+      })().finally(() => { global.__m3CleanupInFlight = null; });
+      return global.__m3CleanupInFlight;
+    };
+    void runCleanup();
+    global.__m3CleanupHandle = setInterval(() => { void runCleanup(); }, 60 * 60 * 1000);
+    global.__m3CleanupHandle.unref?.();
+  }
+  if (!reauthCleanupWorkerHandle) {
+    reauthCleanupWorkerHandle = startReauthCleanupWorker(database, {
+      intervalMs: config.reauthTokenCleanupIntervalMs,
+      batchSize: config.reauthTokenCleanupBatchSize,
+      onError: () => console.error("Reauthentication-token cleanup failed; retrying on the next interval."),
+    });
+    await reauthCleanupWorkerHandle.ready;
+  }
   await productImages.cleanupOrphanedImages(database);
   // Database-backed reservation expiry: one sweep immediately (recovering every
   // reservation that came due while this process was down) and then every
@@ -310,29 +378,79 @@ async function startServer() {
       onError: () => console.error("Payment application retry sweep failed; retrying on the next interval.")
     });
   }
+  // Email outbox worker (best-effort; fails safely if no provider configured)
+  if (!global.__emailOutboxWorker) {
+    try { global.__emailOutboxWorker = startEmailOutboxWorker(database, { intervalMs: 5000, timeoutMs: config.emailProviderTimeoutMs }); } catch (e) { console.error("Email outbox worker not started:", e.message); }
+  }
+  // No await occurs between this check and listen(), so a lock-loss callback cannot
+  // interleave and leave a listener running after shutdown was requested.
+  if (shuttingDown) return null;
   serverHandle = app.listen(config.port, "0.0.0.0", () => console.log(`API listening on port ${config.port}`));
   return serverHandle;
 }
+async function closeHttpServer(timeoutMs) {
+  if (!serverHandle) return;
+  const server = serverHandle;
+  serverHandle = null;
+  await new Promise((resolve) => {
+    let settled = false;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(idleTimer);
+      clearTimeout(forceTimer);
+      resolve();
+    };
+    server.close(finish);
+    server.closeIdleConnections?.();
+    const idleTimer = setTimeout(() => server.closeIdleConnections?.(), Math.min(1000, timeoutMs));
+    const forceTimer = setTimeout(() => { server.closeAllConnections?.(); finish(); }, timeoutMs);
+  });
+}
+
 async function shutdown(signal) {
-  if (shuttingDown) return;
+  if (shutdownPromise) return shutdownPromise;
+  // Mark the process as shutting down immediately so worker loops stop scheduling new work,
+  // then run the cleanup exactly once. This flag must never be used as the idempotency guard
+  // itself: lock loss sets it before entering this function, which previously caused an
+  // immediate no-op return and left the listener and workers alive.
   shuttingDown = true;
   console.log(`Received ${signal}; shutting down gracefully.`);
-  if (serverHandle) { await new Promise((resolve) => serverHandle.close(() => resolve())); }
-  try { if (expiryWorkerHandle) { const p = expiryWorkerHandle.stop(); if (p && typeof p.then === "function") await p; } } catch {}
-  try { if (retryWorkerHandle) { const p = retryWorkerHandle.stop(); if (p && typeof p.then === "function") await p; } } catch {}
-  expiryWorkerHandle = null;
-  retryWorkerHandle = null;
-  await database.closeAsync().catch(() => {});
-  process.exit(0);
+  const forceExit = setTimeout(() => {
+    console.error(`Shutdown did not complete within ${SHUTDOWN_TIMEOUT_MS} ms; forcing termination.`);
+    process.exit(1);
+  }, SHUTDOWN_TIMEOUT_MS);
+  shutdownPromise = (async () => {
+    // Stop accepting new connections first, then close idle keep-alive connections. In-flight
+    // requests get the bounded drain window before remaining sockets are forcibly closed.
+    try { await closeHttpServer(Math.min(5000, Math.floor(SHUTDOWN_TIMEOUT_MS / 2))); } catch {}
+    try { if (expiryWorkerHandle) { const p = expiryWorkerHandle.stop(); if (p && typeof p.then === "function") await p; } } catch {}
+    try { if (retryWorkerHandle) { const p = retryWorkerHandle.stop(); if (p && typeof p.then === "function") await p; } } catch {}
+    try { if (reauthCleanupWorkerHandle) await reauthCleanupWorkerHandle.stop(); } catch {}
+    expiryWorkerHandle = null;
+    retryWorkerHandle = null;
+    reauthCleanupWorkerHandle = null;
+    try { if (global.__emailOutboxWorker) { await Promise.resolve(global.__emailOutboxWorker.stop()); global.__emailOutboxWorker = null; } } catch {}
+    try { if (global.__m3CleanupHandle) { clearInterval(global.__m3CleanupHandle); global.__m3CleanupHandle = null; } } catch {}
+    try { if (global.__m3CleanupInFlight) await global.__m3CleanupInFlight; } catch {}
+    // release() is owner-scoped; if another process replaced the lease it deletes zero rows.
+    try { if (global.__instanceLock) { await global.__instanceLock.release(); global.__instanceLock = null; } } catch {}
+    await database.closeAsync().catch(() => {});
+  })();
+  try { await shutdownPromise; } catch {}
+  clearTimeout(forceExit);
+  if (require.main === module) process.exit(0);
+  return shutdownPromise;
 }
 if (!process.listeners("SIGINT").some((l) => l.__farmerShutdown)) {
-  const handler = (signal) => shutdown(signal);
+  const handler = (signal) => { void shutdown(signal); };
   handler.__farmerShutdown = true;
-  process.on("SIGINT", () => shutdown("SIGINT"));
-  process.on("SIGTERM", () => shutdown("SIGTERM"));
+  process.on("SIGINT", handler);
+  process.on("SIGTERM", handler);
 }
-if (require.main === module) startServer().catch(async () => {
-  console.error("Startup failed: database initialization could not be completed.");
+if (require.main === module) startServer().catch(async (error) => {
+  console.error("Startup failed:", error?.stack || error?.message || error);
+  try { if (global.__instanceLock) { await global.__instanceLock.release(); global.__instanceLock = null; } } catch {}
   await database.closeAsync().catch(() => {});
   process.exitCode = 1;
 });
@@ -341,3 +459,4 @@ module.exports = {
   createApp,
   startServer
 };
+;

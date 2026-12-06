@@ -44,17 +44,17 @@ test("auth, authorization, product, checkout, ownership, and review API integrat
     fs.rmSync(tempRoot, { recursive: true, force: true });
   });
 
-  const noName = await request("/auth/signup", { method: "POST", body: { email: "missing@example.test", password: "password-123" } });
+  const noName = await request("/auth/signup", { method: "POST", body: { email: "missing@example.test", password: "password-1234567890" } });
   assert.equal(noName.response.status, 400);
-  const signup = await request("/auth/signup", { method: "POST", body: { name: "Test Customer", email: "customer@example.test", password: "password-123" } });
+  const signup = await request("/auth/signup", { method: "POST", body: { name: "Test Customer", email: "customer@example.test", password: "password-1234567890" } });
   assert.equal(signup.response.status, 201);
   userToken = signup.data.accessToken; userId = signup.data.user.id;
-  const duplicate = await request("/auth/signup", { method: "POST", body: { name: "Other Customer", email: "CUSTOMER@example.test", password: "password-123" } });
-  assert.equal(duplicate.response.status, 409);
-  const login = await request("/auth/login", { method: "POST", body: { email: "customer@example.test", password: "password-123" } });
+  const duplicate = await request("/auth/signup", { method: "POST", body: { name: "Other Customer", email: "CUSTOMER@example.test", password: "password-1234567890" } });
+  assert.equal(duplicate.response.status, 400);
+  const login = await request("/auth/login", { method: "POST", body: { email: "customer@example.test", password: "password-1234567890" } });
   assert.equal(login.response.status, 200);
   assert.equal(login.data.user.id, userId);
-  assert.equal((await request("/auth/login", { method: "POST", body: { email: "customer@example.test", password: "wrong-password" } })).response.status, 401);
+  assert.equal((await request("/auth/login", { method: "POST", body: { email: "customer@example.test", password: "wrong-password-12345" } })).response.status, 401);
   assert.equal((await request("/orders")).response.status, 401);
   assert.equal((await request("/orders", { token: "not-a-bearer-token" })).response.status, 401);
   const expired = jwt.sign({ sub: String(userId) }, secret, { algorithm: "HS256", expiresIn: -1 });
@@ -66,7 +66,7 @@ test("auth, authorization, product, checkout, ownership, and review API integrat
   assert.equal((await request("/admin/stats", { token: userToken })).response.status, 403);
   assert.equal((await request("/products", { method: "POST", token: userToken, body: { name: "Blocked Product", price: 10 } })).response.status, 403);
   const adminHash = await bcrypt.hash("test-admin-password", 4);
-  const adminInsert = await run(db, "INSERT INTO users(name,email,password,password_hash,is_admin,role,status) VALUES(?,?,?,?,1,'admin','active')", ["Test Admin", "admin@example.test", adminHash, adminHash]);
+  const adminInsert = await run(db, "INSERT INTO users(name,email,password,password_hash,is_admin,role,status,email_verified,mfa_enabled) VALUES(?,?,?,?,1,'admin','active',1,0)", ["Test Admin", "admin@example.test", adminHash, adminHash]);
   adminId = adminInsert.lastID;
   adminToken = (await request("/auth/login", { method: "POST", body: { email: "admin@example.test", password: "test-admin-password" } })).data.accessToken;
   const retired = await request("/products", { method: "POST", token: adminToken, body: { name: "Retired Product", price: 10 } });
@@ -100,7 +100,7 @@ test("auth, authorization, product, checkout, ownership, and review API integrat
   assert.equal(replay.data.order.id, placed.data.order.id);
   const history = await request("/orders", { token: userToken });
   assert.equal(history.data.orders.length, 1);
-  const secondSignup = await request("/auth/signup", { method: "POST", body: { name: "Second Customer", email: "second@example.test", password: "password-456" } });
+  const secondSignup = await request("/auth/signup", { method: "POST", body: { name: "Second Customer", email: "second@example.test", password: "password-4567890123" } });
   assert.equal((await request(`/orders/${placed.data.order.id}`, { token: secondSignup.data.accessToken })).response.status, 404);
   assert.equal((await request("/orders", { token: secondSignup.data.accessToken })).data.orders.length, 0);
 

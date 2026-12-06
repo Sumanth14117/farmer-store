@@ -1432,6 +1432,313 @@ async function migrateDatabase(db) {
       await run(db, "INSERT INTO schema_migrations(version,name) VALUES(22,'payment-evidence-replace-guards-and-order-reference-protection')");
     }
 
+    if (!versions.has(23)) {
+      // M3 account security foundations. Additive only: existing users, sessions,
+      // orders and financial evidence are preserved. Defaults keep existing
+      // accounts usable (email_verified=0 means "not yet verified" but does not
+      // block browsing; admins are marked verified only if already Google-linked).
+      const userColumns = new Set((await all(db, "PRAGMA table_info(users)")).map((r) => r.name));
+      const userAdditions = [
+        ["email_verified", "INTEGER NOT NULL DEFAULT 0 CHECK (email_verified IN (0,1))"],
+        ["email_verified_at", "TEXT"],
+        ["pending_email", "TEXT"],
+        ["password_changed_at", "TEXT"],
+        ["mfa_enabled", "INTEGER NOT NULL DEFAULT 0 CHECK (mfa_enabled IN (0,1))"],
+        ["mfa_secret_ciphertext", "TEXT"],
+        ["mfa_enrolled_at", "TEXT"],
+        ["mfa_recovery_codes_json", "TEXT"],
+        ["mfa_last_used_step", "INTEGER"],
+        ["last_failed_login_at", "TEXT"],
+        ["failed_login_count", "INTEGER NOT NULL DEFAULT 0 CHECK (failed_login_count >= 0)"],
+      ];
+      for (const [name, definition] of userAdditions) {
+        if (!userColumns.has(name)) await run(db, `ALTER TABLE users ADD COLUMN ${name} ${definition}`);
+      }
+      await run(db, "UPDATE users SET email_verified=1, email_verified_at=created_at WHERE google_sub IS NOT NULL AND (email_verified IS NULL OR email_verified=0)");
+      await run(db, "UPDATE users SET password_changed_at=created_at WHERE password_changed_at IS NULL");
+
+      await run(db, `CREATE TABLE IF NOT EXISTS email_verification_tokens (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        token_hash TEXT NOT NULL UNIQUE,
+        purpose TEXT NOT NULL CHECK (purpose IN ('signup','email_change')),
+        new_email TEXT,
+        expires_at TEXT NOT NULL,
+        used_at TEXT,
+        created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        CHECK ((purpose='email_change' AND new_email IS NOT NULL) OR (purpose='signup' AND new_email IS NULL))
+      )`);
+      await run(db, "CREATE INDEX IF NOT EXISTS idx_email_verification_tokens_user ON email_verification_tokens(user_id,created_at DESC)");
+      await run(db, "CREATE INDEX IF NOT EXISTS idx_email_verification_tokens_expiry ON email_verification_tokens(expires_at)");
+
+      await run(db, `CREATE TABLE IF NOT EXISTS password_reset_tokens (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        token_hash TEXT NOT NULL UNIQUE,
+        expires_at TEXT NOT NULL,
+        used_at TEXT,
+        created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        request_ip_hash TEXT,
+        CHECK (length(token_hash) >= 32)
+      )`);
+      await run(db, "CREATE INDEX IF NOT EXISTS idx_password_reset_tokens_user ON password_reset_tokens(user_id,created_at DESC)");
+      await run(db, "CREATE INDEX IF NOT EXISTS idx_password_reset_tokens_expiry ON password_reset_tokens(expires_at)");
+
+      await run(db, `CREATE TABLE IF NOT EXISTS auth_rate_limits (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        scope TEXT NOT NULL CHECK (scope IN ('ip','account','ip_account','subnet','signup','password_reset','email_verification_resend','login_failure')),
+        key_hash TEXT NOT NULL,
+        window_start INTEGER NOT NULL,
+        window_ms INTEGER NOT NULL CHECK (window_ms >= 1000),
+        count INTEGER NOT NULL DEFAULT 0 CHECK (count >= 0),
+        expires_at INTEGER NOT NULL,
+        UNIQUE(scope,key_hash,window_start)
+      )`);
+      await run(db, "CREATE INDEX IF NOT EXISTS idx_auth_rate_limits_expiry ON auth_rate_limits(expires_at)");
+      await run(db, "CREATE INDEX IF NOT EXISTS idx_auth_rate_limits_scope_key ON auth_rate_limits(scope,key_hash,expires_at)");
+
+      await run(db, `CREATE TABLE IF NOT EXISTS security_events (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+        event_type TEXT NOT NULL,
+        metadata_json TEXT NOT NULL DEFAULT '{}',
+        ip_hash TEXT,
+        user_agent TEXT,
+        created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+      )`);
+      await run(db, "CREATE INDEX IF NOT EXISTS idx_security_events_user ON security_events(user_id,created_at DESC)");
+      await run(db, "CREATE INDEX IF NOT EXISTS idx_security_events_type ON security_events(event_type,created_at DESC)");
+      // Append-only protection for security evidence.
+      await run(db, `CREATE TRIGGER security_events_no_update BEFORE UPDATE ON security_events BEGIN SELECT RAISE(ABORT,'security events are append-only'); END`);
+      await run(db, `CREATE TRIGGER security_events_no_delete BEFORE DELETE ON security_events BEGIN SELECT RAISE(ABORT,'security events are append-only'); END`);
+
+      await run(db, `CREATE TABLE IF NOT EXISTS email_outbox (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        to_email TEXT NOT NULL,
+        category TEXT NOT NULL CHECK (category IN ('verification','password_reset','password_change','email_change','security_notification')),
+        subject TEXT NOT NULL,
+        payload_ciphertext TEXT,
+        status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','processing','delivered','failed','dead')),
+        attempts INTEGER NOT NULL DEFAULT 0 CHECK (attempts >= 0),
+        max_attempts INTEGER NOT NULL DEFAULT 5 CHECK (max_attempts >= 1),
+        next_attempt_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        last_error TEXT,
+        created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        delivered_at TEXT,
+        CHECK (length(to_email) <= 254)
+      )`);
+      await run(db, "CREATE INDEX IF NOT EXISTS idx_email_outbox_status_next ON email_outbox(status,next_attempt_at,created_at)");
+      await run(db, "CREATE INDEX IF NOT EXISTS idx_email_outbox_created ON email_outbox(created_at DESC)");
+
+      // Session metadata columns for coarse device description and IP hash (no raw IP).
+      const sessionColumns = new Set((await all(db, "PRAGMA table_info(sessions)")).map((r) => r.name));
+      if (!sessionColumns.has("idle_expires_at")) await run(db, "ALTER TABLE sessions ADD COLUMN idle_expires_at TEXT");
+      if (!sessionColumns.has("absolute_expires_at")) await run(db, "ALTER TABLE sessions ADD COLUMN absolute_expires_at TEXT");
+      if (!sessionColumns.has("ip_hash")) await run(db, "ALTER TABLE sessions ADD COLUMN ip_hash TEXT");
+      if (!sessionColumns.has("device_description")) await run(db, "ALTER TABLE sessions ADD COLUMN device_description TEXT");
+      await run(db, "UPDATE sessions SET idle_expires_at=expires_at, absolute_expires_at=expires_at WHERE idle_expires_at IS NULL");
+
+      await run(db, "INSERT INTO schema_migrations(version,name) VALUES(23,'account-security-foundations')");
+    }
+
+    if (!versions.has(24)) {
+      const cols = new Set((await all(db, "PRAGMA table_info(email_outbox)")).map((r) => r.name));
+      if (!cols.has("processing_lease_until")) await run(db, "ALTER TABLE email_outbox ADD COLUMN processing_lease_until TEXT");
+      if (!cols.has("processing_worker")) await run(db, "ALTER TABLE email_outbox ADD COLUMN processing_worker TEXT");
+      await run(db, "CREATE INDEX IF NOT EXISTS idx_email_outbox_lease ON email_outbox(status,processing_lease_until)");
+      await run(db, "INSERT INTO schema_migrations(version,name) VALUES(24,'email-outbox-processing-lease')");
+    }
+
+    if (!versions.has(25)) {
+      await run(db, `CREATE TABLE IF NOT EXISTS mfa_challenges (
+        id TEXT PRIMARY KEY,
+        user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        challenge_hash TEXT NOT NULL,
+        expires_at TEXT NOT NULL,
+        used_at TEXT,
+        created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+      )`);
+      await run(db, "CREATE INDEX IF NOT EXISTS idx_mfa_challenges_user ON mfa_challenges(user_id,created_at DESC)");
+      await run(db, "CREATE INDEX IF NOT EXISTS idx_mfa_challenges_expiry ON mfa_challenges(expires_at)");
+      await run(db, "INSERT INTO schema_migrations(version,name) VALUES(25,'mfa-challenge-single-use')");
+    }
+
+    if (!versions.has(26)) {
+      await run(db, `CREATE TABLE IF NOT EXISTS reauth_tokens (
+        id TEXT PRIMARY KEY,
+        user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        token_hash TEXT NOT NULL UNIQUE,
+        expires_at TEXT NOT NULL,
+        used_at TEXT,
+        created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+      )`);
+      await run(db, "CREATE INDEX IF NOT EXISTS idx_reauth_tokens_user ON reauth_tokens(user_id,created_at DESC)");
+      await run(db, "INSERT INTO schema_migrations(version,name) VALUES(26,'reauth-single-use')");
+    }
+
+    if (!versions.has(27)) {
+      await run(db, `CREATE TABLE IF NOT EXISTS google_reauth_flows (
+        state_hash TEXT PRIMARY KEY,
+        nonce_hash TEXT NOT NULL UNIQUE,
+        code_verifier_ciphertext TEXT NOT NULL,
+        user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+        operation TEXT NOT NULL CHECK(operation='set_password'),
+        created_at TEXT NOT NULL,
+        expires_at TEXT NOT NULL
+      )`);
+      await run(db, "CREATE INDEX IF NOT EXISTS idx_google_reauth_flows_expiry ON google_reauth_flows(expires_at)");
+      await run(db, `CREATE TABLE IF NOT EXISTS google_reauth_proofs (
+        id TEXT PRIMARY KEY,
+        user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+        operation TEXT NOT NULL CHECK(operation='set_password'),
+        token_hash TEXT NOT NULL UNIQUE,
+        id_token_hash TEXT NOT NULL UNIQUE,
+        expires_at TEXT NOT NULL,
+        consumed_at TEXT,
+        created_at TEXT NOT NULL
+      )`);
+      await run(db, "CREATE INDEX IF NOT EXISTS idx_google_reauth_proofs_cleanup ON google_reauth_proofs(expires_at,consumed_at,id)");
+      await run(db, "INSERT INTO schema_migrations(version,name) VALUES(27,'google-reauth-freshness-nonce-and-proof-binding')");
+    }
+
+    if (!versions.has(28)) {
+      await run(db, `CREATE TABLE IF NOT EXISTS application_instance_leases (
+        lease_key TEXT PRIMARY KEY,
+        owner_id TEXT NOT NULL,
+        pid INTEGER NOT NULL,
+        hostname TEXT NOT NULL,
+        acquired_at TEXT NOT NULL,
+        heartbeat_at TEXT NOT NULL,
+        expires_at TEXT NOT NULL
+      )`);
+      await run(db, "CREATE INDEX IF NOT EXISTS idx_instance_leases_expiry ON application_instance_leases(expires_at)");
+      await run(db, "INSERT INTO schema_migrations(version,name) VALUES(28,'application-instance-singleton')");
+    }
+
+    if (!versions.has(29)) {
+      // Extend the scope constraint without losing existing HMAC counters.
+      await run(db, "DROP INDEX IF EXISTS idx_auth_rate_limits_expiry");
+      await run(db, "DROP INDEX IF EXISTS idx_auth_rate_limits_scope_key");
+      await run(db, "ALTER TABLE auth_rate_limits RENAME TO auth_rate_limits_v28");
+      await run(db, `CREATE TABLE auth_rate_limits (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        scope TEXT NOT NULL CHECK (scope IN ('ip','account','ip_account','subnet','signup','password_reset','email_verification_resend','login_failure','email_change_account','email_change_ip')),
+        key_hash TEXT NOT NULL,
+        window_start INTEGER NOT NULL,
+        window_ms INTEGER NOT NULL CHECK (window_ms >= 1000),
+        count INTEGER NOT NULL DEFAULT 0 CHECK (count >= 0),
+        expires_at INTEGER NOT NULL,
+        UNIQUE(scope,key_hash,window_start)
+      )`);
+      await run(db, `INSERT INTO auth_rate_limits(id,scope,key_hash,window_start,window_ms,count,expires_at)
+        SELECT id,scope,key_hash,window_start,window_ms,count,expires_at FROM auth_rate_limits_v28`);
+      await run(db, "DROP TABLE auth_rate_limits_v28");
+      await run(db, "CREATE INDEX idx_auth_rate_limits_expiry ON auth_rate_limits(expires_at)");
+      await run(db, "CREATE INDEX idx_auth_rate_limits_scope_key ON auth_rate_limits(scope,key_hash,expires_at)");
+      await run(db, "INSERT INTO schema_migrations(version,name) VALUES(29,'email-change-account-and-ip-rate-limits')");
+    }
+
+    if (!versions.has(30)) {
+      const sessionColumns = new Set((await all(db, "PRAGMA table_info(sessions)")).map((r) => r.name));
+      if (!sessionColumns.has("mfa_completed_at")) await run(db, "ALTER TABLE sessions ADD COLUMN mfa_completed_at TEXT");
+      const challengeColumns = new Set((await all(db, "PRAGMA table_info(mfa_challenges)")).map((r) => r.name));
+      if (!challengeColumns.has("purpose")) await run(db, "ALTER TABLE mfa_challenges ADD COLUMN purpose TEXT NOT NULL DEFAULT 'password'");
+      if (!challengeColumns.has("context_hash")) await run(db, "ALTER TABLE mfa_challenges ADD COLUMN context_hash TEXT");
+      if (!challengeColumns.has("binding_hash")) await run(db, "ALTER TABLE mfa_challenges ADD COLUMN binding_hash TEXT");
+      await run(db, "CREATE INDEX IF NOT EXISTS idx_sessions_mfa_completion ON sessions(user_id,mfa_completed_at)");
+      await run(db, "INSERT INTO schema_migrations(version,name) VALUES(30,'google-mfa-challenge-and-session-completion')");
+    }
+
+    if (!versions.has(31)) {
+      // Isolate reset IP and token counters from login and forgot-password rows so
+      // per-scope storage caps cannot exhaust unrelated authentication scopes.
+      await run(db, "DROP INDEX IF EXISTS idx_auth_rate_limits_expiry");
+      await run(db, "DROP INDEX IF EXISTS idx_auth_rate_limits_scope_key");
+      await run(db, "ALTER TABLE auth_rate_limits RENAME TO auth_rate_limits_v30");
+      await run(db, `CREATE TABLE auth_rate_limits (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        scope TEXT NOT NULL CHECK (scope IN ('ip','account','ip_account','subnet','signup','password_reset','password_reset_ip','password_reset_token','email_verification_resend','login_failure','email_change_account','email_change_ip')),
+        key_hash TEXT NOT NULL,
+        window_start INTEGER NOT NULL,
+        window_ms INTEGER NOT NULL CHECK (window_ms >= 1000),
+        count INTEGER NOT NULL DEFAULT 0 CHECK (count >= 0),
+        expires_at INTEGER NOT NULL,
+        UNIQUE(scope,key_hash,window_start)
+      )`);
+      await run(db, `INSERT INTO auth_rate_limits(id,scope,key_hash,window_start,window_ms,count,expires_at)
+        SELECT id,scope,key_hash,window_start,window_ms,count,expires_at FROM auth_rate_limits_v30`);
+      await run(db, "DROP TABLE auth_rate_limits_v30");
+      await run(db, "CREATE INDEX idx_auth_rate_limits_expiry ON auth_rate_limits(expires_at)");
+      await run(db, "CREATE INDEX idx_auth_rate_limits_scope_key ON auth_rate_limits(scope,key_hash,expires_at)");
+      await run(db, "INSERT INTO schema_migrations(version,name) VALUES(31,'password-reset-scope-isolation-and-bounded-storage')");
+    }
+
+    if (!versions.has(32)) {
+      // Case-insensitive uniqueness for pending email changes. The existing users
+      // email index already enforces case-insensitive uniqueness for committed
+      // addresses; this extends the same guarantee to an in-flight change so two
+      // accounts cannot claim one target concurrently.
+      await run(db, `UPDATE users SET pending_email=NULL
+        WHERE pending_email IS NOT NULL
+          AND id NOT IN (SELECT MIN(id) FROM users WHERE pending_email IS NOT NULL GROUP BY lower(pending_email))`);
+      await run(db, "CREATE UNIQUE INDEX IF NOT EXISTS idx_users_pending_email_nocase ON users(pending_email COLLATE NOCASE) WHERE pending_email IS NOT NULL");
+      await run(db, "CREATE UNIQUE INDEX IF NOT EXISTS idx_users_email_nocase ON users(email COLLATE NOCASE)");
+
+      // Rebuild the outbox so the recipient can be stored encrypted and the legacy
+      // plaintext address column can be empty for new rows. Existing rows keep their
+      // address until they are delivered or upgraded below.
+      await run(db, "DROP INDEX IF EXISTS idx_email_outbox_status_next");
+      await run(db, "DROP INDEX IF EXISTS idx_email_outbox_created");
+      await run(db, "DROP INDEX IF EXISTS idx_email_outbox_lease");
+      await run(db, "DROP TABLE IF EXISTS email_outbox_v32");
+      await run(db, `CREATE TABLE email_outbox_v32 (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        to_email TEXT,
+        recipient_ciphertext TEXT,
+        category TEXT NOT NULL CHECK (category IN ('verification','password_reset','password_change','email_change','security_notification')),
+        subject TEXT NOT NULL,
+        payload_ciphertext TEXT,
+        status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','processing','delivered','failed','dead')),
+        attempts INTEGER NOT NULL DEFAULT 0 CHECK (attempts >= 0),
+        max_attempts INTEGER NOT NULL DEFAULT 5 CHECK (max_attempts >= 1),
+        next_attempt_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        last_error TEXT,
+        created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        delivered_at TEXT,
+        processing_lease_until TEXT,
+        processing_worker TEXT,
+        CHECK (to_email IS NULL OR length(to_email) <= 254)
+      )`);
+      await run(db, `INSERT INTO email_outbox_v32(id,to_email,recipient_ciphertext,category,subject,payload_ciphertext,status,attempts,max_attempts,next_attempt_at,last_error,created_at,delivered_at,processing_lease_until,processing_worker)
+        SELECT id,to_email,NULL,category,subject,payload_ciphertext,status,attempts,max_attempts,next_attempt_at,last_error,created_at,delivered_at,processing_lease_until,processing_worker FROM email_outbox`);
+      await run(db, "DROP TABLE email_outbox");
+      await run(db, "ALTER TABLE email_outbox_v32 RENAME TO email_outbox");
+      await run(db, "CREATE INDEX idx_email_outbox_status_next ON email_outbox(status,next_attempt_at,created_at)");
+      await run(db, "CREATE INDEX idx_email_outbox_created ON email_outbox(created_at DESC)");
+      await run(db, "CREATE INDEX idx_email_outbox_lease ON email_outbox(status,processing_lease_until)");
+
+      // Upgrade any existing recipient addresses to ciphertext when a key is
+      // available. If no key is configured (for example a disposable test database),
+      // the rows are left for the worker to consume and clear after delivery.
+      const legacyRecipients = await all(db, "SELECT id,to_email FROM email_outbox WHERE to_email IS NOT NULL");
+      if (legacyRecipients.length && process.env.EMAIL_OUTBOX_ENCRYPTION_KEY) {
+        try {
+          const { encryptPayload } = require("./emailOutbox");
+          for (const row of legacyRecipients) {
+            const ciphertext = encryptPayload(row.to_email);
+            await run(db, "UPDATE email_outbox SET recipient_ciphertext=?,to_email=NULL WHERE id=?", [ciphertext, row.id]);
+          }
+        } catch {
+          // Do not fail the migration because a disposable environment has a
+          // malformed key; normal delivery still clears the legacy address.
+        }
+      }
+
+      await run(db, "INSERT INTO schema_migrations(version,name) VALUES(32,'account-security-privacy-and-workflow-hardening')");
+    }
+
     await run(db, "COMMIT");
   } catch (error) {
     await run(db, "ROLLBACK").catch(() => {});

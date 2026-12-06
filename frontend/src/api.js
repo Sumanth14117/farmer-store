@@ -163,6 +163,10 @@ export const startGoogleLink = async () => {
   });
   window.location.assign(d.url);
 };
+export const startGoogleReauth = async () => {
+  const d = await apiRequest("/auth/google/reauth/start", { method: "POST", body: "{}" });
+  window.location.assign(d.url);
+};
 export const unlinkGoogle = () => apiRequest("/auth/google/link", {
   method: "DELETE"
 });
@@ -269,3 +273,18 @@ export const createReview = (id, body) => apiRequest(`/products/${encodeURICompo
   method: "POST",
   body: json(body)
 });
+
+export const getSessions = () => apiRequest("/auth/sessions");
+export const revokeSession = (id) => apiRequest(`/auth/sessions/${encodeURIComponent(id)}`, { method: "DELETE" });
+export const revokeOtherSessions = () => apiRequest("/auth/sessions/others", { method: "DELETE" });
+export const getVerificationStatus = () => apiRequest("/auth/verification-status");
+export const resendVerification = () => apiRequest("/auth/resend-verification", { method: "POST", body: "{}" });
+export const requestEmailChange = (body) => apiRequest("/auth/email-change", { method: "POST", body: json(body) });
+export const getSecurityEvents = () => apiRequest("/auth/security-events");
+export const mfaSetup = (body) => apiRequest("/auth/mfa/setup", { method: "POST", body: json(body) });
+export const mfaVerifyEnable = (body) => apiRequest("/auth/mfa/verify-enable", { method: "POST", body: json(body) });
+export const mfaDisable = (body) => apiRequest("/auth/mfa/disable", { method: "POST", body: json(body) });
+export const verifyEmailToken = (body) => apiRequest("/auth/verify-email", { method: "POST", body: json(body), auth: false });
+export const forgotPassword = (body) => apiRequest("/auth/forgot-password", { method: "POST", body: json(body), auth: false });
+export const resetPassword = (body) => apiRequest("/auth/reset-password", { method: "POST", body: json(body), auth: false });
+export const verifyMfaLogin = (body) => apiRequest("/auth/mfa/verify-login", { method: "POST", body: json(body), auth: false });

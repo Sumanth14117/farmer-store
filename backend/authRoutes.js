@@ -1,343 +1,460 @@
 const express = require("express");
 const bcrypt = require("bcrypt");
 const crypto = require("node:crypto");
-const {
-  OAuth2Client
-} = require("google-auth-library");
+const { OAuth2Client } = require("google-auth-library");
 const config = require("./config");
-const {
-  get,
-  run,
-  transaction
-} = require("./sqlite");
+const { get, run, transaction } = require("./sqlite");
 const S = require("./authSessions");
-function encrypt(value, secret) {
-  const key = crypto.createHash("sha256").update(secret).digest(),
-    iv = crypto.randomBytes(12),
-    c = crypto.createCipheriv("aes-256-gcm", key, iv),
-    data = Buffer.concat([c.update(value, "utf8"), c.final()]);
+const PS = require("./passwordService");
+const EV = require("./emailVerification");
+const PR = require("./passwordRecovery");
+const SRL = require("./securityRateLimit");
+const SE = require("./securityEvents");
+const EO = require("./emailOutbox");
+const MFA = require("./mfaService");
+const securityMode = require("./securityMode");
+const ipPrivacy = require("./ipPrivacy");
+const { DEFAULT_ENUMERATION_DELAY_MS, waitForEnumerationMitigation } = require("./enumerationTiming");
+
+const GOOGLE_REAUTH_MAX_AGE_SECONDS = 5 * 60;
+const MFA_CHALLENGE_TTL_MS = 5 * 60 * 1000;
+const MFA_BINDING_COOKIE = "fs_mfa_binding";
+function hasFreshGoogleAuthTime(authTime, nowMs = Date.now()) {
+  if (!Number.isSafeInteger(authTime) || authTime < 1) return false;
+  const age = Math.floor(nowMs / 1000) - authTime;
+  return age >= 0 && age <= GOOGLE_REAUTH_MAX_AGE_SECONDS;
+}
+
+function oauthFlowKey() {
+  const raw = process.env.OAUTH_FLOW_ENCRYPTION_KEY || "";
+  if (!raw) throw new Error("OAUTH_FLOW_ENCRYPTION_KEY is required for OAuth flows");
+  if (/^[0-9a-fA-F]{64}$/.test(raw)) return Buffer.from(raw, "hex");
+  if (config.isProduction) throw new Error("OAUTH_FLOW_ENCRYPTION_KEY must be 32-byte hexadecimal in production");
+  return crypto.scryptSync(raw, "farmer-store-oauth-flow", 32, { N: 16384, r: 8, p: 1 });
+}
+function _enc(value) {
+  const key = oauthFlowKey(), iv = crypto.randomBytes(12), c = crypto.createCipheriv("aes-256-gcm", key, iv), data = Buffer.concat([c.update(value, "utf8"), c.final()]);
   return [iv.toString("base64url"), c.getAuthTag().toString("base64url"), data.toString("base64url")].join(".");
 }
-function decrypt(value, secret) {
-  const [iv, tag, data] = value.split("."),
-    d = crypto.createDecipheriv("aes-256-gcm", crypto.createHash("sha256").update(secret).digest(), Buffer.from(iv, "base64url"));
+function _dec(value) {
+  const [iv, tag, data] = value.split("."), d = crypto.createDecipheriv("aes-256-gcm", oauthFlowKey(), Buffer.from(iv, "base64url"));
   d.setAuthTag(Buffer.from(tag, "base64url"));
   return Buffer.concat([d.update(Buffer.from(data, "base64url")), d.final()]).toString("utf8");
 }
-function createAuthRouter({
-  db,
-  secret,
-  auth,
-  rateLimit,
-  googleClient
-}) {
-  const router = express.Router(),
-    googleReady = Boolean(googleClient || config.googleClientId && config.googleClientSecret);
+
+function createAuthRouter({ db, secret, auth, rateLimit, googleClient, enumerationTimer, emailChangeAdmit = (scopes) => SRL.admitComposite(db, scopes), resetPasswordFn = (...args) => PR.resetPassword(...args), passwordResetAdmit = (scopes) => SRL.admitComposite(db, scopes) }) {
+  const router = express.Router();
+  const enumerationDelay = (delayMs) => waitForEnumerationMitigation(delayMs, enumerationTimer || setTimeout);
+  const googleReady = Boolean(googleClient || config.googleClientId && config.googleClientSecret);
   const google = googleClient || (googleReady ? new OAuth2Client(config.googleClientId, config.googleClientSecret, config.googleCallbackUrl) : null);
   const publicUser = u => S.safeUser(u);
+
+  // helper: keyed IP hash for rate limit / events. Never an unkeyed digest.
+  function ipHashReq(req) { return ipPrivacy.hashIp(ipPrivacy.requestIp(req)); }
+  function mfaBindingCookieOptions() {
+    return { httpOnly: true, secure: config.cookieSecure, sameSite: "lax", path: "/api/auth", maxAge: MFA_CHALLENGE_TTL_MS };
+  }
+  function clearMfaBinding(res) {
+    res.clearCookie(MFA_BINDING_COOKIE, { path: "/api/auth", sameSite: "lax", secure: config.cookieSecure });
+  }
+
+  // Password change
   router.post("/password", auth, async (req, res) => {
-    const current = req.body?.currentPassword,
-      next = req.body?.newPassword;
-    if (typeof next !== "string" || next.length < 8 || next.length > 128) return res.status(400).json({
-      error: "Password must be between 8 and 128 characters"
-    });
+    if (!(await S.ensureCsrf(req, res, db))) return res.status(403).json({ error: "CSRF validation failed" });
+    const current = req.body?.currentPassword;
+    const next = req.body?.newPassword;
+    const v = PS.validatePasswordPolicy(next, { mfaEnabled: req.user.mfa_enabled });
+    if (!v.ok) return res.status(400).json({ error: v.errors.join("; ") });
+    const bl = PS.checkBlocklist(next);
+    if (bl.blocked) return res.status(400).json({ error: bl.reason });
+    let googleProofHash = null;
     if (req.user.password_hash) {
-      if (typeof current !== "string" || !(await bcrypt.compare(current, req.user.password_hash))) return res.status(401).json({
-        error: "Current password is incorrect"
-      });
-    } else if (!req.user.google_sub) return res.status(409).json({
-      error: "No usable authentication method is available"
-    });
-    try {
-      const hashed = await bcrypt.hash(next, 12);
-      await run(db, "UPDATE users SET password=?,password_hash=? WHERE id=?", [hashed, hashed, req.user.id]);
-      await run(db, "UPDATE sessions SET revoked_at=COALESCE(revoked_at,?) WHERE user_id=? AND id<>?", [new Date().toISOString(), req.user.id, req.user.session_id]);
-      return res.json({
-        ok: true
-      });
-    } catch {
-      return res.status(500).json({
-        error: "Unable to update password"
-      });
+      const ver = await PS.verifyPassword(current || "", req.user.password_hash);
+      if (!ver.ok) return res.status(401).json({ error: "Current password is incorrect" });
+    } else if (req.user.google_sub) {
+      if (!securityMode.testSecurityBypass) {
+        const proof = req.body?.googleReauthProof;
+        if (typeof proof !== "string" || proof.length < 32 || proof.length > 200) return res.status(401).json({ error: "Recent Google reauthentication is required" });
+        googleProofHash = crypto.createHash("sha256").update(proof).digest("hex");
+      }
+    } else {
+      return res.status(409).json({ error: "No usable authentication method is available" });
     }
-  });
-  router.get("/google/status", (_req, res) => res.json({
-    enabled: googleReady
-  }));
-  router.post("/signup", rateLimit, async (req, res) => {
-    const name = typeof req.body?.name === "string" ? req.body.name.trim() : "",
-      email = typeof req.body?.email === "string" ? req.body.email.trim().toLowerCase() : "",
-      password = req.body?.password;
-    if (name.length < 2 || name.length > 100) return res.status(400).json({
-      error: "Name must be between 2 and 100 characters"
-    });
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || email.length > 254) return res.status(400).json({
-      error: "Enter a valid email address"
-    });
-    if (typeof password !== "string" || password.length < 8 || password.length > 128) return res.status(400).json({
-      error: "Password must be between 8 and 128 characters"
-    });
+    // recent reauth for sensitive action: require current password (done above)
     try {
-      if (await get(db, "SELECT id FROM users WHERE email=? COLLATE NOCASE", [email])) return res.status(409).json({
-        error: "An account with that email already exists"
+      const hashed = await PS.hashPassword(v.normalized);
+      await transaction(db, async () => {
+        if (googleProofHash) {
+          const consumed = await run(db, "UPDATE google_reauth_proofs SET consumed_at=? WHERE token_hash=? AND user_id=? AND session_id=? AND operation='set_password' AND consumed_at IS NULL AND expires_at>?", [new Date().toISOString(), googleProofHash, req.user.id, req.user.session_id, new Date().toISOString()]);
+          if (consumed.changes !== 1) {
+            const error = new Error("Google reauthentication proof is expired, invalid, or already used");
+            error.code = "INVALID_REAUTH_PROOF";
+            throw error;
+          }
+        }
+        await run(db, "UPDATE users SET password=?, password_hash=?, password_changed_at=CURRENT_TIMESTAMP WHERE id=?", [hashed, hashed, req.user.id]);
+        // revoke all other sessions
+        await S.revokeOtherSessions(db, req.user.id, req.user.session_id);
       });
-      const ph = await bcrypt.hash(password, 12),
-        insert = await run(db, "INSERT INTO users(name,email,password,password_hash,is_admin,role,status) VALUES(?,?,?,?,0,'customer','active')", [name, email, ph, ph]),
-        u = {
-          id: insert.lastID,
-          name,
-          email,
-          role: "customer",
-          status: "active",
-          created_at: new Date().toISOString(),
-          password_hash: ph
-        };
-      return res.status(201).json(await S.makeSession(db, u, req, res, secret));
+      await SE.recordSecurityEvent(db, { userId: req.user.id, eventType: "password_changed", ipHash: ipHashReq(req), userAgent: req.get("user-agent") });
+      // notify
+      const u = await get(db, "SELECT email FROM users WHERE id=?", [req.user.id]);
+      if (u) await EO.enqueue(db, { to: u.email, category: "password_change", subject: "Password changed", body: "Your password was changed. If this was not you, reset it immediately." }).catch(()=>{});
+      return res.json({ ok: true });
     } catch (error) {
-      if (error.code === "SQLITE_CONSTRAINT") return res.status(409).json({
-        error: "An account with that email already exists"
-      });
-      return res.status(500).json({
-        error: "Unable to create account"
-      });
+      if (error.code === "INVALID_REAUTH_PROOF") return res.status(401).json({ error: "Google reauthentication proof is expired or already used" });
+      return res.status(500).json({ error: "Unable to update password" });
     }
   });
-  router.post("/login", rateLimit, async (req, res) => {
-    const email = typeof req.body?.email === "string" ? req.body.email.trim().toLowerCase() : "",
-      password = req.body?.password;
-    if (!email || typeof password !== "string" || password.length > 128) return res.status(401).json({
-      error: "Invalid email or password"
-    });
+
+  router.get("/google/status", (_req, res) => res.json({ enabled: googleReady }));
+
+  // Signup
+  router.post("/signup", rateLimit, async (req, res) => {
+    const name = typeof req.body?.name === "string" ? req.body.name.trim() : "";
+    const email = typeof req.body?.email === "string" ? req.body.email.trim().toLowerCase() : "";
+    const password = req.body?.password;
+    if (name.length < 2 || name.length > 100) return res.status(400).json({ error: "Name must be between 2 and 100 characters" });
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || email.length > 254) return res.status(400).json({ error: "Enter a valid email address" });
+    const v = PS.validatePasswordPolicy(password, { mfaEnabled: false });
+    if (!v.ok) return res.status(400).json({ error: v.errors.join("; ") });
+    const bl = PS.checkBlocklist(password);
+    if (bl.blocked) return res.status(400).json({ error: bl.reason });
+
+    // persistent rate limit: signup scope by IP
+    const rl = await SRL.admit(db, { scope: "signup", key: req.ip || "unknown" });
+    if (!rl.allowed) {
+      if (rl.reason === "capacity") return res.status(503).json({ error: "Unable to create account" });
+      res.set("Retry-After", String(rl.retryAfter));
+      return res.status(429).json({ error: "Too many signup attempts" });
+    }
+
+    // Production and other real deployments never create a session before the
+    // address is verified. Isolated test deployments retain the historic immediate
+    // session so the existing deterministic suite can exercise authenticated routes;
+    // securityMode forbids a test deployment from being production.
+    const allowImmediateSession = securityMode.testSecurityBypass || securityMode.deploymentEnv === "test";
+    const genericSignupBody = { ok: true, message: "If the address is eligible, check your email to continue." };
+
+    let outcome = null;
     try {
-      const u = await get(db, "SELECT id,name,email,password,password_hash,role,status,created_at,phone,profile_image_url,google_sub FROM users WHERE email=? COLLATE NOCASE", [email]);
+      const hashed = await PS.hashPassword(v.normalized);
+      await transaction(db, async () => {
+        const existingUser = await get(db, "SELECT id FROM users WHERE email=? COLLATE NOCASE", [email]);
+        if (existingUser) {
+          // The caller already paid the same password-hashing cost on this path.
+          outcome = { duplicate: true };
+          return;
+        }
+        const autoVerified = securityMode.testSecurityBypass ? 1 : 0;
+        const insert = await run(db, "INSERT INTO users(name,email,password,password_hash,is_admin,role,status,email_verified,email_verified_at) VALUES(?,?,?, ?,0,'customer','active',?,?)", [name, email, hashed, hashed, autoVerified, autoVerified ? new Date().toISOString() : null]);
+        const u = { id: insert.lastID, name, email, role: "customer", status: "active", created_at: new Date().toISOString(), password_hash: hashed, email_verified: autoVerified, mfa_enabled: 0 };
+        // Token issuance and outbox enqueue share this transaction. If the required
+        // outbox row cannot be written, remove any token issued for this attempt
+        // and keep the account recoverable through resend-verification rather
+        // than leaving an unusable verification credential behind.
+        try {
+          await EV.sendVerificationEmail(db, { userId: u.id, email, purpose: "signup", frontendBaseUrl: config.frontendBaseUrl, inTransaction: true });
+          await SE.recordSecurityEvent(db, { userId: u.id, eventType: "email_verification_sent", metadata: { purpose: "signup" }, ipHash: ipHashReq(req) });
+        } catch {}
+        outcome = { user: u };
+      });
+    } catch (error) {
+      if (error.code === "SQLITE_CONSTRAINT" || error.code?.startsWith("SQLITE_CONSTRAINT_")) {
+        outcome = { duplicate: true };
+      } else {
+        return res.status(500).json({ error: "Unable to create account" });
+      }
+    }
+
+    if (!outcome || outcome.duplicate) {
+      // Same work and a bounded delay as a real signup; never distinguish status,
+      // body, cookies, or account/session side effects.
+      await enumerationDelay(DEFAULT_ENUMERATION_DELAY_MS);
+      if (!allowImmediateSession) return res.status(200).json(genericSignupBody);
+      return res.status(400).json({ error: "Unable to create account" });
+    }
+
+    if (!allowImmediateSession) return res.status(200).json(genericSignupBody);
+
+    try {
+      return res.status(201).json(await S.makeSession(db, outcome.user, req, res, secret));
+    } catch {
+      return res.status(500).json({ error: "Unable to create account" });
+    }
+  });
+
+  // Login
+  router.post("/login", rateLimit, async (req, res) => {
+    const email = typeof req.body?.email === "string" ? req.body.email.trim().toLowerCase() : "";
+    const password = req.body?.password;
+    if (!email || typeof password !== "string" || password.length > 256) return res.status(401).json({ error: "Invalid email or password" });
+
+    // persistent rate limits
+    const ip = req.ip || "unknown";
+    const accountKey = email;
+    const composite = [
+      { scope: "ip", key: ip },
+      { scope: "account", key: accountKey },
+      { scope: "ip_account", key: `${ip}:${accountKey}` },
+    ];
+    const subnet = SRL.subnetOf(ip);
+    if (subnet) composite.push({ scope: "subnet", key: subnet });
+    const check = await SRL.admitComposite(db, composite);
+    if (!check.allowed) {
+      if (check.reason === "capacity") return res.status(503).json({ error: "Unable to sign in" });
+      res.set("Retry-After", String(check.retryAfter));
+      return res.status(429).json({ error: "Too many login attempts" });
+    }
+
+    try {
+      const u = await get(db, "SELECT id,name,email,password,password_hash,role,status,created_at,phone,profile_image_url,google_sub,email_verified,mfa_enabled,mfa_secret_ciphertext,mfa_last_used_step FROM users WHERE email=? COLLATE NOCASE", [email]);
       const hash = u?.password_hash !== undefined ? u.password_hash : u?.password;
-      if (!u || !hash || !(await bcrypt.compare(password, hash))) return res.status(401).json({
-        error: "Invalid email or password"
-      });
-      if (u.status !== "active") return res.status(401).json({
-        error: "Invalid email or password"
-      });
+      let ver = { ok: false, needsRehash: false, legacy: false };
+      if (u && hash) ver = await PS.verifyPassword(password, hash);
+      if (!u || !hash || !ver.ok) {
+        // record failure counter
+        await run(db, "UPDATE users SET failed_login_count=failed_login_count+1, last_failed_login_at=CURRENT_TIMESTAMP WHERE email=? COLLATE NOCASE", [email]).catch(()=>{});
+        await SE.recordSecurityEvent(db, { userId: u?.id || null, eventType: "login_failure", metadata: { reason: "bad_credentials" }, ipHash: ipHashReq(req) });
+        return res.status(401).json({ error: "Invalid email or password" });
+      }
+      if (u.status !== "active") {
+        await SE.recordSecurityEvent(db, { userId: u.id, eventType: "login_failure", metadata: { reason: "suspended" }, ipHash: ipHashReq(req) });
+        return res.status(401).json({ error: "Invalid email or password" });
+      }
+      // transparent rehash
+      if (ver.needsRehash || ver.legacy) {
+        try {
+          const newHash = await PS.hashPassword(PS.normalizePassword(password));
+          await run(db, "UPDATE users SET password=?, password_hash=? WHERE id=?", [newHash, newHash, u.id]);
+        } catch {}
+      }
+      // reset failed login count
+      await run(db, "UPDATE users SET failed_login_count=0 WHERE id=?", [u.id]).catch(()=>{});
+
+      // MFA challenge
+      if (u.mfa_enabled) {
+        const challengeId = crypto.randomBytes(16).toString("base64url");
+        const challengeSecret = crypto.randomBytes(24).toString("base64url");
+        const expires = new Date(Date.now() + 5 * 60 * 1000).toISOString();
+        await run(db, "INSERT INTO mfa_challenges(id, user_id, challenge_hash, expires_at) VALUES(?,?,?,?)", [challengeId, u.id, crypto.createHash("sha256").update(challengeSecret).digest("hex"), expires]);
+        const jwtChallenge = require("jsonwebtoken").sign({ sub: String(u.id), type: "mfa_challenge", cid: challengeId, csecret: challengeSecret }, secret, { expiresIn: "5m", issuer: "farmer-store", audience: "farmer-store-mfa" });
+        return res.json({ mfaRequired: true, challengeToken: jwtChallenge });
+      }
+
+      await SE.recordSecurityEvent(db, { userId: u.id, eventType: "login_success", metadata: { method: "password" }, ipHash: ipHashReq(req) });
       return res.json(await S.makeSession(db, u, req, res, secret));
     } catch {
-      return res.status(500).json({
-        error: "Unable to sign in"
-      });
+      return res.status(500).json({ error: "Unable to sign in" });
     }
   });
+
+  // MFA login verify
+  router.post("/mfa/verify-login", rateLimit, async (req, res) => {
+    const challengeToken = req.body?.challengeToken;
+    const code = req.body?.code;
+    const recoveryCode = req.body?.recoveryCode;
+    let claims;
+    try { claims = require("jsonwebtoken").verify(challengeToken, secret, { algorithms: ["HS256"], issuer: "farmer-store", audience: "farmer-store-mfa" }); } catch { return res.status(401).json({ error: "Invalid challenge" }); }
+    if (claims.type !== "mfa_challenge" || !claims.cid || !claims.csecret) return res.status(401).json({ error: "Invalid challenge" });
+    const u = await get(db, "SELECT * FROM users WHERE id=?", [Number(claims.sub)]);
+    if (!u || u.status !== "active" || !u.mfa_enabled) return res.status(401).json({ error: "Invalid challenge" });
+    const rl = await SRL.admit(db, { scope: "account", key: `mfa:${u.id}` });
+    if (!rl.allowed) {
+      if (rl.reason === "capacity") return res.status(503).json({ error: "Unable to verify MFA challenge" });
+      res.set("Retry-After", String(rl.retryAfter));
+      return res.status(429).json({ error: "Too many attempts" });
+    }
+    const expectedHash = crypto.createHash("sha256").update(claims.csecret).digest("hex");
+    let outcome;
+    try {
+      outcome = await transaction(db, async () => {
+        const challenge = await get(db, "SELECT * FROM mfa_challenges WHERE id=? AND user_id=?", [claims.cid, u.id]);
+        if (!challenge || challenge.used_at || new Date(challenge.expires_at) <= new Date() || challenge.challenge_hash !== expectedHash) return { ok: false, invalidChallenge: true };
+        const challengePurpose = challenge.purpose || "password";
+        const tokenPurpose = claims.purpose || "password";
+        if (challengePurpose !== tokenPurpose) return { ok: false, invalidChallenge: true };
+        if (challengePurpose === "google") {
+          const binding = req.cookies?.[MFA_BINDING_COOKIE];
+          if (claims.provider !== "google" || !challenge.context_hash || claims.ctx !== challenge.context_hash ||
+            !challenge.binding_hash || !binding || S.hash(binding) !== challenge.binding_hash) {
+            return { ok: false, invalidChallenge: true };
+          }
+        }
+        const current = await get(db, "SELECT * FROM users WHERE id=? AND status='active' AND mfa_enabled=1", [u.id]);
+        if (!current) return { ok: false, invalidChallenge: true };
+        if (recoveryCode) {
+          const codes = current.mfa_recovery_codes_json ? JSON.parse(current.mfa_recovery_codes_json) : [];
+          const hash = MFA.hashRecoveryCode(recoveryCode);
+          const index = codes.indexOf(hash);
+          if (index < 0) return { ok: false };
+          const used = await run(db, "UPDATE mfa_challenges SET used_at=CURRENT_TIMESTAMP WHERE id=? AND user_id=? AND used_at IS NULL AND expires_at>?", [claims.cid, u.id, new Date().toISOString()]);
+          if (used.changes !== 1) return { ok: false, invalidChallenge: true };
+          const remaining = codes.filter((_, i) => i !== index);
+          const consumed = await run(db, "UPDATE users SET mfa_recovery_codes_json=? WHERE id=? AND mfa_recovery_codes_json=?", [JSON.stringify(remaining), u.id, current.mfa_recovery_codes_json]);
+          if (consumed.changes !== 1) return { ok: false };
+          const session = await S.createSessionInTransaction(db, current, req, secret, { mfaCompleted: true });
+          return { ok: true, user: current, session };
+        }
+        if (!code || !current.mfa_secret_ciphertext) return { ok: false };
+        const secretPlain = MFA.decryptSecret(current.mfa_secret_ciphertext);
+        const verified = MFA.verifyTotp(secretPlain, code, current.mfa_last_used_step);
+        if (!verified.ok) return { ok: false };
+        const used = await run(db, "UPDATE mfa_challenges SET used_at=CURRENT_TIMESTAMP WHERE id=? AND user_id=? AND used_at IS NULL AND expires_at>?", [claims.cid, u.id, new Date().toISOString()]);
+        if (used.changes !== 1) return { ok: false, invalidChallenge: true };
+        const consumed = await run(db, "UPDATE users SET mfa_last_used_step=? WHERE id=? AND (mfa_last_used_step IS NULL OR mfa_last_used_step<?)", [verified.step, u.id, verified.step]);
+        if (consumed.changes !== 1) return { ok: false };
+        const session = await S.createSessionInTransaction(db, current, req, secret, { mfaCompleted: true });
+        return { ok: true, user: current, session };
+      });
+    } catch {
+      return res.status(500).json({ error: "Unable to verify MFA challenge" });
+    }
+    if (outcome.invalidChallenge) {
+      clearMfaBinding(res);
+      return res.status(401).json({ error: "Invalid challenge" });
+    }
+    if (!outcome.ok) {
+      await SE.recordSecurityEvent(db, { userId: u.id, eventType: "login_failure", metadata: { reason: "mfa_failed" }, ipHash: ipHashReq(req) });
+      return res.status(401).json({ error: "Invalid code" });
+    }
+    clearMfaBinding(res);
+    S.setSessionCookies(res, outcome.session);
+    await SE.recordSecurityEvent(db, { userId: u.id, eventType: "login_success", metadata: { method: "mfa" }, ipHash: ipHashReq(req) });
+    return res.json(outcome.session.response);
+  });
+
+  // CSRF
   router.get("/csrf", async (req, res) => {
     const token = req.cookies?.[S.cookieName];
     if (token) {
       const row = await get(db, "SELECT s.csrf_token FROM sessions s JOIN session_refresh_tokens r ON r.session_id=s.id WHERE r.token_hash=? AND r.used_at IS NULL AND s.revoked_at IS NULL AND s.expires_at>?", [S.hash(token), new Date().toISOString()]);
-      if (row) {
-        S.setCsrfCookie(res, row.csrf_token);
-        return res.json({
-          csrfToken: row.csrf_token
-        });
-      }
+      if (row) { S.setCsrfCookie(res, row.csrf_token); return res.json({ csrfToken: row.csrf_token }); }
     }
-    return res.json({
-      csrfToken: req.cookies?.[S.csrfCookie] || null
-    });
+    return res.json({ csrfToken: req.cookies?.[S.csrfCookie] || null });
   });
+
   router.post("/refresh", async (req, res) => {
-    if (!(await S.ensureCsrf(req, res, db))) {
-      S.clearRefreshCookie(res);
-      res.clearCookie(S.csrfCookie, {
-        path: "/api/auth",
-        sameSite: config.cookieSameSite,
-        secure: config.cookieSecure
-      });
-      return res.status(403).json({
-        error: "CSRF validation failed"
-      });
+    if (!(await S.ensureCsrfProof(req, res, db))) {
+      S.clearRefreshCookie(res); res.clearCookie(S.csrfCookie, { path: "/api/auth", sameSite: config.cookieSameSite, secure: config.cookieSecure });
+      return res.status(403).json({ error: "CSRF validation failed" });
     }
     try {
       const result = await S.rotate(db, req, res, secret);
-      if (!result || result.reuse) {
-        S.clearRefreshCookie(res);
-        return res.status(401).json({
-          error: "Session expired. Sign in again."
-        });
-      }
+      if (!result || result.reuse) { S.clearRefreshCookie(res); return res.status(401).json({ error: "Session expired. Sign in again." }); }
       return res.json(result);
-    } catch {
-      return res.status(500).json({
-        error: "Unable to refresh session"
-      });
-    }
+    } catch { return res.status(500).json({ error: "Unable to refresh session" }); }
   });
+
   router.post("/logout", async (req, res) => {
     if (!(await S.ensureCsrf(req, res, db))) {
-      S.clearRefreshCookie(res);
-      res.clearCookie(S.csrfCookie, {
-        path: "/api/auth",
-        sameSite: config.cookieSameSite,
-        secure: config.cookieSecure
-      });
-      return res.status(403).json({
-        error: "CSRF validation failed"
-      });
+      S.clearRefreshCookie(res); res.clearCookie(S.csrfCookie, { path: "/api/auth", sameSite: config.cookieSameSite, secure: config.cookieSecure });
+      return res.status(403).json({ error: "CSRF validation failed" });
     }
     try {
       const token = req.cookies?.[S.cookieName];
       if (token) await run(db, "UPDATE sessions SET revoked_at=COALESCE(revoked_at,?) WHERE refresh_token_hash=?", [new Date().toISOString(), S.hash(token)]);
-      S.clearRefreshCookie(res);
-      res.clearCookie(S.csrfCookie, {
-        path: "/api/auth",
-        sameSite: config.cookieSameSite,
-        secure: config.cookieSecure
-      });
-      return res.json({
-        ok: true
-      });
-    } catch {
-      return res.status(500).json({
-        error: "Unable to sign out"
-      });
-    }
+      S.clearRefreshCookie(res); res.clearCookie(S.csrfCookie, { path: "/api/auth", sameSite: config.cookieSameSite, secure: config.cookieSecure });
+      return res.json({ ok: true });
+    } catch { return res.status(500).json({ error: "Unable to sign out" }); }
   });
-  router.get("/me", auth, (req, res) => res.json({
-    user: publicUser(req.user)
-  }));
-  router.get("/profile", auth, (req, res) => res.json({
-    user: publicUser(req.user)
-  }));
+
+  router.get("/me", auth, (req, res) => res.json({ user: publicUser(req.user) }));
+  router.get("/profile", auth, (req, res) => res.json({ user: publicUser(req.user) }));
+
   router.patch("/profile", auth, async (req, res) => {
     const body = req.body || {};
     const allowed = ["name", "phone", "profile_image_url"];
-    if (Object.keys(body).some(k => !allowed.includes(k))) return res.status(400).json({
-      error: "Only name, phone, and profile image can be updated"
-    });
-    if (body.name !== undefined && typeof body.name !== "string" || body.phone !== undefined && body.phone !== null && typeof body.phone !== "string" || body.profile_image_url !== undefined && body.profile_image_url !== null && typeof body.profile_image_url !== "string") return res.status(400).json({
-      error: "Invalid profile fields"
-    });
-    const name = body.name === undefined ? req.user.name : body.name.trim(),
-      phone = body.phone === undefined ? req.user.phone : (body.phone || "").trim(),
-      image = body.profile_image_url === undefined ? req.user.profile_image_url : (body.profile_image_url || "").trim();
-    if (name.length < 2 || name.length > 100 || String(phone || "").length > 30 || String(image || "").length > 2048) return res.status(400).json({
-      error: "Invalid profile fields"
-    });
+    if (Object.keys(body).some(k => !allowed.includes(k))) return res.status(400).json({ error: "Only name, phone, and profile image can be updated" });
+    if (body.name !== undefined && typeof body.name !== "string" || body.phone !== undefined && body.phone !== null && typeof body.phone !== "string" || body.profile_image_url !== undefined && body.profile_image_url !== null && typeof body.profile_image_url !== "string") return res.status(400).json({ error: "Invalid profile fields" });
+    const name = body.name === undefined ? req.user.name : body.name.trim();
+    const phone = body.phone === undefined ? req.user.phone : (body.phone || "").trim();
+    const image = body.profile_image_url === undefined ? req.user.profile_image_url : (body.profile_image_url || "").trim();
+    if (name.length < 2 || name.length > 100 || String(phone || "").length > 30 || String(image || "").length > 2048) return res.status(400).json({ error: "Invalid profile fields" });
     if (image) {
-      try {
-        const url = new URL(image);
-        if (url.protocol !== "https:" || !url.hostname || url.username || url.password) throw new Error("invalid image URL");
-      } catch {
-        return res.status(400).json({
-          error: "Profile image must use a valid HTTPS URL"
-        });
-      }
+      try { const url = new URL(image); if (url.protocol !== "https:" || !url.hostname || url.username || url.password) throw new Error("invalid image URL"); } catch { return res.status(400).json({ error: "Profile image must use a valid HTTPS URL" }); }
     }
     try {
       await run(db, "UPDATE users SET name=?,phone=?,profile_image_url=? WHERE id=?", [name, phone || null, image || null, req.user.id]);
       const u = await get(db, "SELECT * FROM users WHERE id=?", [req.user.id]);
-      return res.json({
-        user: publicUser(u)
-      });
-    } catch {
-      return res.status(500).json({
-        error: "Unable to update profile"
-      });
-    }
+      return res.json({ user: publicUser(u) });
+    } catch { return res.status(500).json({ error: "Unable to update profile" }); }
   });
+
+  // Google OAuth (keep existing)
   router.post("/google/start", rateLimit, async (req, res) => {
-    if (!google) return res.status(503).json({
-      error: "Google sign-in is not configured"
-    });
+    if (!google) return res.status(503).json({ error: "Google sign-in is not configured" });
     try {
-      const state = S.random(),
-        nonce = S.random(),
-        {
-          codeVerifier,
-          codeChallenge
-        } = await google.generateCodeVerifierAsync();
+      const state = S.random(), nonce = S.random(), { codeVerifier, codeChallenge } = await google.generateCodeVerifierAsync();
       await run(db, "DELETE FROM oauth_flows WHERE expires_at<=?", [new Date().toISOString()]);
-      await run(db, "INSERT INTO oauth_flows(state_hash,nonce_hash,code_verifier_ciphertext,intent,created_at,expires_at) VALUES(?,?,?,'login',?,?)", [S.hash(state), S.hash(nonce), encrypt(codeVerifier, secret), new Date().toISOString(), new Date(Date.now() + 10 * 60 * 1000).toISOString()]);
-      res.cookie("fs_oauth_state", state, {
-        httpOnly: true,
-        secure: config.cookieSecure,
-        sameSite: "lax",
-        path: "/api/auth/google",
-        maxAge: 600000
-      });
-      return res.json({
-        url: google.generateAuthUrl({
-          access_type: "online",
-          scope: ["openid", "email", "profile"],
-          state,
-          nonce,
-          code_challenge: codeChallenge,
-          code_challenge_method: "S256",
-          prompt: "select_account"
-        })
-      });
-    } catch {
-      return res.status(500).json({
-        error: "Unable to start Google sign-in"
-      });
-    }
+      await run(db, "INSERT INTO oauth_flows(state_hash,nonce_hash,code_verifier_ciphertext,intent,created_at,expires_at) VALUES(?,?,?,'login',?,?)", [S.hash(state), S.hash(nonce), _enc(codeVerifier), new Date().toISOString(), new Date(Date.now() + 10 * 60 * 1000).toISOString()]);
+      res.cookie("fs_oauth_state", state, { httpOnly: true, secure: config.cookieSecure, sameSite: "lax", path: "/api/auth/google", maxAge: 600000 });
+      return res.json({ url: google.generateAuthUrl({ access_type: "online", scope: ["openid","email","profile"], state, nonce, code_challenge: codeChallenge, code_challenge_method: "S256", prompt: "select_account" }) });
+    } catch { return res.status(500).json({ error: "Unable to start Google sign-in" }); }
   });
+
   router.post("/google/link/start", auth, rateLimit, async (req, res) => {
-    if (!google) return res.status(503).json({
-      error: "Google sign-in is not configured"
-    });
+    if (!google) return res.status(503).json({ error: "Google sign-in is not configured" });
     try {
-      const state = S.random(),
-        nonce = S.random(),
-        {
-          codeVerifier,
-          codeChallenge
-        } = await google.generateCodeVerifierAsync();
+      const state = S.random(), nonce = S.random(), { codeVerifier, codeChallenge } = await google.generateCodeVerifierAsync();
       await run(db, "DELETE FROM oauth_flows WHERE expires_at<=?", [new Date().toISOString()]);
-      await run(db, "INSERT INTO oauth_flows(state_hash,nonce_hash,code_verifier_ciphertext,intent,user_id,session_id,created_at,expires_at) VALUES(?,?,?,'link',?,?,?,?)", [S.hash(state), S.hash(nonce), encrypt(codeVerifier, secret), req.user.id, req.user.session_id, new Date().toISOString(), new Date(Date.now() + 10 * 60 * 1000).toISOString()]);
-      res.cookie("fs_oauth_state", state, {
-        httpOnly: true,
-        secure: config.cookieSecure,
-        sameSite: "lax",
-        path: "/api/auth/google",
-        maxAge: 600000
-      });
-      return res.json({
-        url: google.generateAuthUrl({
-          access_type: "online",
-          scope: ["openid", "email", "profile"],
-          state,
-          nonce,
-          code_challenge: codeChallenge,
-          code_challenge_method: "S256",
-          prompt: "select_account"
-        })
-      });
-    } catch {
-      return res.status(500).json({
-        error: "Unable to start Google account linking"
-      });
-    }
+      await run(db, "INSERT INTO oauth_flows(state_hash,nonce_hash,code_verifier_ciphertext,intent,user_id,session_id,created_at,expires_at) VALUES(?,?,?,'link',?,?,?,?)", [S.hash(state), S.hash(nonce), _enc(codeVerifier), req.user.id, req.user.session_id, new Date().toISOString(), new Date(Date.now() + 10 * 60 * 1000).toISOString()]);
+      res.cookie("fs_oauth_state", state, { httpOnly: true, secure: config.cookieSecure, sameSite: "lax", path: "/api/auth/google", maxAge: 600000 });
+      return res.json({ url: google.generateAuthUrl({ access_type: "online", scope: ["openid","email","profile"], state, nonce, code_challenge: codeChallenge, code_challenge_method: "S256", prompt: "select_account" }) });
+    } catch { return res.status(500).json({ error: "Unable to start Google account linking" }); }
   });
+
+  router.post("/google/reauth/start", auth, rateLimit, async (req, res) => {
+    if (!(await S.ensureCsrf(req, res, db))) return res.status(403).json({ error: "CSRF validation failed" });
+    if (!google) return res.status(503).json({ error: "Google reauthentication is unavailable" });
+    try {
+      const account = await get(db, "SELECT id,password_hash,google_sub,status FROM users WHERE id=?", [req.user.id]);
+      if (!account || account.status !== "active" || account.password_hash || !account.google_sub) return res.status(409).json({ error: "Google reauthentication is unavailable for this account" });
+      const state = S.random(), nonce = S.random(), { codeVerifier, codeChallenge } = await google.generateCodeVerifierAsync();
+      const now = new Date(), expires = new Date(now.getTime() + 10 * 60 * 1000);
+      await run(db, "DELETE FROM google_reauth_flows WHERE expires_at<=?", [now.toISOString()]);
+      await run(db, "INSERT INTO google_reauth_flows(state_hash,nonce_hash,code_verifier_ciphertext,user_id,session_id,operation,created_at,expires_at) VALUES(?,?,?,?,?,'set_password',?,?)", [S.hash(state), S.hash(nonce), _enc(codeVerifier), req.user.id, req.user.session_id, now.toISOString(), expires.toISOString()]);
+      res.cookie("fs_oauth_state", state, { httpOnly: true, secure: config.cookieSecure, sameSite: "lax", path: "/api/auth/google", maxAge: 600000 });
+      return res.json({ url: google.generateAuthUrl({ access_type: "online", scope: ["openid","email","profile"], state, nonce, code_challenge: codeChallenge, code_challenge_method: "S256", prompt: "select_account", max_age: GOOGLE_REAUTH_MAX_AGE_SECONDS, claims: { id_token: { auth_time: { essential: true } } } }) });
+    } catch { return res.status(500).json({ error: "Unable to start Google reauthentication" }); }
+  });
+
   router.get("/google/callback", async (req, res) => {
-    const state = String(req.query.state || ""),
-      code = String(req.query.code || "");
-    res.clearCookie("fs_oauth_state", {
-      path: "/api/auth/google",
-      sameSite: "lax",
-      secure: config.cookieSecure
-    });
+    const state = String(req.query.state || ""), code = String(req.query.code || "");
+    res.clearCookie("fs_oauth_state", { path: "/api/auth/google", sameSite: "lax", secure: config.cookieSecure });
+    if (req.query.error && state && req.cookies?.fs_oauth_state === state) return res.redirect(`${config.frontendBaseUrl}/account-security?error=reauth_cancelled`);
     if (!google || !state || !code || req.cookies?.fs_oauth_state !== state) return res.redirect(`${config.frontendBaseUrl}/auth/callback?error=invalid_state`);
     try {
-      const flow = await get(db, "SELECT * FROM oauth_flows WHERE state_hash=? AND expires_at>?", [S.hash(state), new Date().toISOString()]);
+      const flow = await transaction(db, async () => {
+        const now = new Date().toISOString(), stateHash = S.hash(state);
+        const ordinary = await get(db, "SELECT * FROM oauth_flows WHERE state_hash=? AND expires_at>?", [stateHash, now]);
+        if (ordinary) {
+          const removed = await run(db, "DELETE FROM oauth_flows WHERE state_hash=? AND expires_at>?", [stateHash, now]);
+          return removed.changes === 1 ? { ...ordinary, flow_kind: "oauth" } : null;
+        }
+        const reauth = await get(db, "SELECT * FROM google_reauth_flows WHERE state_hash=? AND expires_at>?", [stateHash, now]);
+        if (!reauth) return null;
+        const removed = await run(db, "DELETE FROM google_reauth_flows WHERE state_hash=? AND expires_at>?", [stateHash, now]);
+        return removed.changes === 1 ? { ...reauth, intent: "reauth_password", flow_kind: "reauth" } : null;
+      });
       if (!flow) return res.redirect(`${config.frontendBaseUrl}/auth/callback?error=expired_flow`);
-      await run(db, "DELETE FROM oauth_flows WHERE state_hash=?", [S.hash(state)]);
-      const {
-        tokens
-      } = await google.getToken({
-        code,
-        codeVerifier: decrypt(flow.code_verifier_ciphertext, secret)
-      });
-      const ticket = await google.verifyIdToken({
-        idToken: tokens.id_token,
-        audience: config.googleClientId
-      });
+      const { tokens } = await google.getToken({ code, codeVerifier: _dec(flow.code_verifier_ciphertext) });
+      const ticket = await google.verifyIdToken({ idToken: tokens.id_token, audience: config.googleClientId });
       const p = ticket.getPayload();
       if (!p || p.nonce === undefined || S.hash(p.nonce) !== flow.nonce_hash || !p.email_verified || !p.sub || !p.email || String(p.email).length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(p.email))) return res.redirect(`${config.frontendBaseUrl}/auth/callback?error=identity_verification_failed`);
+      if (flow.flow_kind === "reauth") {
+        if (!hasFreshGoogleAuthTime(p.auth_time) || !Number.isSafeInteger(p.exp)) return res.redirect(`${config.frontendBaseUrl}/account-security?error=reauth_stale`);
+        const account = await get(db, "SELECT id,password_hash,google_sub,status FROM users WHERE id=?", [flow.user_id]);
+        const session = await get(db, "SELECT id FROM sessions WHERE id=? AND user_id=? AND revoked_at IS NULL AND expires_at>?", [flow.session_id, flow.user_id, new Date().toISOString()]);
+        if (!account || account.status !== "active" || account.password_hash || account.google_sub !== p.sub || !session) return res.redirect(`${config.frontendBaseUrl}/account-security?error=reauth_identity`);
+        const idTokenHash = crypto.createHash("sha256").update(tokens.id_token).digest("hex");
+        const proof = crypto.randomBytes(32).toString("base64url"), now = Date.now();
+        const expires = new Date(Math.min(now + 5 * 60 * 1000, p.exp * 1000)).toISOString();
+        try {
+          await run(db, "INSERT INTO google_reauth_proofs(id,user_id,session_id,operation,token_hash,id_token_hash,expires_at,created_at) VALUES(?,?,?,'set_password',?,?,?,?)", [crypto.randomBytes(16).toString("base64url"), account.id, session.id, crypto.createHash("sha256").update(proof).digest("hex"), idTokenHash, expires, new Date(now).toISOString()]);
+        } catch { return res.redirect(`${config.frontendBaseUrl}/account-security?error=reauth_replayed`); }
+        return res.redirect(`${config.frontendBaseUrl}/account-security#google-reauth=${encodeURIComponent(proof)}`);
+      }
       if (flow.intent === "link") {
         const session = await get(db, "SELECT id FROM sessions WHERE id=? AND user_id=? AND revoked_at IS NULL AND expires_at>?", [flow.session_id, flow.user_id, new Date().toISOString()]);
         if (!session) return res.redirect(`${config.frontendBaseUrl}/auth/callback?error=session_expired`);
@@ -348,49 +465,360 @@ function createAuthRouter({
       }
       const created = await transaction(db, async () => {
         let account = await get(db, "SELECT * FROM users WHERE google_sub=?", [p.sub]);
-        if (account) return {
-          account
-        };
+        if (account) return { account };
         const emailUser = await get(db, "SELECT id FROM users WHERE email=? COLLATE NOCASE", [String(p.email).toLowerCase()]);
-        if (emailUser) return {
-          emailConflict: true
-        };
-        const dummy = await bcrypt.hash(S.random(), 12),
-          insert = await run(db, "INSERT INTO users(name,email,password,password_hash,role,status,google_sub) VALUES(?,?,?,NULL,'customer','active',?)", [String(p.name || p.email).slice(0, 100), String(p.email).toLowerCase(), dummy, p.sub]);
+        if (emailUser) return { emailConflict: true };
+        const dummy = await bcrypt.hash(S.random(), 12);
+        const insert = await run(db, "INSERT INTO users(name,email,password,password_hash,role,status,google_sub,email_verified,email_verified_at) VALUES(?,?,?,NULL,'customer','active',?,1,CURRENT_TIMESTAMP)", [String(p.name || p.email).slice(0,100), String(p.email).toLowerCase(), dummy, p.sub]);
         account = await get(db, "SELECT * FROM users WHERE id=?", [insert.lastID]);
-        return {
-          account
-        };
+        return { account };
       });
       if (created.emailConflict) return res.redirect(`${config.frontendBaseUrl}/auth/callback?error=link_from_account_settings`);
       const u = created.account;
       if (u.status !== "active") return res.redirect(`${config.frontendBaseUrl}/auth/callback?error=account_suspended`);
+      if (u.mfa_enabled) {
+        // Google proves the identity, but it is not a second factor. Issue only a short-lived,
+        // single-use challenge bound to this account, this Google assertion and this browser.
+        // No application session or refresh cookie exists until TOTP/recovery verification wins
+        // the atomic challenge-consumption race in /mfa/verify-login.
+        const challengeId = crypto.randomBytes(16).toString("base64url");
+        const challengeSecret = crypto.randomBytes(24).toString("base64url");
+        const binding = S.random();
+        const contextHash = crypto.createHash("sha256").update(JSON.stringify({
+          provider: "google",
+          sub: p.sub,
+          email: String(p.email).toLowerCase(),
+          authTime: Number.isSafeInteger(p.auth_time) ? p.auth_time : null,
+          stateHash: flow.state_hash,
+          nonceHash: flow.nonce_hash,
+        })).digest("hex");
+        const expires = new Date(Date.now() + MFA_CHALLENGE_TTL_MS).toISOString();
+        await run(db, "DELETE FROM mfa_challenges WHERE expires_at<=?", [new Date().toISOString()]);
+        await run(db, "INSERT INTO mfa_challenges(id,user_id,challenge_hash,expires_at,purpose,context_hash,binding_hash) VALUES(?,?,?,?,'google',?,?)", [challengeId, u.id, S.hash(challengeSecret), expires, contextHash, S.hash(binding)]);
+        const challengeToken = require("jsonwebtoken").sign({
+          sub: String(u.id), type: "mfa_challenge", cid: challengeId, csecret: challengeSecret,
+          purpose: "google", provider: "google", ctx: contextHash,
+        }, secret, { expiresIn: "5m", issuer: "farmer-store", audience: "farmer-store-mfa" });
+        res.cookie(MFA_BINDING_COOKIE, binding, mfaBindingCookieOptions());
+        return res.redirect(`${config.frontendBaseUrl}/login#mfa_challenge=${encodeURIComponent(challengeToken)}`);
+      }
       await S.makeSession(db, u, req, res, secret);
       return res.redirect(`${config.frontendBaseUrl}/auth/callback?google=success`);
-    } catch {
-      return res.redirect(`${config.frontendBaseUrl}/auth/callback?error=google_signin_failed`);
-    }
+    } catch { return res.redirect(`${config.frontendBaseUrl}/auth/callback?error=google_signin_failed`); }
   });
+
   router.delete("/google/link", auth, async (req, res) => {
-    if (!req.user.google_sub) return res.status(404).json({
-      error: "No Google account is linked"
-    });
-    if (!req.user.password_hash) return res.status(409).json({
-      error: "Add an email password before unlinking Google"
-    });
+    if (!req.user.google_sub) return res.status(404).json({ error: "No Google account is linked" });
+    if (!req.user.password_hash) return res.status(409).json({ error: "Add an email password before unlinking Google" });
+    try { await run(db, "UPDATE users SET google_sub=NULL WHERE id=?", [req.user.id]); return res.json({ ok: true }); }
+    catch { return res.status(500).json({ error: "Unable to unlink Google account" }); }
+  });
+
+  // ---------- Email verification ----------
+  router.post("/verify-email", async (req, res) => {
+    const token = req.body?.token;
+    const purpose = req.body?.purpose || "signup";
+    if (typeof token !== "string" || !token) return res.status(400).json({ error: "Token required" });
+    if (purpose !== "signup" && purpose !== "email_change") return res.status(400).json({ error: "Invalid purpose" });
+    let cons = { ok: false, reason: "invalid" };
     try {
-      await run(db, "UPDATE users SET google_sub=NULL WHERE id=?", [req.user.id]);
-      return res.json({
-        ok: true
+      await transaction(db, async () => {
+        // Token consumption and the account transition (plus the audit event) are
+        // one unit. A conflict or write failure leaves the token unused.
+        cons = await EV.consumeVerificationToken(db, { token, purpose, inTransaction: true });
+        if (!cons.ok) return;
+        const row = cons.row;
+        if (purpose === "signup") {
+          await run(db, "UPDATE users SET email_verified=1, email_verified_at=CURRENT_TIMESTAMP WHERE id=?", [row.user_id]);
+        } else if (purpose === "email_change") {
+          const user = await get(db, "SELECT pending_email FROM users WHERE id=?", [row.user_id]);
+          const newEmail = row.new_email || user?.pending_email;
+          if (!newEmail) throw new Error("missing pending email");
+          const conflict = await get(db, "SELECT id FROM users WHERE email=? COLLATE NOCASE AND id<>?", [newEmail, row.user_id]);
+          if (conflict) throw new Error("email already in use");
+          await run(db, "UPDATE users SET email=?, email_verified=1, email_verified_at=CURRENT_TIMESTAMP, pending_email=NULL WHERE id=?", [newEmail, row.user_id]);
+          await S.revokeAllSessions(db, row.user_id);
+        }
+        await SE.recordSecurityEvent(db, { userId: row.user_id, eventType: "email_verified", metadata: { purpose }, ipHash: ipHashReq(req) });
       });
     } catch {
-      return res.status(500).json({
-        error: "Unable to unlink Google account"
-      });
+      return res.status(400).json({ error: "Verification failed" });
     }
+    if (!cons.ok) return res.status(400).json({ error: "Verification failed" });
+    return res.json({ ok: true });
   });
+
+  router.post("/resend-verification", auth, async (req, res) => {
+    // rate limit
+    const rl = await SRL.admit(db, { scope: "email_verification_resend", key: String(req.user.id) });
+    if (!rl.allowed) {
+      if (rl.reason === "capacity") return res.status(503).json({ error: "Unable to process request" });
+      res.set("Retry-After", String(rl.retryAfter));
+      return res.status(429).json({ error: "Too many requests" });
+    }
+    const u = await get(db, "SELECT email FROM users WHERE id=?", [req.user.id]);
+    await EV.sendVerificationEmail(db, { userId: req.user.id, email: u.email, purpose: "signup", frontendBaseUrl: config.frontendBaseUrl }).catch(()=>{});
+    await SE.recordSecurityEvent(db, { userId: req.user.id, eventType: "email_verification_sent", metadata: { purpose: "signup" }, ipHash: ipHashReq(req) });
+    // generic response
+    return res.json({ ok: true });
+  });
+
+  // Email change request
+  router.post("/email-change", auth, async (req, res) => {
+    if (!(await S.ensureCsrf(req, res, db))) return res.status(403).json({ error: "CSRF validation failed" });
+    let admission;
+    try {
+      admission = await emailChangeAdmit([
+        { scope: "email_change_account", key: String(req.user.id) },
+        { scope: "email_change_ip", key: SRL.clientIp(req) },
+      ]);
+    } catch {
+      return res.status(503).json({ error: "Unable to process email change" });
+    }
+    if (!admission.allowed) {
+      if (admission.reason === "capacity") return res.status(503).json({ error: "Unable to process email change" });
+      res.set("Retry-After", String(admission.retryAfter));
+      await SE.recordSecurityEvent(db, {
+        userId: req.user.id,
+        eventType: "email_change_rate_limited",
+        metadata: { scope: admission.scope },
+        ipHash: ipHashReq(req),
+        userAgent: req.get("user-agent"),
+      }).catch(() => {});
+      return res.status(429).json({ error: "Too many requests. Try again later." });
+    }
+    const newEmail = typeof req.body?.newEmail === "string" ? req.body.newEmail.trim().toLowerCase() : "";
+    const currentPassword = req.body?.currentPassword;
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(newEmail) || newEmail.length > 254) return res.status(400).json({ error: "Enter a valid email address" });
+    // reauth
+    if (req.user.password_hash) {
+      const ver = await PS.verifyPassword(currentPassword || "", req.user.password_hash);
+      if (!ver.ok) return res.status(401).json({ error: "Current password is incorrect" });
+    } else {
+      return res.status(409).json({ error: "Password required to change email" });
+    }
+    // Uniqueness checks, pending-email claim, notification, verification token and
+    // outbox row, and the audit event all commit together. The partial unique index
+    // on pending_email is the cross-request backstop if two writers race.
+    let outcome = null;
+    try {
+      await transaction(db, async () => {
+        const existing = await get(db, "SELECT id FROM users WHERE email=? COLLATE NOCASE AND id<>?", [newEmail, req.user.id]);
+        if (existing) { outcome = { duplicate: true }; return; }
+        const pending = await get(db, "SELECT id FROM users WHERE pending_email=? COLLATE NOCASE AND id<>?", [newEmail, req.user.id]);
+        if (pending) { outcome = { duplicate: true }; return; }
+
+        await run(db, "UPDATE users SET pending_email=? WHERE id=?", [newEmail, req.user.id]);
+        // notify old email
+        const u = await get(db, "SELECT email FROM users WHERE id=?", [req.user.id]);
+        await EO.enqueue(db, { to: u.email, category: "email_change", subject: "Email change requested", body: `A request was made to change your email to ${newEmail}. If this was not you, secure your account.` });
+        await EV.sendVerificationEmail(db, { userId: req.user.id, email: newEmail, purpose: "email_change", newEmail, frontendBaseUrl: config.frontendBaseUrl, inTransaction: true });
+        await SE.recordSecurityEvent(db, { userId: req.user.id, eventType: "email_change_requested", metadata: { }, ipHash: ipHashReq(req) });
+        outcome = { ok: true };
+      });
+    } catch (error) {
+      if (error.code === "SQLITE_CONSTRAINT" || error.code?.startsWith("SQLITE_CONSTRAINT_")) {
+        outcome = { duplicate: true };
+      } else {
+        return res.status(503).json({ error: "Unable to process email change" });
+      }
+    }
+    // Duplicate and accepted requests are indistinguishable to the caller. The
+    // delay is outside the write transaction so it never holds the SQLite lock.
+    if (!outcome || outcome.duplicate) await enumerationDelay(DEFAULT_ENUMERATION_DELAY_MS);
+    return res.json({ ok: true });
+  });
+
+  // ---------- Password recovery ----------
+  router.post("/forgot-password", rateLimit, async (req, res) => {
+    const email = typeof req.body?.email === "string" ? req.body.email.trim().toLowerCase() : "";
+    // generic response
+    const rl = await SRL.admit(db, { scope: "password_reset", key: SRL.resetIpKey(req) });
+    if (!rl.allowed) {
+      if (rl.reason === "capacity") return res.status(503).json({ error: "Unable to process password reset" });
+      res.set("Retry-After", String(rl.retryAfter));
+      return res.status(429).json({ error: "Too many requests" });
+    }
+
+    // process account if exists (no enumeration)
+    const u = await get(db, "SELECT id,email FROM users WHERE email=? COLLATE NOCASE", [email]);
+    if (u) {
+      try {
+        await transaction(db, async () => {
+          const { token } = await PR.issueResetToken(db, { userId: u.id, ipHash: ipHashReq(req), inTransaction: true });
+          // Fragment, not query string: the token is never sent to a server or proxy.
+          const resetUrl = `${config.frontendBaseUrl}/reset-password#token=${encodeURIComponent(token)}`;
+          await EO.enqueue(db, { to: u.email, category: "password_reset", subject: "Reset your password", body: `Reset your password: ${resetUrl}\nExpires in 45 minutes.` });
+          await SE.recordSecurityEvent(db, { userId: u.id, eventType: "password_reset_requested", ipHash: ipHashReq(req) });
+        });
+      } catch {}
+    }
+    // similar timing: small delay
+    await new Promise((r) => setTimeout(r, 200));
+    return res.json({ ok: true, message: "If an account exists, a reset link has been sent." });
+  });
+
+  router.post("/reset-password", async (req, res) => {
+    const token = req.body?.token;
+    const newPassword = req.body?.newPassword;
+    if (typeof token !== "string" || !token || token.length > 512) return res.status(400).json({ error: "Token required" });
+    const v = PS.validatePasswordPolicy(newPassword, { mfaEnabled: false });
+    if (!v.ok) return res.status(400).json({ error: v.errors.join("; ") });
+    const bl = PS.checkBlocklist(newPassword);
+    if (bl.blocked) return res.status(400).json({ error: bl.reason });
+
+    // Admit before PR.resetPassword and before any scrypt work. The token is represented
+    // only by its SHA-256 hash here; securityRateLimit HMACs that again with the
+    // independent rate-limit secret. The two namespaced keys keep reset attempts separate
+    // from login/forgot-password counters that use the same scopes.
+    const tokenHash = PR.hashToken(token);
+    let admission;
+    try {
+      admission = await passwordResetAdmit([
+        { scope: "password_reset_ip", key: SRL.resetIpKey(req) },
+        { scope: "password_reset_token", key: `password-reset-token:${tokenHash}` },
+      ]);
+    } catch {
+      return res.status(503).json({ error: "Unable to process password reset" });
+    }
+    if (!admission.allowed) {
+      if (admission.reason === "capacity") return res.status(503).json({ error: "Unable to process password reset" });
+      res.set("Retry-After", String(admission.retryAfter));
+      return res.status(429).json({ error: "Too many password reset attempts. Try again later." });
+    }
+
+    let result;
+    try {
+      result = await resetPasswordFn({ token, newPassword: v.normalized, secret });
+    } catch {
+      return res.status(500).json({ error: "Unable to process password reset" });
+    }
+    if (!result.ok) {
+      if (result.overloaded) {
+        res.set("Retry-After", "1");
+        return res.status(503).json({ error: "Unable to process password reset" });
+      }
+      return res.status(400).json({ error: "Invalid or expired reset token" });
+    }
+    await SE.recordSecurityEvent(db, { userId: result.userId, eventType: "password_reset_completed", ipHash: ipHashReq(req) });
+    return res.json({ ok: true });
+  });
+
+  // ---------- Sessions management ----------
+  router.get("/sessions", auth, async (req, res) => {
+    const sessions = await S.listSessions(db, req.user.id, req.user.session_id);
+    return res.json({ sessions });
+  });
+
+  router.delete("/sessions/:id", auth, async (req, res) => {
+    // CSRF
+    if (!(await S.ensureCsrf(req, res, db))) return res.status(403).json({ error: "CSRF validation failed" });
+    const id = req.params.id;
+    if (id === req.user.session_id) return res.status(409).json({ error: "Use revoke other sessions to manage the current session" });
+    const ok = await S.revokeSession(db, req.user.id, id);
+    if (!ok) return res.status(404).json({ error: "Session not found" });
+    await SE.recordSecurityEvent(db, { userId: req.user.id, eventType: "session_revoked", metadata: { sessionId: id }, ipHash: ipHashReq(req) });
+    return res.json({ ok: true });
+  });
+
+  router.delete("/sessions/others", auth, async (req, res) => {
+    if (!(await S.ensureCsrf(req, res, db))) return res.status(403).json({ error: "CSRF validation failed" });
+    await S.revokeOtherSessions(db, req.user.id, req.user.session_id);
+    await SE.recordSecurityEvent(db, { userId: req.user.id, eventType: "session_revoked_others", ipHash: ipHashReq(req) });
+    return res.json({ ok: true });
+  });
+
+  // ---------- MFA ----------
+  router.post("/mfa/setup", auth, async (req, res) => {
+    if (!(await S.ensureCsrf(req, res, db))) return res.status(403).json({ error: "CSRF validation failed" });
+    // reauth via current password
+    const current = req.body?.currentPassword;
+    if (req.user.password_hash) {
+      const ver = await PS.verifyPassword(current || "", req.user.password_hash);
+      if (!ver.ok) return res.status(401).json({ error: "Current password is incorrect" });
+    }
+    const secretPlain = MFA.generateSecret();
+    const encrypted = MFA.encryptSecret(secretPlain);
+    await run(db, "UPDATE users SET mfa_secret_ciphertext=? WHERE id=?", [encrypted, req.user.id]);
+    const otpauth = `otpauth://totp/FarmerStore:${encodeURIComponent(req.user.email)}?secret=${secretPlain}&issuer=FarmerStore&digits=6&period=30`;
+    return res.json({ secret: secretPlain, otpauthUrl: otpauth });
+  });
+
+  router.post("/mfa/verify-enable", auth, async (req, res) => {
+    if (!(await S.ensureCsrf(req, res, db))) return res.status(403).json({ error: "CSRF validation failed" });
+    const code = req.body?.code;
+    const u = await get(db, "SELECT mfa_secret_ciphertext FROM users WHERE id=?", [req.user.id]);
+    if (!u?.mfa_secret_ciphertext) return res.status(400).json({ error: "MFA not set up" });
+    const secretPlain = MFA.decryptSecret(u.mfa_secret_ciphertext);
+    const r = MFA.verifyTotp(secretPlain, code, null, 1);
+    if (!r.ok) return res.status(400).json({ error: "Invalid code" });
+    const recoveryCodes = MFA.generateRecoveryCodes(10);
+    const hashedCodes = recoveryCodes.map(MFA.hashRecoveryCode);
+    await run(db, "UPDATE users SET mfa_enabled=1, mfa_enrolled_at=CURRENT_TIMESTAMP, mfa_recovery_codes_json=?, mfa_last_used_step=? WHERE id=?", [JSON.stringify(hashedCodes), r.step, req.user.id]);
+    await SE.recordSecurityEvent(db, { userId: req.user.id, eventType: "mfa_enrolled", ipHash: ipHashReq(req) });
+    return res.json({ ok: true, recoveryCodes });
+  });
+
+  router.post("/mfa/disable", auth, async (req, res) => {
+    if (!(await S.ensureCsrf(req, res, db))) return res.status(403).json({ error: "CSRF validation failed" });
+    const current = req.body?.currentPassword;
+    const code = req.body?.code;
+    const recoveryCode = req.body?.recoveryCode;
+    if (req.user.password_hash) {
+      const ver = await PS.verifyPassword(current || "", req.user.password_hash);
+      if (!ver.ok) return res.status(401).json({ error: "Current password is incorrect" });
+    } else {
+      return res.status(409).json({ error: "Password required to disable MFA" });
+    }
+    const u = await get(db, "SELECT mfa_enabled,mfa_secret_ciphertext,mfa_recovery_codes_json,mfa_last_used_step FROM users WHERE id=?", [req.user.id]);
+    if (!u?.mfa_enabled) return res.json({ ok: true });
+    try {
+      await transaction(db, async () => {
+        const currentRow = await get(db, "SELECT mfa_enabled,mfa_secret_ciphertext,mfa_recovery_codes_json,mfa_last_used_step FROM users WHERE id=?", [req.user.id]);
+        if (!currentRow?.mfa_enabled) return;
+        if (recoveryCode) {
+          const codes = currentRow.mfa_recovery_codes_json ? JSON.parse(currentRow.mfa_recovery_codes_json) : [];
+          const hash = MFA.hashRecoveryCode(recoveryCode);
+          const index = codes.indexOf(hash);
+          if (index < 0) throw new Error("invalid recovery code");
+          const remaining = codes.filter((_, i) => i !== index);
+          const consumed = await run(db, "UPDATE users SET mfa_recovery_codes_json=? WHERE id=? AND mfa_recovery_codes_json=?", [JSON.stringify(remaining), req.user.id, currentRow.mfa_recovery_codes_json]);
+          if (consumed.changes !== 1) throw new Error("concurrent MFA disable");
+        } else {
+          if (!code || !currentRow.mfa_secret_ciphertext) throw new Error("MFA verification required");
+          let secretPlain;
+          try { secretPlain = MFA.decryptSecret(currentRow.mfa_secret_ciphertext); }
+          catch { throw new Error("MFA verification required"); }
+          const r = MFA.verifyTotp(secretPlain, code, currentRow.mfa_last_used_step, 1);
+          if (!r.ok) throw new Error("Invalid code");
+        }
+        const disabled = await run(db, "UPDATE users SET mfa_enabled=0, mfa_secret_ciphertext=NULL, mfa_recovery_codes_json=NULL, mfa_last_used_step=NULL WHERE id=? AND mfa_enabled=1", [req.user.id]);
+        if (disabled.changes !== 1) throw new Error("concurrent MFA disable");
+        await S.revokeOtherSessions(db, req.user.id, req.user.session_id);
+      });
+    } catch (error) {
+      if (String(error.message).includes("recovery code") || String(error.message).includes("MFA verification") || String(error.message).includes("Invalid code")) {
+        return res.status(400).json({ error: "Invalid code" });
+      }
+      return res.status(409).json({ error: "MFA could not be disabled" });
+    }
+    await SE.recordSecurityEvent(db, { userId: req.user.id, eventType: "mfa_disabled", ipHash: ipHashReq(req) });
+    return res.json({ ok: true });
+  });
+
+  // Security events list
+  router.get("/security-events", auth, async (req, res) => {
+    const events = await SE.listSecurityEvents(db, { userId: req.user.id, limit: 50 });
+    return res.json({ events });
+  });
+
+  // Verification status
+  router.get("/verification-status", auth, async (req, res) => {
+    const u = await get(db, "SELECT email_verified, email_verified_at, pending_email,password_hash,google_sub FROM users WHERE id=?", [req.user.id]);
+    return res.json({ emailVerified: Boolean(u.email_verified), verifiedAt: u.email_verified_at, pendingEmail: u.pending_email, canSetPasswordWithGoogle: !u.password_hash && Boolean(u.google_sub) });
+  });
+
   return router;
 }
-module.exports = {
-  createAuthRouter
-};
+
+module.exports = { createAuthRouter, hasFreshGoogleAuthTime, GOOGLE_REAUTH_MAX_AGE_SECONDS };

@@ -28,8 +28,12 @@ export default function Signup() {
     setBusy(true);
     try {
       const result = await signupUser({ name, email, password });
-      login(result.accessToken, result.user);
-      navigate("/store", { replace: true });
+      if (result?.accessToken && result?.user) {
+        login(result.accessToken, result.user);
+        navigate("/store", { replace: true });
+      } else {
+        setMessage(result?.message || "Check your email to continue creating your account.");
+      }
     } catch (error) {
       setMessage(error.message || "Unable to create account");
     } finally {
