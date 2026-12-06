@@ -38,6 +38,10 @@ const NOTIFICATION_COPY = Object.freeze({
   refund_processing: ["Refund processing", "A refund for order #{id} is being processed; this is not confirmation of payment returned."],
   refund_completed: ["Refund evidence recorded", "Verified refund evidence for order #{id} has been recorded."],
   refund_failed: ["Refund processing failed", "A refund for order #{id} could not be completed."],
+  delivery_eta_published: ["Delivery estimate available", "An approximate delivery window is available for order #{id}."],
+  delivery_eta_updated: ["Delivery estimate updated", "The approximate delivery window for order #{id} has changed."],
+  delivery_exception_opened: ["Delivery exception", "A delivery exception was recorded for order #{id}."],
+  delivery_exception_resolved: ["Delivery exception resolved", "A delivery exception for order #{id} was resolved."],
 });
 
 function parseJson(value, fallback) {
@@ -152,6 +156,31 @@ async function createPaidOrderFulfillments(db, order, { now = new Date() } = {})
     [order.id, group.farmerUserId, JSON.stringify(group.items), safeTimestamp(now), safeTimestamp(now), group.ownershipStatus]);
     const fulfillment = await get(db, "SELECT * FROM order_fulfillments WHERE id=?", [result.lastID]);
     fulfillments.push(fulfillment);
+    const groupKey = group.ownershipStatus === "verified" ? `farmer:${group.farmerUserId}` : group.ownershipStatus;
+    const quote = await get(db, "SELECT * FROM order_delivery_quotes WHERE order_id=? AND farmer_group_key=?", [order.id, groupKey]);
+    if (quote) {
+      await run(db, "INSERT INTO order_delivery_quote_fulfillments(quote_id,fulfillment_id,linked_at) VALUES(?,?,?)",
+        [quote.id, fulfillment.id, safeTimestamp(now)]);
+      if (quote.eta_earliest_duration_minutes !== null && quote.eta_latest_duration_minutes !== null) {
+        const anchor = now instanceof Date ? now : new Date(now);
+        const earliestAt = new Date(anchor.getTime() + Number(quote.eta_earliest_duration_minutes) * 60000).toISOString();
+        const latestAt = new Date(anchor.getTime() + Number(quote.eta_latest_duration_minutes) * 60000).toISOString();
+        await run(db, `INSERT INTO order_fulfillment_eta
+          (fulfillment_id,earliest_at,latest_at,updated_by_user_id,updated_by_role,update_reason,updated_at)
+          VALUES(?,?,?,NULL,'system','Verified payment confirmed; checkout estimate re-anchored.',?)`,
+        [fulfillment.id, earliestAt, latestAt, safeTimestamp(now)]);
+        await recordOrderEvent(db, {
+          eventKey: `fulfillment:${fulfillment.id}:delivery-eta:published`,
+          orderId: order.id,
+          fulfillmentId: fulfillment.id,
+          actorRole: "system",
+          eventType: "delivery_eta_published",
+          details: { earliestAt, latestAt, approximate: true, modelVersion: quote.model_version },
+          recipients: [Number(order.user_id), group.farmerUserId],
+          now,
+        });
+      }
+    }
     await recordOrderEvent(db, {
       eventKey: `fulfillment:${fulfillment.id}:confirmed`,
       orderId: order.id,

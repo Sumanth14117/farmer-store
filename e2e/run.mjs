@@ -442,6 +442,8 @@ async function main() {
     await customerPage.getByLabel("Street and house number").fill("1 Test Lane");
     await customerPage.getByLabel("City").fill("Mysuru");
     await customerPage.getByLabel("Postal code").fill("570001");
+    await customerPage.getByRole("button", { name: "Check delivery and pickup options" }).click();
+    await customerPage.getByText(/Coverage is unknown for this existing farmer/).waitFor();
     await customerPage.getByRole("button", { name: "Place order" }).click();
     await customerPage.waitForURL(/\/success\?id=\d+/, { timeout: 20000 });
     await customerPage.getByRole("heading", { name: "Thank you!" }).waitFor();
@@ -825,6 +827,8 @@ async function main() {
     await couponCustomerPage.getByLabel("Street and house number").fill("2 Coupon Lane");
     await couponCustomerPage.getByLabel("City").fill("Mysuru");
     await couponCustomerPage.getByLabel("Postal code").fill("570001");
+    await couponCustomerPage.getByRole("button", { name: "Check delivery and pickup options" }).click();
+    await couponCustomerPage.getByText(/Coverage is unknown for this existing farmer/).waitFor();
     await couponCustomerPage.getByRole("button", { name: "Place order" }).click();
     await couponCustomerPage.waitForURL(/\/success\?id=\d+/, { timeout: 20000 });
     const couponConfirmation = await couponCustomerPage.getByText(/^Order #\d+/).textContent();

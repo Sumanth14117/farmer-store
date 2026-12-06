@@ -1,10 +1,12 @@
 "use strict";
 
+const { createHash } = require("node:crypto");
 const express = require("express");
 const config = require("./config");
 const { all, get, run, transaction } = require("./sqlite");
 const { createWriteLimiter } = require("./writeLimits");
 const { PAYMENT_STATUS } = require("./orderLifecycle");
+const { decryptDeliveryPayload } = require("./deliveryLocationCrypto");
 const {
   FULFILLMENT_TRANSITIONS,
   createRefundRequest,
@@ -89,6 +91,16 @@ function customerOrder(order) {
 
 async function loadCustomerTracking(db, order) {
   const fulfillments = await all(db, "SELECT * FROM order_fulfillments WHERE order_id=? ORDER BY id", [order.id]);
+  const deliveryRows = await all(db, `SELECT q.id AS quote_id,q.selected_method,q.coverage_result,
+      q.distance_meters_rounded,q.eta_earliest_at AS quoted_earliest_at,q.eta_latest_at AS quoted_latest_at,
+      q.model_version,q.pickup_payload_ciphertext,q.pickup_payload_nonce,q.pickup_payload_tag,q.key_version,
+      qf.fulfillment_id,e.earliest_at,e.latest_at,e.updated_by_role,e.updated_at AS eta_updated_at
+    FROM order_delivery_quotes q
+    LEFT JOIN order_delivery_quote_fulfillments qf ON qf.quote_id=q.id
+    LEFT JOIN order_fulfillment_eta e ON e.fulfillment_id=qf.fulfillment_id
+    WHERE q.order_id=? ORDER BY q.id`, [order.id]);
+  const deliveryByFulfillment = new Map(deliveryRows.filter((row) => row.fulfillment_id)
+    .map((row) => [Number(row.fulfillment_id), row]));
   const events = await all(db, `SELECT id,event_key,event_type,from_status,to_status,details_json,created_at
     FROM order_status_events WHERE order_id=? ORDER BY created_at,id`, [order.id]);
   const cancellations = await all(db, `SELECT c.id,c.fulfillment_id,c.reason,c.status,c.decision_reason,
@@ -120,11 +132,39 @@ async function loadCustomerTracking(db, order) {
       createdAt: fulfillment.created_at,
       updatedAt: fulfillment.updated_at,
       items: fulfillmentItems(fulfillment),
+      delivery: customerDeliverySummary(deliveryByFulfillment.get(Number(fulfillment.id))),
     })),
+    deliveryQuotes: deliveryRows.filter((row) => !row.fulfillment_id).map(customerDeliverySummary),
     cancellationRequests: cancellations,
     cancellationEvents,
     refundRequests: refunds,
     refundEvents,
+  };
+}
+
+function customerDeliverySummary(row) {
+  if (!row) return null;
+  let pickupDetails = null;
+  if (row.selected_method === "pickup" && row.pickup_payload_ciphertext) {
+    pickupDetails = decryptDeliveryPayload({
+      keyVersion: row.key_version,
+      nonce: row.pickup_payload_nonce,
+      ciphertext: row.pickup_payload_ciphertext,
+      authenticationTag: row.pickup_payload_tag,
+    }, { purpose: "order-pickup" });
+  }
+  return {
+    method: row.selected_method,
+    coverage: row.coverage_result,
+    distanceMeters: row.distance_meters_rounded === null ? null : Number(row.distance_meters_rounded),
+    distanceType: row.distance_meters_rounded === null ? null : "straight-line",
+    earliestAt: row.earliest_at || row.quoted_earliest_at || null,
+    latestAt: row.latest_at || row.quoted_latest_at || null,
+    etaApproximate: Boolean(row.earliest_at || row.quoted_earliest_at),
+    etaUpdatedAt: row.eta_updated_at || null,
+    etaUpdatedBy: row.updated_by_role || null,
+    modelVersion: row.model_version || null,
+    pickupDetails,
   };
 }
 
@@ -245,6 +285,15 @@ function createCustomerOrderTrackingRouter({ db, auth }) {
 
 function farmerFulfillmentPayload(row) {
   const address = parseJson(row.address, {});
+  let pickupDetails = null;
+  if (row.delivery_method === "pickup" && row.pickup_payload_ciphertext) {
+    pickupDetails = decryptDeliveryPayload({
+      keyVersion: row.key_version,
+      nonce: row.pickup_payload_nonce,
+      ciphertext: row.pickup_payload_ciphertext,
+      authenticationTag: row.pickup_payload_tag,
+    }, { purpose: "order-pickup" });
+  }
   return {
     fulfillment: {
       id: Number(row.fulfillment_id),
@@ -255,6 +304,17 @@ function farmerFulfillmentPayload(row) {
       deliveredAt: row.delivered_at,
       createdAt: row.fulfillment_created_at,
       updatedAt: row.fulfillment_updated_at,
+      delivery: row.delivery_method ? {
+        method: row.delivery_method,
+        coverage: row.delivery_coverage,
+        distanceMeters: row.distance_meters_rounded === null ? null : Number(row.distance_meters_rounded),
+        distanceType: row.distance_meters_rounded === null ? null : "straight-line",
+        earliestAt: row.eta_earliest_at || null,
+        latestAt: row.eta_latest_at || null,
+        etaApproximate: Boolean(row.eta_earliest_at),
+        etaUpdatedAt: row.eta_updated_at || null,
+        pickupDetails,
+      } : null,
     },
     order: {
       id: Number(row.order_id),
@@ -277,8 +337,15 @@ async function getFarmerFulfillment(db, fulfillmentId, farmerId) {
   return get(db, `SELECT f.id AS fulfillment_id,f.status AS fulfillment_status,f.items_snapshot_json,
       f.accepted_at,f.dispatched_at,f.delivered_at,f.created_at AS fulfillment_created_at,
       f.updated_at AS fulfillment_updated_at,o.id AS order_id,o.status AS order_status,
-      o.payment_status,o.created_at AS order_created_at,o.paid_at,o.address
+      o.payment_status,o.created_at AS order_created_at,o.paid_at,o.address,
+      q.selected_method AS delivery_method,q.coverage_result AS delivery_coverage,
+      q.pickup_payload_ciphertext,q.pickup_payload_nonce,q.pickup_payload_tag,q.key_version,
+      q.distance_meters_rounded,e.earliest_at AS eta_earliest_at,e.latest_at AS eta_latest_at,
+      e.updated_at AS eta_updated_at
     FROM order_fulfillments f JOIN orders o ON o.id=f.order_id
+    LEFT JOIN order_delivery_quote_fulfillments qf ON qf.fulfillment_id=f.id
+    LEFT JOIN order_delivery_quotes q ON q.id=qf.quote_id
+    LEFT JOIN order_fulfillment_eta e ON e.fulfillment_id=f.id
     WHERE f.id=? AND f.farmer_user_id=?`, [fulfillmentId, farmerId]);
 }
 
@@ -400,6 +467,59 @@ async function decideCancellation(db, { requestId, actorUserId, actorRole, farme
   });
 }
 
+function parseDeliveryEtaWindow(body, now = new Date()) {
+  if (!onlyKeys(body, ["earliestAt", "latestAt", "reason"])
+    || typeof body.earliestAt !== "string" || typeof body.latestAt !== "string"
+    || typeof body.reason !== "string" || body.reason.trim().length < 4 || body.reason.length > 500) return null;
+  const timestampPattern = /^\d{4}-\d\d-\d\dT\d\d:\d\d(?::\d\d(?:\.\d{1,3})?)?(?:Z|[+-]\d\d:\d\d)$/;
+  if (!timestampPattern.test(body.earliestAt) || !timestampPattern.test(body.latestAt)) return null;
+  const earliest = new Date(body.earliestAt), latest = new Date(body.latestAt);
+  const current = now instanceof Date ? now : new Date(now);
+  if (Number.isNaN(earliest.getTime()) || Number.isNaN(latest.getTime()) || Number.isNaN(current.getTime())
+    || earliest < current || latest < earliest || latest.getTime() > current.getTime() + 366 * 24 * 60 * 60 * 1000) return null;
+  return { earliestAt: earliest.toISOString(), latestAt: latest.toISOString(), reason: body.reason.trim() };
+}
+
+async function updateFulfillmentEta(db, {
+  fulfillmentId, farmerUserId = null, actorUserId, actorRole, window, now = new Date(),
+} = {}) {
+  return transaction(db, async () => {
+    const ownerPredicate = farmerUserId === null ? "" : " AND f.farmer_user_id=?";
+    const params = farmerUserId === null ? [fulfillmentId] : [fulfillmentId, farmerUserId];
+    const fulfillment = await get(db, `SELECT f.*,o.user_id,o.payment_status FROM order_fulfillments f
+      JOIN orders o ON o.id=f.order_id WHERE f.id=?${ownerPredicate}`, params);
+    if (!fulfillment) return { notFound: true };
+    if (fulfillment.payment_status !== PAYMENT_STATUS.PAID) return { conflict: "Verified payment is required before delivery estimates can be updated" };
+    const quote = await get(db, `SELECT q.id FROM order_delivery_quote_fulfillments qf
+      JOIN order_delivery_quotes q ON q.id=qf.quote_id
+      WHERE qf.fulfillment_id=? AND q.selected_method='delivery'`, [fulfillmentId]);
+    if (!quote) return { conflict: "This fulfillment has no delivery quote" };
+    const current = await get(db, "SELECT * FROM order_fulfillment_eta WHERE fulfillment_id=?", [fulfillmentId]);
+    if (!current) return { conflict: "An ETA is unavailable for this delivery and cannot be corrected" };
+    if (current.earliest_at === window.earliestAt && current.latest_at === window.latestAt) {
+      return { estimate: current, replayed: true };
+    }
+    const stamp = safeTimestamp(now);
+    const updated = await run(db, `UPDATE order_fulfillment_eta SET earliest_at=?,latest_at=?,
+      updated_by_user_id=?,updated_by_role=?,update_reason=?,updated_at=? WHERE fulfillment_id=?`,
+    [window.earliestAt, window.latestAt, actorUserId, actorRole, window.reason, stamp, fulfillmentId]);
+    if (updated.changes !== 1) return { conflict: "The ETA changed; reload and try again" };
+    const eventDigest = createHash("sha256").update(`${window.earliestAt}\n${window.latestAt}\n${window.reason}`).digest("hex").slice(0, 20);
+    await recordOrderEvent(db, {
+      eventKey: `fulfillment:${fulfillmentId}:delivery-eta:${eventDigest}`,
+      orderId: fulfillment.order_id,
+      fulfillmentId,
+      actorUserId,
+      actorRole,
+      eventType: "delivery_eta_updated",
+      details: { earliestAt: window.earliestAt, latestAt: window.latestAt, approximate: true, reason: window.reason },
+      recipients: [fulfillment.user_id, fulfillment.farmer_user_id],
+      now: stamp,
+    });
+    return { estimate: await get(db, "SELECT * FROM order_fulfillment_eta WHERE fulfillment_id=?", [fulfillmentId]) };
+  });
+}
+
 function createFarmerOrderRouter({ db, auth }) {
   const router = express.Router();
   const writeLimit = createWriteLimiter({ name: "farmer order updates", max: config.productWriteRateLimitMax, windowMs: config.productWriteRateLimitWindowMs, maxBuckets: config.rateLimitMaxBuckets });
@@ -418,8 +538,15 @@ function createFarmerOrderRouter({ db, auth }) {
       const rows = await all(db, `SELECT f.id AS fulfillment_id,f.status AS fulfillment_status,f.items_snapshot_json,
           f.accepted_at,f.dispatched_at,f.delivered_at,f.created_at AS fulfillment_created_at,
           f.updated_at AS fulfillment_updated_at,o.id AS order_id,o.status AS order_status,
-          o.payment_status,o.created_at AS order_created_at,o.paid_at,o.address
+          o.payment_status,o.created_at AS order_created_at,o.paid_at,o.address,
+          q.selected_method AS delivery_method,q.coverage_result AS delivery_coverage,
+          q.pickup_payload_ciphertext,q.pickup_payload_nonce,q.pickup_payload_tag,q.key_version,
+          q.distance_meters_rounded,e.earliest_at AS eta_earliest_at,e.latest_at AS eta_latest_at,
+          e.updated_at AS eta_updated_at
         FROM order_fulfillments f JOIN orders o ON o.id=f.order_id
+        LEFT JOIN order_delivery_quote_fulfillments qf ON qf.fulfillment_id=f.id
+        LEFT JOIN order_delivery_quotes q ON q.id=qf.quote_id
+        LEFT JOIN order_fulfillment_eta e ON e.fulfillment_id=f.id
         WHERE f.farmer_user_id=? AND (?='all' OR f.status=?) AND (?='' OR date(o.created_at)>=date(?))
           AND (?='' OR date(o.created_at)<=date(?))
         ORDER BY f.updated_at DESC,f.id DESC LIMIT 100`,
@@ -438,6 +565,23 @@ function createFarmerOrderRouter({ db, auth }) {
       return res.json({ orders });
     } catch {
       return res.status(500).json({ error: "Unable to load farmer orders" });
+    }
+  });
+
+  router.patch("/:id/delivery-eta", writeLimit, async (req, res) => {
+    const id = validId(req.params.id);
+    const window = parseDeliveryEtaWindow(req.body);
+    if (!id || !window) return res.status(400).json({ error: "Provide an ordered future delivery window and a reason" });
+    try {
+      const result = await updateFulfillmentEta(db, {
+        fulfillmentId: id, farmerUserId: req.user.id, actorUserId: req.user.id,
+        actorRole: "farmer", window,
+      });
+      if (result.notFound) return res.status(404).json({ error: "Fulfillment not found" });
+      if (result.conflict) return res.status(409).json({ error: result.conflict });
+      return res.json({ estimate: { earliestAt: result.estimate.earliest_at, latestAt: result.estimate.latest_at, updatedAt: result.estimate.updated_at }, replayed: Boolean(result.replayed) });
+    } catch {
+      return res.status(500).json({ error: "Unable to update delivery estimate" });
     }
   });
 
@@ -817,6 +961,119 @@ function createAdminOrderWorkflowRouter({ db, auth }) {
       return res.json({ request: result.request, replayed: Boolean(result.replayed) });
     } catch {
       return res.status(500).json({ error: "Unable to update refund request" });
+    }
+  });
+
+  router.get("/delivery-exceptions", async (req, res) => {
+    const status = req.query.status || "open";
+    if (!["open", "resolved", "all"].includes(status)) return res.status(400).json({ error: "Invalid delivery exception status" });
+    try {
+      const rows = await all(db, `SELECT x.id,x.order_id,x.fulfillment_id,x.status,x.reason,x.resolution,
+          x.opened_by_user_id,x.resolved_by_user_id,x.created_at,x.updated_at,x.resolved_at,
+          f.farmer_user_id,f.status AS fulfillment_status,o.payment_status,o.address,
+          q.selected_method,q.coverage_result,q.distance_meters_rounded,e.earliest_at,e.latest_at
+        FROM order_delivery_exceptions x JOIN order_fulfillments f ON f.id=x.fulfillment_id
+        JOIN orders o ON o.id=x.order_id
+        LEFT JOIN order_delivery_quote_fulfillments qf ON qf.fulfillment_id=f.id
+        LEFT JOIN order_delivery_quotes q ON q.id=qf.quote_id
+        LEFT JOIN order_fulfillment_eta e ON e.fulfillment_id=f.id
+        WHERE (?='all' OR x.status=?) ORDER BY x.created_at DESC,x.id DESC LIMIT 100`, [status, status]);
+      return res.json({ exceptions: rows.map((row) => ({ ...row, address: parseJson(row.address, {}) })) });
+    } catch {
+      return res.status(500).json({ error: "Unable to load delivery exceptions" });
+    }
+  });
+
+  router.post("/fulfillments/:id/delivery-exceptions", writeLimit, async (req, res) => {
+    const fulfillmentId = validId(req.params.id);
+    const reason = typeof req.body?.reason === "string" ? req.body.reason.trim() : "";
+    if (!fulfillmentId || reason.length < 4 || reason.length > 500 || !onlyKeys(req.body, ["reason"])) {
+      return res.status(400).json({ error: "Provide a fulfillment ID and a clear exception reason" });
+    }
+    try {
+      const outcome = await transaction(db, async () => {
+        const row = await get(db, `SELECT f.id,f.order_id,f.farmer_user_id,o.user_id,o.payment_status
+          FROM order_fulfillments f JOIN orders o ON o.id=f.order_id WHERE f.id=?`, [fulfillmentId]);
+        if (!row) return { notFound: true };
+        if (row.payment_status !== PAYMENT_STATUS.PAID) return { conflict: "Verified payment is required before delivery exceptions can be opened" };
+        const existing = await get(db, "SELECT * FROM order_delivery_exceptions WHERE fulfillment_id=? AND status='open' ORDER BY id DESC LIMIT 1", [fulfillmentId]);
+        if (existing) return existing.reason === reason ? { exception: existing, replayed: true } : { conflict: "An open delivery exception already exists" };
+        const stamp = safeTimestamp();
+        const inserted = await run(db, `INSERT INTO order_delivery_exceptions
+          (order_id,fulfillment_id,reason,opened_by_user_id,created_at,updated_at)
+          VALUES(?,?,?,?,?,?)`, [row.order_id, fulfillmentId, reason, req.user.id, stamp, stamp]);
+        await recordOrderEvent(db, {
+          eventKey: `delivery-exception:${inserted.lastID}:opened`,
+          orderId: row.order_id,
+          fulfillmentId,
+          actorUserId: req.user.id,
+          actorRole: "admin",
+          eventType: "delivery_exception_opened",
+          details: { exceptionId: inserted.lastID, reason },
+          recipients: [row.user_id, row.farmer_user_id],
+          now: stamp,
+        });
+        return { exception: await get(db, "SELECT * FROM order_delivery_exceptions WHERE id=?", [inserted.lastID]) };
+      });
+      if (outcome.notFound) return res.status(404).json({ error: "Fulfillment not found" });
+      if (outcome.conflict) return res.status(409).json({ error: outcome.conflict });
+      return res.status(outcome.replayed ? 200 : 201).json({ exception: outcome.exception, replayed: Boolean(outcome.replayed) });
+    } catch {
+      return res.status(500).json({ error: "Unable to open delivery exception" });
+    }
+  });
+
+  router.patch("/delivery-exceptions/:id/resolve", writeLimit, async (req, res) => {
+    const id = validId(req.params.id);
+    const resolution = typeof req.body?.resolution === "string" ? req.body.resolution.trim() : "";
+    if (!id || resolution.length < 4 || resolution.length > 500 || !onlyKeys(req.body, ["resolution"])) {
+      return res.status(400).json({ error: "Provide a clear delivery exception resolution" });
+    }
+    try {
+      const outcome = await transaction(db, async () => {
+        const exception = await get(db, "SELECT * FROM order_delivery_exceptions WHERE id=?", [id]);
+        if (!exception) return { notFound: true };
+        if (exception.status === "resolved") return exception.resolution === resolution ? { exception, replayed: true } : { conflict: "The exception has already been resolved" };
+        const update = await run(db, `UPDATE order_delivery_exceptions SET status='resolved',resolution=?,
+          resolved_by_user_id=?,updated_at=?,resolved_at=? WHERE id=? AND status='open'`,
+        [resolution, req.user.id, safeTimestamp(), safeTimestamp(), id]);
+        if (update.changes !== 1) return { conflict: "The exception changed; reload and try again" };
+        const order = await get(db, "SELECT user_id FROM orders WHERE id=?", [exception.order_id]);
+        const fulfillment = await get(db, "SELECT farmer_user_id FROM order_fulfillments WHERE id=?", [exception.fulfillment_id]);
+        await recordOrderEvent(db, {
+          eventKey: `delivery-exception:${id}:resolved`,
+          orderId: exception.order_id,
+          fulfillmentId: exception.fulfillment_id,
+          actorUserId: req.user.id,
+          actorRole: "admin",
+          eventType: "delivery_exception_resolved",
+          details: { exceptionId: id, resolution },
+          recipients: [order?.user_id, fulfillment?.farmer_user_id],
+          now: safeTimestamp(),
+        });
+        return { exception: await get(db, "SELECT * FROM order_delivery_exceptions WHERE id=?", [id]) };
+      });
+      if (outcome.notFound) return res.status(404).json({ error: "Delivery exception not found" });
+      if (outcome.conflict) return res.status(409).json({ error: outcome.conflict });
+      return res.json({ exception: outcome.exception, replayed: Boolean(outcome.replayed) });
+    } catch {
+      return res.status(500).json({ error: "Unable to resolve delivery exception" });
+    }
+  });
+
+  router.patch("/fulfillments/:id/delivery-eta", writeLimit, async (req, res) => {
+    const id = validId(req.params.id);
+    const window = parseDeliveryEtaWindow(req.body);
+    if (!id || !window) return res.status(400).json({ error: "Provide an ordered future delivery window and a reason" });
+    try {
+      const result = await updateFulfillmentEta(db, {
+        fulfillmentId: id, actorUserId: req.user.id, actorRole: "admin", window,
+      });
+      if (result.notFound) return res.status(404).json({ error: "Fulfillment not found" });
+      if (result.conflict) return res.status(409).json({ error: result.conflict });
+      return res.json({ estimate: { earliestAt: result.estimate.earliest_at, latestAt: result.estimate.latest_at, updatedAt: result.estimate.updated_at }, replayed: Boolean(result.replayed) });
+    } catch {
+      return res.status(500).json({ error: "Unable to correct delivery estimate" });
     }
   });
   return router;

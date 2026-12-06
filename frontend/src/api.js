@@ -250,6 +250,9 @@ export const getFarmerOrders = (params = {}) => { const query = new URLSearchPar
 export const acceptFarmerFulfillment = id => apiRequest(`/farmer/orders/${encodeURIComponent(id)}/accept`, { method: "POST", body: "{}" });
 export const rejectFarmerFulfillment = (id, reason) => apiRequest(`/farmer/orders/${encodeURIComponent(id)}/reject`, { method: "POST", body: json(reason ? { reason } : {}) });
 export const updateFarmerFulfillment = (id, status) => apiRequest(`/farmer/orders/${encodeURIComponent(id)}/status`, { method: "POST", body: json({ status }) });
+export const getFarmerDeliverySettings = () => apiRequest("/farmer/delivery-settings");
+export const saveFarmerDeliverySettings = body => apiRequest("/farmer/delivery-settings", { method: "PATCH", body: json(body) });
+export const updateFarmerDeliveryEta = (id, body) => apiRequest(`/farmer/orders/${encodeURIComponent(id)}/delivery-eta`, { method: "PATCH", body: json(body) });
 export const reviewFarmerCancellation = (id, decision, reason) => apiRequest(`/farmer/orders/cancellation-requests/${encodeURIComponent(id)}/decision`, { method: "POST", body: json({ decision, ...(reason ? { reason } : {}) }) });
 export const getAdminOrderCancellations = (status = "pending") => apiRequest(`/admin/order-requests/cancellations?status=${encodeURIComponent(status)}`);
 export const reviewAdminCancellation = (id, decision, reason) => apiRequest(`/admin/order-requests/cancellations/${encodeURIComponent(id)}/decision`, { method: "POST", body: json({ decision, ...(reason ? { reason } : {}) }) });
@@ -258,6 +261,10 @@ export const updateAdminPlatformFulfillment = (id, status) => apiRequest(`/admin
 export const assignAdminLegacyFulfillment = (id, body) => apiRequest(`/admin/order-requests/fulfillments/${encodeURIComponent(id)}/assignment`, { method: "PATCH", body: json(body) });
 export const getAdminRefundRequests = (status = "requested") => apiRequest(`/admin/order-requests/refunds?status=${encodeURIComponent(status)}`);
 export const updateAdminRefundRequest = (id, status, reason) => apiRequest(`/admin/order-requests/refunds/${encodeURIComponent(id)}/status`, { method: "PATCH", body: json({ status, ...(reason ? { reason } : {}) }) });
+export const getAdminDeliveryExceptions = (status = "open") => apiRequest(`/admin/order-requests/delivery-exceptions?status=${encodeURIComponent(status)}`);
+export const createAdminDeliveryException = (fulfillmentId, reason) => apiRequest(`/admin/order-requests/fulfillments/${encodeURIComponent(fulfillmentId)}/delivery-exceptions`, { method: "POST", body: json({ reason }) });
+export const resolveAdminDeliveryException = (id, resolution) => apiRequest(`/admin/order-requests/delivery-exceptions/${encodeURIComponent(id)}/resolve`, { method: "PATCH", body: json({ resolution }) });
+export const updateAdminDeliveryEta = (id, body) => apiRequest(`/admin/order-requests/fulfillments/${encodeURIComponent(id)}/delivery-eta`, { method: "PATCH", body: json(body) });
 export const getNotifications = () => apiRequest("/notifications");
 export const markNotificationRead = id => apiRequest(`/notifications/${encodeURIComponent(id)}/read`, { method: "PATCH", body: "{}" });
 export const updateNotificationPreferences = body => apiRequest("/notifications/preferences", { method: "PUT", body: json(body) });
@@ -269,6 +276,11 @@ export const placeOrder = (body, idempotencyKey) => apiRequest("/orders", {
   body: json(body)
 });
 export const validateCoupon = body => apiRequest("/orders/coupons/validate", { method: "POST", body: json(body) });
+export const getCustomerAddresses = () => apiRequest("/customer/addresses");
+export const createCustomerAddress = body => apiRequest("/customer/addresses", { method: "POST", body: json(body) });
+export const updateCustomerAddress = (id, body) => apiRequest(`/customer/addresses/${encodeURIComponent(id)}`, { method: "PATCH", body: json(body) });
+export const deleteCustomerAddress = id => apiRequest(`/customer/addresses/${encodeURIComponent(id)}`, { method: "DELETE", body: "{}" });
+export const getDeliveryOptions = body => apiRequest("/orders/delivery-options", { method: "POST", body: json(body) });
 export const getAdminCoupons = (params = {}) => { const query = new URLSearchParams(Object.entries(params).filter(([, value]) => value !== undefined && value !== "")); return apiRequest(`/admin/coupons${query.size ? `?${query}` : ""}`); };
 export const getAdminCouponOptions = () => apiRequest("/admin/coupons/options");
 export const createAdminCoupon = body => apiRequest("/admin/coupons", { method: "POST", body: json(body) });

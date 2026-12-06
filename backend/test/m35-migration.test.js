@@ -33,7 +33,8 @@ test("migration 30 upgrades an existing database without the Google MFA columns 
   db = database.createDatabase(file);
   await db.ready;
   const version = (await all(db, "SELECT MAX(version) AS version FROM schema_migrations"))[0].version;
-  assert.equal(version, 35);
+  assert.equal(version, 36);
+  assert.equal((await all(db, "SELECT COUNT(*) AS count FROM schema_migrations WHERE version=35"))[0].count, 1);
   const sessions = (await all(db, "PRAGMA table_info(sessions)")).map(c => c.name);
   const challenges = (await all(db, "PRAGMA table_info(mfa_challenges)")).map(c => c.name);
   assert.ok(sessions.includes("mfa_completed_at"));

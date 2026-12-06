@@ -44,6 +44,11 @@ const { createAdminCouponRouter } = require("./couponRoutes");
 const { createMarketplaceRouter } = require("./marketplaceRoutes");
 const { createWriteLimiter } = require("./writeLimits");
 const { createCustomerExperienceRouter } = require("./customerExperienceRoutes");
+const {
+  createCustomerAddressRouter,
+  createDeliveryOptionsRouter,
+  createFarmerDeliverySettingsRouter,
+} = require("./deliveryRoutes");
 const { createFarmerAnalyticsRouter } = require("./farmerAnalytics");
 const {
   createAdminOrderWorkflowRouter,
@@ -251,6 +256,9 @@ function createApp(options = {}) {
     auth,
     analyticsLimit: farmerAnalyticsLimit
   }));
+  app.use("/api/customer/addresses", createCustomerAddressRouter({ db, auth }));
+  app.use("/api/farmer/delivery-settings", createFarmerDeliverySettingsRouter({ db, auth }));
+  app.use("/api/orders/delivery-options", createDeliveryOptionsRouter({ db, auth }));
   app.use("/api/order-tracking", createCustomerOrderTrackingRouter({ db, auth }));
   app.use("/api/farmer/orders", createFarmerOrderRouter({ db, auth }));
   app.use("/api/admin/order-requests", (req, res, next) => {

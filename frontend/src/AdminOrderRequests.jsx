@@ -4,6 +4,10 @@ import {
   getAdminOrderCancellations,
   getAdminPlatformFulfillments,
   getAdminRefundRequests,
+  getAdminDeliveryExceptions,
+  createAdminDeliveryException,
+  resolveAdminDeliveryException,
+  updateAdminDeliveryEta,
   reviewAdminCancellation,
   updateAdminPlatformFulfillment,
   updateAdminRefundRequest,
@@ -27,6 +31,8 @@ export default function AdminOrderRequests() {
   const [platformFulfillments, setPlatformFulfillments] = useState([]);
   const [approvedFarmers, setApprovedFarmers] = useState([]);
   const [assignmentFarmers, setAssignmentFarmers] = useState({});
+  const [deliveryExceptions, setDeliveryExceptions] = useState([]);
+  const [exceptionFulfillmentId, setExceptionFulfillmentId] = useState("");
   const [status, setStatus] = useState("pending");
   const [reasons, setReasons] = useState({});
   const [loading, setLoading] = useState(true);
@@ -39,15 +45,17 @@ export default function AdminOrderRequests() {
     setError("");
     try {
       const cancellationStatus = ["pending", "approved", "rejected"].includes(status) ? status : "all";
-      const [cancellationData, refundData, platformData] = await Promise.all([
+      const [cancellationData, refundData, platformData, exceptionData] = await Promise.all([
         getAdminOrderCancellations(cancellationStatus),
         getAdminRefundRequests(status === "all" ? "all" : status === "pending" ? "requested" : status),
         getAdminPlatformFulfillments(),
+        getAdminDeliveryExceptions("all"),
       ]);
       setCancellations(["all", "pending", "approved", "rejected"].includes(status) ? cancellationData.requests || [] : []);
       setRefunds(refundData.requests || []);
       setPlatformFulfillments(platformData.fulfillments || []);
       setApprovedFarmers(platformData.farmers || []);
+      setDeliveryExceptions(exceptionData.exceptions || []);
     } catch (err) {
       setError(err.message || "Unable to load order requests");
     } finally {
@@ -133,6 +141,49 @@ export default function AdminOrderRequests() {
                   Assign to farmer
                 </button>
               </div>}
+          </article>)}</div>}
+      </section>
+      <section className="tracking-section"><h2>Delivery exceptions and corrections</h2>
+        <p>Exceptions and ETA corrections are recorded in the order event history and notify the customer and assigned farmer. No carrier or live-location verification is implied.</p>
+        <div className="tracking-actions">
+          <label>Fulfillment ID<input type="number" min="1" value={exceptionFulfillmentId} onChange={event => setExceptionFulfillmentId(event.target.value)} /></label>
+          <label>Exception reason<input maxLength="500" value={reasons.newDeliveryException || ""}
+            onChange={event => setReasons(current => ({ ...current, newDeliveryException: event.target.value }))} /></label>
+          <button type="button" disabled={!exceptionFulfillmentId || !reasons.newDeliveryException?.trim() || saving === "delivery-exception"}
+            onClick={() => perform("delivery-exception", async () => {
+              await createAdminDeliveryException(Number(exceptionFulfillmentId), reasons.newDeliveryException.trim());
+              setExceptionFulfillmentId("");
+              setReasons(current => ({ ...current, newDeliveryException: "" }));
+            })}>Open delivery exception</button>
+        </div>
+        {deliveryExceptions.length === 0 ? <p className="empty-state">No delivery exceptions are recorded.</p> :
+          <div className="order-list">{deliveryExceptions.map(exception => <article className="request-review-row" key={exception.id}>
+            <h3>Order #{exception.order_id} · Fulfillment #{exception.fulfillment_id}</h3>
+            <p>{trackingStatusLabel(exception.status)} · {exception.selected_method || "method unavailable"} · {trackingStatusLabel(exception.fulfillment_status)}</p>
+            <p><strong>Reason:</strong> {exception.reason}</p>
+            {exception.resolution && <p><strong>Resolution:</strong> {exception.resolution}</p>}
+            <time>{formatOrderTimestamp(exception.created_at)}</time>
+            {exception.status === "open" && <>
+              {exception.earliest_at && <div className="tracking-actions">
+                <label>Corrected earliest time<input type="datetime-local" value={reasons[`eta-start-${exception.fulfillment_id}`] || ""}
+                  onChange={event => setReasons(current => ({ ...current, [`eta-start-${exception.fulfillment_id}`]: event.target.value }))} /></label>
+                <label>Corrected latest time<input type="datetime-local" value={reasons[`eta-end-${exception.fulfillment_id}`] || ""}
+                  onChange={event => setReasons(current => ({ ...current, [`eta-end-${exception.fulfillment_id}`]: event.target.value }))} /></label>
+                <label>Correction reason<input maxLength="500" value={reasons[`eta-reason-${exception.fulfillment_id}`] || ""}
+                  onChange={event => setReasons(current => ({ ...current, [`eta-reason-${exception.fulfillment_id}`]: event.target.value }))} /></label>
+                <button type="button" disabled={saving === `eta-${exception.fulfillment_id}` || !reasons[`eta-start-${exception.fulfillment_id}`]
+                  || !reasons[`eta-end-${exception.fulfillment_id}`] || !reasons[`eta-reason-${exception.fulfillment_id}`]?.trim()}
+                  onClick={() => perform(`eta-${exception.fulfillment_id}`, () => updateAdminDeliveryEta(exception.fulfillment_id, {
+                    earliestAt: new Date(reasons[`eta-start-${exception.fulfillment_id}`]).toISOString(),
+                    latestAt: new Date(reasons[`eta-end-${exception.fulfillment_id}`]).toISOString(),
+                    reason: reasons[`eta-reason-${exception.fulfillment_id}`].trim(),
+                  }))}>Correct approximate ETA</button>
+              </div>}
+              <label>Resolution<textarea maxLength="500" value={reasons[`resolve-${exception.id}`] || ""}
+                onChange={event => setReasons(current => ({ ...current, [`resolve-${exception.id}`]: event.target.value }))} /></label>
+              <button type="button" disabled={saving === `resolve-${exception.id}` || (reasons[`resolve-${exception.id}`] || "").trim().length < 4}
+                onClick={() => perform(`resolve-${exception.id}`, () => resolveAdminDeliveryException(exception.id, reasons[`resolve-${exception.id}`].trim()))}>Resolve exception</button>
+            </>}
           </article>)}</div>}
       </section>
       <section className="tracking-section"><h2>Cancellation requests</h2>

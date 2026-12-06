@@ -2168,6 +2168,143 @@ async function migrateDatabase(db) {
       await run(db, "INSERT INTO schema_migrations(version,name) VALUES(35,'refund-idempotency-and-safe-legacy-ownership')");
     }
 
+    if (!versions.has(36)) {
+      await run(db, `CREATE TABLE customer_delivery_addresses (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        customer_user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
+        encrypted_payload TEXT NOT NULL,
+        encryption_nonce TEXT NOT NULL,
+        authentication_tag TEXT NOT NULL,
+        key_version INTEGER NOT NULL CHECK (key_version > 0),
+        is_default INTEGER NOT NULL DEFAULT 0 CHECK (is_default IN (0,1)),
+        created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        deleted_at TEXT
+      )`);
+      await run(db, `CREATE INDEX idx_customer_delivery_addresses_owner
+        ON customer_delivery_addresses(customer_user_id,deleted_at,created_at,id)`);
+      await run(db, `CREATE UNIQUE INDEX idx_customer_delivery_addresses_one_default
+        ON customer_delivery_addresses(customer_user_id)
+        WHERE is_default=1 AND deleted_at IS NULL`);
+      const orderColumns = new Set((await all(db, "PRAGMA table_info(orders)")).map((row) => row.name));
+      if (!orderColumns.has("delivery_address_id")) {
+        await run(db, "ALTER TABLE orders ADD COLUMN delivery_address_id INTEGER REFERENCES customer_delivery_addresses(id) ON DELETE RESTRICT");
+      }
+      if (!orderColumns.has("delivery_request_fingerprint")) {
+        await run(db, "ALTER TABLE orders ADD COLUMN delivery_request_fingerprint TEXT");
+      }
+
+      await run(db, `CREATE TABLE farmer_delivery_profiles (
+        farmer_user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE RESTRICT,
+        configured INTEGER NOT NULL DEFAULT 0 CHECK (configured IN (0,1)),
+        delivery_enabled INTEGER NOT NULL DEFAULT 0 CHECK (delivery_enabled IN (0,1)),
+        pickup_enabled INTEGER NOT NULL DEFAULT 0 CHECK (pickup_enabled IN (0,1)),
+        coverage_mode TEXT CHECK (coverage_mode IS NULL OR coverage_mode IN ('radius','pincode')),
+        service_radius_meters INTEGER CHECK (service_radius_meters IS NULL OR service_radius_meters BETWEEN 1 AND 500000),
+        preparation_min_minutes INTEGER CHECK (preparation_min_minutes IS NULL OR preparation_min_minutes BETWEEN 1 AND 10080),
+        preparation_max_minutes INTEGER CHECK (preparation_max_minutes IS NULL OR preparation_max_minutes BETWEEN 1 AND 10080),
+        location_payload_ciphertext TEXT,
+        location_payload_nonce TEXT,
+        location_payload_tag TEXT,
+        key_version INTEGER CHECK (key_version IS NULL OR key_version > 0),
+        delivery_location_consent INTEGER NOT NULL DEFAULT 0 CHECK (delivery_location_consent IN (0,1)),
+        created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        CHECK (configured=0 OR ((delivery_enabled=1 OR pickup_enabled=1)
+          AND preparation_min_minutes IS NOT NULL AND preparation_max_minutes IS NOT NULL
+          AND preparation_min_minutes<=preparation_max_minutes
+          AND delivery_location_consent=1)),
+        CHECK (delivery_enabled=0 OR coverage_mode IS NOT NULL),
+        CHECK (coverage_mode!='radius' OR service_radius_meters IS NOT NULL),
+        CHECK (coverage_mode!='pincode' OR service_radius_meters IS NULL)
+      )`);
+      await run(db, `CREATE TABLE farmer_delivery_pincodes (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        farmer_user_id INTEGER NOT NULL REFERENCES farmer_delivery_profiles(farmer_user_id) ON DELETE RESTRICT,
+        pin_code TEXT NOT NULL CHECK (length(pin_code)=6 AND pin_code NOT GLOB '*[^0-9]*'),
+        created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        UNIQUE(farmer_user_id,pin_code)
+      )`);
+      await run(db, "CREATE INDEX idx_farmer_delivery_pincodes_pin ON farmer_delivery_pincodes(pin_code,farmer_user_id)");
+
+      await run(db, `CREATE TABLE order_delivery_quotes (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        order_id INTEGER NOT NULL REFERENCES orders(id) ON DELETE RESTRICT,
+        farmer_user_id INTEGER REFERENCES users(id) ON DELETE RESTRICT,
+        farmer_group_key TEXT NOT NULL CHECK (length(farmer_group_key) BETWEEN 1 AND 80),
+        selected_method TEXT NOT NULL CHECK (selected_method IN ('delivery','pickup')),
+        available_methods_json TEXT NOT NULL,
+        coverage_result TEXT NOT NULL CHECK (coverage_result IN ('covered','outside','unknown','not_required')),
+        distance_meters_rounded INTEGER CHECK (distance_meters_rounded IS NULL OR distance_meters_rounded>=0),
+        eta_earliest_at TEXT,
+        eta_latest_at TEXT,
+        eta_earliest_duration_minutes INTEGER,
+        eta_latest_duration_minutes INTEGER,
+        preparation_min_minutes INTEGER,
+        preparation_max_minutes INTEGER,
+        travel_speed_min_kmh REAL,
+        travel_speed_max_kmh REAL,
+        straight_line_road_factor REAL,
+        delivery_buffer_minutes INTEGER,
+        display_rounding_minutes INTEGER,
+        model_version TEXT,
+        pickup_payload_ciphertext TEXT,
+        pickup_payload_nonce TEXT,
+        pickup_payload_tag TEXT,
+        key_version INTEGER CHECK (key_version IS NULL OR key_version>0),
+        destination_fingerprint TEXT,
+        quoted_at TEXT NOT NULL,
+        UNIQUE(order_id,farmer_group_key),
+        CHECK ((eta_earliest_at IS NULL AND eta_latest_at IS NULL
+          AND eta_earliest_duration_minutes IS NULL AND eta_latest_duration_minutes IS NULL)
+          OR (eta_earliest_at IS NOT NULL AND eta_latest_at IS NOT NULL
+          AND eta_earliest_duration_minutes IS NOT NULL AND eta_latest_duration_minutes IS NOT NULL
+          AND model_version IS NOT NULL))
+      )`);
+      await run(db, "CREATE INDEX idx_order_delivery_quotes_farmer ON order_delivery_quotes(farmer_user_id,quoted_at DESC)");
+      await run(db, `CREATE TRIGGER order_delivery_quotes_no_update
+        BEFORE UPDATE ON order_delivery_quotes BEGIN SELECT RAISE(ABORT,'delivery quote snapshots are immutable'); END`);
+      await run(db, `CREATE TRIGGER order_delivery_quotes_no_delete
+        BEFORE DELETE ON order_delivery_quotes BEGIN SELECT RAISE(ABORT,'delivery quote snapshots are immutable'); END`);
+
+      await run(db, `CREATE TABLE order_delivery_quote_fulfillments (
+        quote_id INTEGER PRIMARY KEY REFERENCES order_delivery_quotes(id) ON DELETE RESTRICT,
+        fulfillment_id INTEGER NOT NULL UNIQUE REFERENCES order_fulfillments(id) ON DELETE RESTRICT,
+        linked_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+      )`);
+      await run(db, `CREATE TABLE order_fulfillment_eta (
+        fulfillment_id INTEGER PRIMARY KEY REFERENCES order_fulfillments(id) ON DELETE RESTRICT,
+        earliest_at TEXT NOT NULL,
+        latest_at TEXT NOT NULL,
+        updated_by_user_id INTEGER REFERENCES users(id) ON DELETE RESTRICT,
+        updated_by_role TEXT NOT NULL CHECK (updated_by_role IN ('system','farmer','admin')),
+        update_reason TEXT NOT NULL CHECK (length(update_reason) BETWEEN 1 AND 500),
+        updated_at TEXT NOT NULL,
+        CHECK (earliest_at<=latest_at)
+      )`);
+      await run(db, "CREATE INDEX idx_order_fulfillment_eta_latest ON order_fulfillment_eta(latest_at)");
+
+      await run(db, `CREATE TABLE order_delivery_exceptions (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        order_id INTEGER NOT NULL REFERENCES orders(id) ON DELETE RESTRICT,
+        fulfillment_id INTEGER NOT NULL REFERENCES order_fulfillments(id) ON DELETE RESTRICT,
+        status TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open','resolved')),
+        reason TEXT NOT NULL CHECK (length(reason) BETWEEN 4 AND 500),
+        resolution TEXT CHECK (resolution IS NULL OR length(resolution) BETWEEN 4 AND 500),
+        opened_by_user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
+        resolved_by_user_id INTEGER REFERENCES users(id) ON DELETE RESTRICT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        resolved_at TEXT,
+        CHECK ((status='open' AND resolved_by_user_id IS NULL AND resolved_at IS NULL)
+          OR (status='resolved' AND resolved_by_user_id IS NOT NULL AND resolved_at IS NOT NULL
+          AND resolution IS NOT NULL))
+      )`);
+      await run(db, "CREATE INDEX idx_order_delivery_exceptions_status ON order_delivery_exceptions(status,created_at,id)");
+      await run(db, "CREATE INDEX idx_order_delivery_exceptions_fulfillment ON order_delivery_exceptions(fulfillment_id,status)");
+      await run(db, "INSERT INTO schema_migrations(version,name) VALUES(36,'delivery-addresses-coverage-quotes-and-exceptions')");
+    }
+
     await run(db, "COMMIT");
   } catch (error) {
     await run(db, "ROLLBACK").catch(() => {});

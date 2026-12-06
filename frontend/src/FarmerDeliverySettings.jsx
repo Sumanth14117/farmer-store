@@ -1,0 +1,135 @@
+import { useEffect, useState } from "react";
+import { getFarmerDeliverySettings, saveFarmerDeliverySettings } from "./api";
+
+const blankSettings = {
+  configured: false,
+  deliveryEnabled: false,
+  pickupEnabled: false,
+  coverageMode: "radius",
+  radiusMeters: "",
+  supportedPinCodes: [],
+  serviceLatitude: "",
+  serviceLongitude: "",
+  preparationMinMinutes: "",
+  preparationMaxMinutes: "",
+  pickupAddress: "",
+  pickupInstructions: "",
+  deliveryLocationConsent: false,
+};
+
+function displaySettings(value) {
+  return {
+    ...blankSettings,
+    ...value,
+    radiusMeters: value.radiusMeters ?? "",
+    supportedPinCodes: Array.isArray(value.supportedPinCodes) ? value.supportedPinCodes : [],
+    serviceLatitude: value.serviceLatitude ?? "",
+    serviceLongitude: value.serviceLongitude ?? "",
+    preparationMinMinutes: value.preparationMinMinutes ?? "",
+    preparationMaxMinutes: value.preparationMaxMinutes ?? "",
+  };
+}
+
+export default function FarmerDeliverySettings() {
+  const [settings, setSettings] = useState(blankSettings);
+  const [loading, setLoading] = useState(true);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
+  const [zeroConfirmed, setZeroConfirmed] = useState(false);
+  const [pinsText, setPinsText] = useState("");
+
+  useEffect(() => {
+    let active = true;
+    getFarmerDeliverySettings().then(result => {
+      if (!active) return;
+      setSettings(displaySettings(result.settings || blankSettings));
+      setPinsText((result.settings?.supportedPinCodes || []).join("\n"));
+    }).catch(err => {
+      if (active) setError(err.message || "Unable to load delivery settings");
+    }).finally(() => { if (active) setLoading(false); });
+    return () => { active = false; };
+  }, []);
+
+  function change(event) {
+    const { name, type, checked, value } = event.target;
+    setSettings(current => ({ ...current, [name]: type === "checkbox" ? checked : value }));
+    if (name === "serviceLatitude" || name === "serviceLongitude") setZeroConfirmed(false);
+  }
+
+  async function submit(event) {
+    event.preventDefault();
+    if (zeroCoordinates && !zeroConfirmed) {
+      setError("Confirm that the 0,0 service-point coordinates are intentional.");
+      return;
+    }
+    setError("");
+    setNotice("");
+    setSaving(true);
+    const pins = pinsText.split(/[\s,;]+/).filter(Boolean);
+    const body = {
+      deliveryEnabled: settings.deliveryEnabled,
+      pickupEnabled: settings.pickupEnabled,
+      coverageMode: settings.deliveryEnabled ? settings.coverageMode : null,
+      radiusMeters: settings.deliveryEnabled && settings.coverageMode === "radius" ? Number(settings.radiusMeters) : null,
+      supportedPinCodes: settings.deliveryEnabled && settings.coverageMode === "pincode" ? pins : [],
+      serviceLatitude: settings.serviceLatitude === "" ? null : Number(settings.serviceLatitude),
+      serviceLongitude: settings.serviceLongitude === "" ? null : Number(settings.serviceLongitude),
+      preparationMinMinutes: Number(settings.preparationMinMinutes),
+      preparationMaxMinutes: Number(settings.preparationMaxMinutes),
+      pickupAddress: settings.pickupAddress,
+      pickupInstructions: settings.pickupInstructions,
+      deliveryLocationConsent: settings.deliveryLocationConsent,
+    };
+    try {
+      const result = await saveFarmerDeliverySettings(body);
+      setSettings(current => ({ ...current, ...result.settings }));
+      setNotice("Delivery settings saved.");
+    } catch (err) {
+      setError(err.message || "Unable to save delivery settings");
+    } finally { setSaving(false); }
+  }
+
+  const zeroCoordinates = settings.serviceLatitude !== "" && settings.serviceLongitude !== ""
+    && Number(settings.serviceLatitude) === 0 && Number(settings.serviceLongitude) === 0;
+
+  return <section className="tracking-section farmer-delivery-settings">
+    <h2>Delivery and pickup settings</h2>
+    <p>These private settings are used only to validate checkout and share the destination with your assigned orders. Existing farmers remain unconfigured until they save settings.</p>
+    {loading ? <p className="page-state" role="status">Loading delivery settings…</p> : <form onSubmit={submit}>
+      <label><input type="checkbox" name="deliveryEnabled" checked={settings.deliveryEnabled} onChange={change} /> Offer delivery</label>
+      <label><input type="checkbox" name="pickupEnabled" checked={settings.pickupEnabled} onChange={change} /> Offer customer pickup</label>
+      {settings.deliveryEnabled && <>
+        <label>Coverage method<select name="coverageMode" value={settings.coverageMode} onChange={change}>
+          <option value="radius">Service radius</option><option value="pincode">Supported PIN codes</option>
+        </select></label>
+        {settings.coverageMode === "radius" ? <>
+          <label>Service radius (metres)<input type="number" min="1" max="500000" step="1" name="radiusMeters" value={settings.radiusMeters} onChange={change} required /></label>
+          <label>Private service-point latitude<input type="number" min="-90" max="90" step="any" name="serviceLatitude" value={settings.serviceLatitude} onChange={change} required /></label>
+          <label>Private service-point longitude<input type="number" min="-180" max="180" step="any" name="serviceLongitude" value={settings.serviceLongitude} onChange={change} required /></label>
+        </> : <>
+          <label>Supported six-digit PIN codes<textarea name="supportedPinCodes" value={pinsText} onChange={event => setPinsText(event.target.value)} placeholder="Enter PIN codes separated by lines or spaces" required /></label>
+          <p className="muted">A private service point is optional for PIN coverage. Distance and ETA remain unavailable unless both locations are known.</p>
+          <label>Optional private service-point latitude<input type="number" min="-90" max="90" step="any" name="serviceLatitude" value={settings.serviceLatitude} onChange={change} /></label>
+          <label>Optional private service-point longitude<input type="number" min="-180" max="180" step="any" name="serviceLongitude" value={settings.serviceLongitude} onChange={change} /></label>
+        </>}
+      </>}
+      {zeroCoordinates && <div className="state-warning">
+        <p>The coordinates are 0,0. Confirm these are intentional before saving.</p>
+        <label><input type="checkbox" checked={zeroConfirmed} onChange={event => setZeroConfirmed(event.target.checked)} /> I confirm these coordinates are intentional.</label>
+      </div>}
+      <label>Minimum preparation time (minutes)<input type="number" min="1" max="10080" step="1" name="preparationMinMinutes" value={settings.preparationMinMinutes} onChange={change} required /></label>
+      <label>Maximum preparation time (minutes)<input type="number" min="1" max="10080" step="1" name="preparationMaxMinutes" value={settings.preparationMaxMinutes} onChange={change} required /></label>
+      {settings.pickupEnabled && <>
+        <label>Private pickup location<input maxLength="240" name="pickupAddress" value={settings.pickupAddress} onChange={change} required /></label>
+        <label>Pickup instructions<textarea maxLength="500" name="pickupInstructions" value={settings.pickupInstructions} onChange={change} /></label>
+      </>}
+      <label><input type="checkbox" name="deliveryLocationConsent" checked={settings.deliveryLocationConsent} onChange={change} required />
+        I consent to using this private location to validate delivery coverage and provide order estimates.
+      </label>
+      {error && <p className="state-error" role="alert">{error}</p>}
+      {notice && <p className="state-success" role="status">{notice}</p>}
+      <button className="primary-button" type="submit" disabled={saving || zeroCoordinates && !zeroConfirmed}>{saving ? "Saving…" : "Save delivery settings"}</button>
+    </form>}
+  </section>;
+}

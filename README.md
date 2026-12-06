@@ -7,7 +7,7 @@ A React and Express agricultural marketplace backed by SQLite. M6 adds an expand
 - Frontend: React 19, Vite, React Router, and Recharts (`frontend/src`).
 - Backend: Express 5, bcrypt, jsonwebtoken, and SQLite (`backend`).
 - SQLite schema migrations are versioned in `schema_migrations` and applied transactionally by the backend at startup.
-- Migration 34 adds order tracking; additive migration 35 adds refund idempotency, safe legacy ownership classification, explicit admin assignment audit history and supporting indexes without rewriting migrations 1–34.
+- Migration 34 adds order tracking; additive migration 35 adds refund idempotency, safe legacy ownership classification, explicit admin assignment audit history and supporting indexes. Additive migration 36 adds delivery addresses, farmer delivery profiles and immutable delivery quotes without rewriting migrations 1–35.
 - Products are read from SQLite. Checkout price and totals are calculated by the API. Reviews and order history are associated with database IDs.
 - Product images are validated, re-encoded with `sharp` (metadata removed, orientation applied), stored outside the source tree and served by the API with defensive headers.
 - The frontend uses semantic CSS design tokens for both light and dark themes; theme selection is independent of authentication and is applied before the app renders to prevent a flash of the wrong theme.
@@ -47,6 +47,8 @@ Copy `backend/.env.example` to `backend/.env` and replace the JWT placeholder wi
 | `COOKIE_SECURE` / `SESSION_COOKIE_SAME_SITE` | Refresh/CSRF cookie settings; production requires secure HTTPS cookies. |
 | `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` / `GOOGLE_CALLBACK_URL` | Optional server-side Google OIDC configuration. |
 | `PEXELS_API_KEY` | Optional server-side credential for the official Pexels API. If unset, provider search is disabled while farmer uploads and the catalogue remain available. Never expose it through a `VITE_` variable. |
+| `DELIVERY_LOCATION_ENCRYPTION_KEY` | Dedicated 32-byte hex key for encrypted customer delivery addresses and private farmer delivery locations. Keep distinct from every other key; location persistence fails closed if missing or invalid. |
+| `DELIVERY_ETA_*` | Optional explicit ETA model configuration. All eight values in `production.env.example` must be valid to enable estimates; otherwise the API returns an unavailable estimate. No speed or buffer defaults are assumed. |
 | `FRONTEND_BASE_URL` | Frontend origin used after OAuth callback; defaults to `http://localhost:5173`. |
 | `UPLOAD_DIR` | Private directory for product images; defaults to `~/.farmer-store/uploads`. Production uses a mounted volume. |
 | `UPLOAD_MAX_BYTES_PER_FARMER` | Aggregate stored image bytes allowed per farmer; defaults to `104857600` (100 MiB). |
@@ -84,6 +86,8 @@ The authoritative schema and migration code are in `backend/db.js`. Version 1 re
 To initialize a fresh database, set `DB_FILE` to a new file and start the API. To migrate an existing database, first use SQLite's online backup API or another consistent SQLite backup method and verify the backup. Then start the API with the intended `DB_FILE`; check `PRAGMA integrity_check` and compare table counts afterward. Migration failures roll back their schema transaction and do not trigger automatic destructive repair.
 
 Migration 34 adds the M11 tracking and notification records. See [docs/M11_ORDER_TRACKING.md](docs/M11_ORDER_TRACKING.md) for the order/payment state separation, API authorization, backup-and-upgrade steps, rollback guidance, and limitations. Do not run migration tests against an application database; the M11 migration suite uses disposable SQLite files.
+
+Migration 36 adds M12 delivery data. See [docs/M12_DELIVERY.md](docs/M12_DELIVERY.md) for address encryption, farmer coverage, quote snapshots, ETA configuration, authorization, rollout limitations, and tests.
 
 ## Tests and checks
 
@@ -138,6 +142,7 @@ Theme controls are native, keyboard-operable selects with an accessible name and
 - CORS allow-list, IP-based authentication and public-marketplace read limits, per-user checkout/review/product-write limits and per-farmer upload rate/quota limits, with explicit `TRUST_PROXY` client-IP resolution and bounded process-local limiter storage.
 - Farmer ownership, moderation, inventory, image and resubmission coverage in the backend test suite.
 - Customer account-scoped wishlist and recently viewed pages, accessible search suggestions, admin-curated featured products and a bounded activity-based trending list.
+- Customer-owned encrypted delivery addresses, farmer delivery/pickup settings, server-validated coverage and per-farmer checkout quote snapshots. Approximate straight-line distance and ETA are shown only when explicit model configuration is supplied. Legacy farmers remain `coverage unknown` until configured; production must separately approve and publish the grace-period end date and launch policy.
 
 ## M8 marketplace experience
 

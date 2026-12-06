@@ -5,6 +5,9 @@ const { createWriteLimiter } = require("./writeLimits");
 const { PUBLIC_PRODUCT_PREDICATE } = require("./productVisibility");
 const { loadCartProducts, normalizeCouponCode, quoteCoupon } = require("./couponService");
 const { recordOrderEvent } = require("./orderTrackingService");
+const { buildDeliveryOptions, encryptPickupPayload, quoteModelInputs } = require("./deliveryService");
+const { decryptDeliveryPayload, fingerprintDeliveryPayload } = require("./deliveryLocationCrypto");
+const { validateCoordinatePair } = require("./deliveryModel");
 const {
   ORDER_STATUS,
   PAYMENT_STATUS,
@@ -56,6 +59,7 @@ function decodeOrder(row) {
 }
 function validateAddress(value) {
   if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  if (Object.keys(value).some((key) => !["name", "phone", "street", "city", "pincode", "latitude", "longitude"].includes(key))) return null;
   const address = {};
   for (const key of ["name", "phone", "street", "city", "pincode"]) {
     if (typeof value[key] !== "string") return null;
@@ -66,6 +70,9 @@ function validateAddress(value) {
   if (address.street.length < 3 || address.street.length > 240) return null;
   if (address.city.length < 2 || address.city.length > 100) return null;
   if (!/^[A-Za-z0-9 -]{4,12}$/.test(address.pincode)) return null;
+  const coordinates = validateCoordinatePair(value.latitude, value.longitude);
+  if (!coordinates.valid) return null;
+  if (coordinates.available) address.coordinates = { latitude: coordinates.latitude, longitude: coordinates.longitude };
   return address;
 }
 
@@ -131,8 +138,13 @@ function createOrderRouter({ db, auth, reservationTtlMs, now = () => new Date() 
   });
 
   router.post("/", auth, checkoutWriteLimit, async (req, res) => {
-    const address = validateAddress(req.body?.address);
-    if (!address) return res.status(400).json({ error: "A valid delivery address is required" });
+    const addressId = req.body?.addressId;
+    const inlineAddress = req.body?.address === undefined ? null : validateAddress(req.body.address);
+    if ((addressId !== undefined && (!Number.isSafeInteger(addressId) || addressId < 1))
+      || (addressId !== undefined && req.body.address !== undefined)
+      || (addressId === undefined && !inlineAddress)) return res.status(400).json({ error: "A valid saved or one-off delivery address is required" });
+    const allowedCheckoutKeys = ["address", "addressId", "items", "couponCode", "idempotencyKey", "deliveryChoices"];
+    if (Object.keys(req.body || {}).some((key) => !allowedCheckoutKeys.includes(key))) return res.status(400).json({ error: "Checkout contains unsupported fields" });
     if (hasClientDiscount(req.body)) return res.status(400).json({ error: "Discounts are calculated by the server" });
     const items = parseCheckoutItems(req.body?.items);
     if (!items) return res.status(400).json({ error: "Each order must contain 1–50 unique products with positive whole-number quantities" });
@@ -141,19 +153,87 @@ function createOrderRouter({ db, auth, reservationTtlMs, now = () => new Date() 
       if (typeof rawCouponCode !== "string" || !normalizeCouponCode(rawCouponCode)) return res.status(400).json({ error: "Enter a valid coupon code" });
     }
     const couponCode = rawCouponCode ? normalizeCouponCode(rawCouponCode) : null;
+    const deliveryChoices = req.body?.deliveryChoices ?? null;
+    if (deliveryChoices !== null && (!deliveryChoices || typeof deliveryChoices !== "object" || Array.isArray(deliveryChoices)
+      || Object.keys(deliveryChoices).length > 50
+      || Object.entries(deliveryChoices).some(([productId, method]) => !/^[1-9]\d*$/.test(productId) || !["delivery", "pickup"].includes(method)))) {
+      return res.status(400).json({ error: "Choose delivery or pickup using valid product IDs" });
+    }
+    if (deliveryChoices && Object.keys(deliveryChoices).some((productId) => !items.some((item) => String(item.productId) === productId))) {
+      return res.status(400).json({ error: "Delivery choices must match products in this checkout" });
+    }
     const idempotencyKey = req.get("Idempotency-Key") || req.body?.idempotencyKey || null;
     if (idempotencyKey !== null && (typeof idempotencyKey !== "string" || !/^[A-Za-z0-9_-]{8,100}$/.test(idempotencyKey))) return res.status(400).json({ error: "Invalid idempotency key" });
 
     try {
       const result = await transaction(db, async () => {
+        const idempotentOrder = idempotencyKey
+          ? await get(db, "SELECT * FROM orders WHERE user_id=? AND idempotency_key=?", [req.user.id, idempotencyKey])
+          : null;
+        let address = inlineAddress;
+        if (addressId !== undefined) {
+          const savedAddress = await get(db, `SELECT * FROM customer_delivery_addresses
+            WHERE id=? AND customer_user_id=?`, [addressId, req.user.id]);
+          if (!savedAddress) throw Object.assign(new Error("address_not_found"), { status: 404, publicMessage: "Delivery address not found" });
+          try {
+            const payload = decryptDeliveryPayload({
+              keyVersion: savedAddress.key_version,
+              nonce: savedAddress.encryption_nonce,
+              ciphertext: savedAddress.encrypted_payload,
+              authenticationTag: savedAddress.authentication_tag,
+            }, { purpose: "customer-address" });
+            address = {
+              name: payload.name, phone: payload.phone, street: payload.street, city: payload.city, pincode: payload.pincode,
+              ...(payload.latitude !== null && payload.longitude !== null
+                ? { coordinates: { latitude: payload.latitude, longitude: payload.longitude } }
+                : {}),
+            };
+          } catch (error) {
+            if (error.code === "DELIVERY_LOCATION_KEY_UNAVAILABLE") throw Object.assign(error, { status: 503, publicMessage: "Saved delivery locations are temporarily unavailable" });
+            throw Object.assign(new Error("address_decryption_failed"), { status: 503, publicMessage: "Saved delivery locations are temporarily unavailable" });
+          }
+          if (savedAddress.deleted_at && !idempotentOrder) throw Object.assign(new Error("address_not_found"), { status: 404, publicMessage: "Delivery address not found" });
+          const flatAddress = { ...address, ...(address.coordinates || {}) };
+          delete flatAddress.coordinates;
+          if (!validateAddress(flatAddress)) throw Object.assign(new Error("invalid_saved_address"), { status: 409, publicMessage: "The saved delivery address is invalid. Update it before checkout." });
+        }
+        if (!address) throw Object.assign(new Error("invalid_address"), { status: 400, publicMessage: "A valid delivery address is required" });
+        const addressCoordinates = address.coordinates || null;
+        const addressSnapshot = {
+          name: address.name, phone: address.phone, street: address.street, city: address.city, pincode: address.pincode,
+        };
+        let deliveryFingerprint = null;
+        if (addressCoordinates) {
+          try {
+            deliveryFingerprint = fingerprintDeliveryPayload({
+              coordinates: addressCoordinates,
+              deliveryChoices: items.map(({ productId }) => [String(productId), deliveryChoices?.[String(productId)] || "delivery"])
+                .sort(([a], [b]) => Number(a) - Number(b)),
+            });
+          }
+          catch (error) {
+            if (error.code === "DELIVERY_LOCATION_KEY_UNAVAILABLE") throw Object.assign(error, { status: 503, publicMessage: "Precise delivery locations are temporarily unavailable" });
+            throw error;
+          }
+        }
         if (idempotencyKey) {
-          const existing = await get(db, "SELECT * FROM orders WHERE user_id = ? AND idempotency_key = ?", [req.user.id, idempotencyKey]);
+          const existing = idempotentOrder;
           if (existing) {
             const saved = decodeOrder(existing);
             const sameItems = saved.items.length === items.length && items.every(({ productId, quantity }) => saved.items.some(item => item.productId === productId && item.qty === quantity));
-            const sameAddress = ["name", "phone", "street", "city", "pincode"].every(key => saved.address?.[key] === address[key]);
+            const sameAddress = ["name", "phone", "street", "city", "pincode"].every(key => saved.address?.[key] === addressSnapshot[key]);
             const sameCoupon = (saved.couponCode || null) === couponCode;
-            if (!sameItems || !sameAddress || !sameCoupon) throw Object.assign(new Error("idempotency_conflict"), { status: 409, publicMessage: "This checkout key belongs to a different order attempt. Start a new checkout attempt." });
+            const sameSavedAddress = addressId === undefined ? existing.delivery_address_id === null : Number(existing.delivery_address_id) === addressId;
+            const savedLines = parseJson(existing.items, []);
+            const sameChoices = items.every(({ productId }) => {
+              const prior = savedLines.find((line) => Number(line.productId) === productId);
+              const requested = deliveryChoices?.[String(productId)] || "delivery";
+              return prior && (prior.deliveryMethod || "delivery") === requested;
+            });
+            const sameCoordinates = (existing.delivery_request_fingerprint || null) === deliveryFingerprint;
+            if (!sameItems || !sameAddress || !sameCoupon || !sameSavedAddress || !sameChoices || !sameCoordinates) {
+              throw Object.assign(new Error("idempotency_conflict"), { status: 409, publicMessage: "This checkout key belongs to a different order attempt. Start a new checkout attempt." });
+            }
             return { order: saved, replayed: true };
           }
         }
@@ -169,6 +249,31 @@ function createOrderRouter({ db, auth, reservationTtlMs, now = () => new Date() 
           // self-order from reserving any stock or creating any order row.
           if (p.owner_user_id !== null && Number(p.owner_user_id) === Number(req.user.id)) throw Object.assign(new Error("self_order"), { status: 403, publicMessage: "You cannot order a product that you own" });
           if (Number(p.quantity) < quantity) throw Object.assign(new Error("stock"), { status: 409, publicMessage: `Insufficient stock for ${p.name}` });
+        }
+        let deliveryGroups;
+        try {
+          deliveryGroups = await buildDeliveryOptions(db, {
+            items, products: byId, destination: { ...addressSnapshot, ...(addressCoordinates || {}) },
+            choices: deliveryChoices, requireSelection: true, now: now(),
+          });
+        } catch (error) {
+          if (error.code === "DELIVERY_LOCATION_KEY_UNAVAILABLE") throw Object.assign(error, { status: 503, publicMessage: "Delivery location data is temporarily unavailable" });
+          const status = error.code === "INVALID_COORDINATES" ? 400 : 409;
+          throw Object.assign(error, { status, publicMessage: error.message || "Unable to validate delivery options" });
+        }
+        const selectedByProduct = new Map();
+        for (const group of deliveryGroups) for (const productId of group.productIds) selectedByProduct.set(productId, group.selectedMethod);
+        const normalizedDeliveryChoices = Object.fromEntries([...selectedByProduct.entries()].map(([id, method]) => [String(id), method]));
+        if (addressCoordinates) {
+          try {
+            deliveryFingerprint = fingerprintDeliveryPayload({
+              coordinates: addressCoordinates,
+              deliveryChoices: Object.entries(normalizedDeliveryChoices).sort(([a], [b]) => Number(a) - Number(b)),
+            });
+          } catch (error) {
+            if (error.code === "DELIVERY_LOCATION_KEY_UNAVAILABLE") throw Object.assign(error, { status: 503, publicMessage: "Precise delivery locations are temporarily unavailable" });
+            throw error;
+          }
         }
         const couponQuote = couponCode ? await quoteCoupon(db, { code: couponCode, userId: req.user.id, items, products: byId, now: now() }) : null;
         if (couponQuote && !couponQuote.valid) throw Object.assign(new Error(couponQuote.reason), { status: couponQuote.reason === "limit_reached" || couponQuote.reason === "customer_limit_reached" ? 409 : 400, publicMessage: couponQuote.message });
@@ -190,6 +295,7 @@ function createOrderRouter({ db, auth, reservationTtlMs, now = () => new Date() 
               : null,
             lineSubtotalMinor: pricePaise * quantity,
             lineDiscountMinor: allocations.get(productId) || 0,
+            deliveryMethod: selectedByProduct.get(productId),
           };
         });
         const discountPaise = couponQuote?.discountMinor || 0;
@@ -225,11 +331,33 @@ function createOrderRouter({ db, auth, reservationTtlMs, now = () => new Date() 
           appliedAt: toSqlUtc(createdAt),
         } : null;
         const inserted = await run(db, `INSERT INTO orders(user_id,items,total,status,payment_status,currency,address,idempotency_key,
-          reservation_expires_at,inventory_reserved,legacy,subtotal_minor,discount_minor,payable_minor,coupon_id,coupon_code_snapshot,coupon_snapshot_json)
-          VALUES(?,?,?,?,?,'INR',?,?,?,1,0,?,?,?,?,?,?)`,
+          reservation_expires_at,inventory_reserved,legacy,subtotal_minor,discount_minor,payable_minor,coupon_id,coupon_code_snapshot,coupon_snapshot_json,
+          delivery_address_id,delivery_request_fingerprint)
+          VALUES(?,?,?,?,?,'INR',?,?,?,1,0,?,?,?,?,?,?,?,?)`,
         [req.user.id, JSON.stringify(orderItems), total, ORDER_STATUS.PENDING_PAYMENT, PAYMENT_STATUS.PENDING,
-          JSON.stringify(address), idempotencyKey, expiresAt, totalPaise, discountPaise, payablePaise,
-          couponQuote?.coupon.id ?? null, couponQuote?.coupon.code ?? null, couponSnapshot ? JSON.stringify(couponSnapshot) : null]);
+          JSON.stringify(addressSnapshot), idempotencyKey, expiresAt, totalPaise, discountPaise, payablePaise,
+          couponQuote?.coupon.id ?? null, couponQuote?.coupon.code ?? null, couponSnapshot ? JSON.stringify(couponSnapshot) : null,
+          addressId ?? null, deliveryFingerprint]);
+        for (const group of deliveryGroups) {
+          const inputs = quoteModelInputs(group);
+          const pickup = encryptPickupPayload(group);
+          await run(db, `INSERT INTO order_delivery_quotes
+            (order_id,farmer_user_id,farmer_group_key,selected_method,available_methods_json,coverage_result,
+             distance_meters_rounded,eta_earliest_at,eta_latest_at,eta_earliest_duration_minutes,
+             eta_latest_duration_minutes,preparation_min_minutes,preparation_max_minutes,travel_speed_min_kmh,
+             travel_speed_max_kmh,straight_line_road_factor,delivery_buffer_minutes,display_rounding_minutes,
+             model_version,pickup_payload_ciphertext,pickup_payload_nonce,pickup_payload_tag,key_version,
+             destination_fingerprint,quoted_at)
+            VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+          [inserted.lastID, group.farmerUserId, group.groupKey, group.selectedMethod, JSON.stringify(group.availableMethods),
+            group.coverage, group.selectedMethod === "delivery" ? group.distanceMetersRounded : null,
+            group.eta.available ? group.eta.earliestAt : null, group.eta.available ? group.eta.latestAt : null,
+            group.eta.available ? group.eta.earliestDurationMinutes : null, group.eta.available ? group.eta.latestDurationMinutes : null,
+            inputs.preparationMinMinutes, inputs.preparationMaxMinutes, inputs.travelSpeedMinKmh,
+            inputs.travelSpeedMaxKmh, inputs.straightLineRoadFactor, inputs.deliveryBufferMinutes,
+            inputs.displayRoundingMinutes, inputs.modelVersion, pickup?.ciphertext || null, pickup?.nonce || null,
+            pickup?.authenticationTag || null, pickup?.keyVersion || null, deliveryFingerprint, toSqlUtc(createdAt)]);
+        }
         if (couponQuote) {
           await run(db, "INSERT INTO coupon_redemptions(coupon_id,order_id,customer_user_id,status,reserved_at) VALUES(?,?,?,'reserved',?)",
             [couponQuote.coupon.id, inserted.lastID, req.user.id, toSqlUtc(createdAt)]);

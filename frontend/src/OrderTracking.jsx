@@ -18,6 +18,10 @@ function money(value) {
 }
 
 function eventLabel(event) {
+  if (event.event_type === "delivery_eta_published") return "Approximate delivery window published";
+  if (event.event_type === "delivery_eta_updated") return "Approximate delivery window updated";
+  if (event.event_type === "delivery_exception_opened") return "Delivery exception recorded";
+  if (event.event_type === "delivery_exception_resolved") return "Delivery exception resolved";
   if (event.event_type === "fulfillment_status_changed") {
     return `Fulfillment ${trackingStatusLabel(event.to_status)}`;
   }
@@ -102,7 +106,7 @@ export default function OrderTracking() {
   if (error && !data) return <section className="content-page"><p className="state-error" role="alert">{error}</p><Link to="/orders">Back to orders</Link></section>;
   if (!data || !data.order) return <section className="content-page"><p className="state-error" role="alert">Order details are unavailable.</p></section>;
 
-  const { order, trackingStatus, events = [], fulfillments = [], cancellationRequests = [], refundRequests = [] } = data;
+  const { order, trackingStatus, events = [], fulfillments = [], deliveryQuotes = [], cancellationRequests = [], refundRequests = [] } = data;
   const timeline = orderTimeline(events);
 
   return <main className="content-page tracking-page">
@@ -136,6 +140,17 @@ export default function OrderTracking() {
         <ul className="tracking-items">{fulfillment.items.map((item, index) => <li key={`${item.productId ?? item.name}-${index}`}>
           <span>{item.name} × {item.qty}</span><strong>{money(Number(item.price) * Number(item.qty))}</strong>
         </li>)}</ul>
+        {fulfillment.delivery && <section className="delivery-summary" aria-label="Delivery details">
+          <h4>{fulfillment.delivery.method === "pickup" ? "Pickup" : "Delivery"}</h4>
+          {fulfillment.delivery.method === "delivery" && fulfillment.delivery.distanceMeters !== null
+            && <p>{(fulfillment.delivery.distanceMeters / 1000).toFixed(1)} km straight-line distance; this is not road distance.</p>}
+          {fulfillment.delivery.earliestAt
+            ? <p><strong>Approximate delivery window (not guaranteed):</strong> {formatOrderTimestamp(fulfillment.delivery.earliestAt)} – {formatOrderTimestamp(fulfillment.delivery.latestAt)}</p>
+            : fulfillment.delivery.method === "delivery" && <p className="muted">An estimate is unavailable. Tracking status updates will still appear here.</p>}
+          {fulfillment.delivery.pickupDetails && <address>
+            {fulfillment.delivery.pickupDetails.pickupAddress}<br />{fulfillment.delivery.pickupDetails.pickupInstructions}
+          </address>}
+        </section>}
         {fulfillment.dispatchedAt && <p><strong>Dispatched:</strong> {formatOrderTimestamp(fulfillment.dispatchedAt)}</p>}
         {fulfillment.deliveredAt && <p><strong>Delivered:</strong> {formatOrderTimestamp(fulfillment.deliveredAt)}</p>}
         {order.paymentStatus === "paid" && ["confirmed", "processing", "packed"].includes(fulfillment.status) &&
@@ -157,6 +172,14 @@ export default function OrderTracking() {
               onChange={event => setReasons(current => ({ ...current, [`refund-${fulfillment.id}`]: event.target.value }))} />
             <button type="button" disabled={saving} onClick={() => submit("refund", fulfillment.id)}>Request refund review</button>
           </div>}
+      </article>)}
+      {deliveryQuotes.map((quote, index) => <article className="fulfillment-card" key={`delivery-quote-${index}`}>
+        <h3>{quote.method === "pickup" ? "Selected pickup method" : "Selected delivery method"}</h3>
+        {quote.distanceMeters !== null && <p>{(quote.distanceMeters / 1000).toFixed(1)} km straight-line distance; this is not road distance.</p>}
+        {quote.earliestAt
+          ? <p><strong>Approximate delivery window (not guaranteed):</strong> {formatOrderTimestamp(quote.earliestAt)} – {formatOrderTimestamp(quote.latestAt)}</p>
+          : quote.method === "delivery" && <p className="muted">An estimate is unavailable. No distance or ETA was inferred.</p>}
+        {quote.pickupDetails && <address>{quote.pickupDetails.pickupAddress}<br />{quote.pickupDetails.pickupInstructions}</address>}
       </article>)}
     </section>
 
