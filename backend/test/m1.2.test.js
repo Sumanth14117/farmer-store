@@ -55,7 +55,7 @@ async function bind(db, o, values = {}) {
 
 test("M1.2 migration 22 is additive, repeatable, integrity-safe and persistent after reopen", async (t) => {
   const db = await harness(t);
-  assert.equal((await get(db, "SELECT MAX(version) AS version FROM schema_migrations")).version, 35);
+  assert.equal((await get(db, "SELECT MAX(version) AS version FROM schema_migrations")).version, 36);
   for (const table of ["payment_providers", "payment_event_ingestions", "payment_event_processing_outcomes", "payment_provider_intents", "payment_refund_events", "payment_reconciliations", "inventory_reconciliation_events", "payment_evidence_guard"]) {
     assert.ok((await all(db, "SELECT name FROM sqlite_master WHERE type='table' AND name=?", [table])).length, `${table} exists`);
   }

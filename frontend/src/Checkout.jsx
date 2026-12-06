@@ -1,12 +1,30 @@
 import { useEffect, useMemo, useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { placeOrder, validateCoupon } from "./api";
+import {
+  createCustomerAddress,
+  deleteCustomerAddress,
+  getCustomerAddresses,
+  getDeliveryOptions,
+  placeOrder,
+  updateCustomerAddress,
+  validateCoupon,
+} from "./api";
 import { clearCheckoutAttempt, getOrCreateCheckoutAttempt, isDefinitiveCheckoutFailure } from "./checkoutAttempt";
 
-const emptyAddress = { name: "", phone: "", street: "", city: "", pincode: "" };
+const emptyAddress = { name: "", phone: "", street: "", city: "", pincode: "", latitude: "", longitude: "" };
 export default function Checkout({ cart, setCart }) {
   const navigate = useNavigate();
   const [address, setAddress] = useState(emptyAddress);
+  const [savedAddresses, setSavedAddresses] = useState([]);
+  const [selectedAddressId, setSelectedAddressId] = useState("");
+  const [addressDirty, setAddressDirty] = useState(false);
+  const [defaultAddress, setDefaultAddress] = useState(false);
+  const [addressBookError, setAddressBookError] = useState("");
+  const [addressBusy, setAddressBusy] = useState(false);
+  const [deliveryGroups, setDeliveryGroups] = useState(null);
+  const [deliveryChoices, setDeliveryChoices] = useState({});
+  const [deliveryBusy, setDeliveryBusy] = useState(false);
+  const [zeroConfirmed, setZeroConfirmed] = useState(false);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [couponCode, setCouponCode] = useState("");
@@ -16,11 +34,128 @@ export default function Checkout({ cart, setCart }) {
   const estimate = cart.reduce((sum, item) => sum + Number(item.price || 0) * Number(item.qty || 0), 0);
   const items = useMemo(() => cart.map((item) => ({ productId: Number(item.productId ?? item.id), quantity: Number(item.qty) })), [cart]);
   const cartKey = JSON.stringify(items);
+  const zeroCoordinates = address.latitude !== "" && address.longitude !== ""
+    && Number(address.latitude) === 0 && Number(address.longitude) === 0;
+  const choicesReady = deliveryGroups?.every(group => group.productIds.every(productId => deliveryChoices[productId])) || false;
+  useEffect(() => {
+    let active = true;
+    getCustomerAddresses().then(result => {
+      if (!active) return;
+      const addresses = result.addresses || [];
+      setSavedAddresses(addresses);
+      const preferred = addresses.find(item => item.isDefault) || addresses[0];
+      if (preferred) {
+        setSelectedAddressId(String(preferred.id));
+        setAddress({ ...preferred, latitude: preferred.latitude ?? "", longitude: preferred.longitude ?? "" });
+        setAddressDirty(false);
+      }
+    }).catch(err => {
+      if (active) setAddressBookError(err.message || "Saved addresses are unavailable; you can still enter a one-off address.");
+    });
+    return () => { active = false; };
+  }, []);
   useEffect(() => {
     setCouponQuote(null);
     setCouponError("");
+    setDeliveryGroups(null);
+    setDeliveryChoices({});
   }, [cartKey]);
-  function handleChange(event) { setAddress((current) => ({ ...current, [event.target.name]: event.target.value })); }
+  function handleChange(event) {
+    setAddress((current) => ({ ...current, [event.target.name]: event.target.value }));
+    setAddressDirty(true);
+    setDeliveryGroups(null);
+    setZeroConfirmed(false);
+  }
+  function selectedAddress(event) {
+    const id = event.target.value;
+    setSelectedAddressId(id);
+    setDeliveryGroups(null);
+    setDeliveryChoices({});
+    setAddressDirty(false);
+    setZeroConfirmed(false);
+    const chosen = savedAddresses.find(item => String(item.id) === id);
+    if (chosen) {
+      setAddress({ ...chosen, latitude: chosen.latitude ?? "", longitude: chosen.longitude ?? "" });
+      setDefaultAddress(Boolean(chosen.isDefault));
+    } else {
+      setAddress(emptyAddress);
+      setDefaultAddress(false);
+    }
+  }
+  function addressPayload() {
+    return {
+      name: address.name, phone: address.phone, street: address.street, city: address.city, pincode: address.pincode,
+      ...(address.latitude !== "" ? { latitude: Number(address.latitude) } : {}),
+      ...(address.longitude !== "" ? { longitude: Number(address.longitude) } : {}),
+    };
+  }
+  async function saveAddress() {
+    setAddressBusy(true);
+    setAddressBookError("");
+    try {
+      const payload = { ...addressPayload(), isDefault: defaultAddress };
+      const result = selectedAddressId
+        ? await updateCustomerAddress(Number(selectedAddressId), payload)
+        : await createCustomerAddress(payload);
+      const refreshed = await getCustomerAddresses();
+      setSavedAddresses(refreshed.addresses || []);
+      setSelectedAddressId(String(result.address.id));
+      setAddress({ ...result.address, latitude: result.address.latitude ?? "", longitude: result.address.longitude ?? "" });
+      setAddressDirty(false);
+      setDefaultAddress(Boolean(result.address.isDefault));
+      setDeliveryGroups(null);
+      setAddressBookError("Address saved securely.");
+    } catch (err) {
+      setAddressBookError(err.message || "Unable to save this address.");
+    } finally { setAddressBusy(false); }
+  }
+  async function removeAddress() {
+    if (!selectedAddressId) return;
+    setAddressBusy(true);
+    setAddressBookError("");
+    try {
+      await deleteCustomerAddress(Number(selectedAddressId));
+      const refreshed = await getCustomerAddresses();
+      const addresses = refreshed.addresses || [];
+      setSavedAddresses(addresses);
+      const preferred = addresses.find(item => item.isDefault);
+      setSelectedAddressId(preferred ? String(preferred.id) : "");
+      setAddress(preferred ? { ...preferred, latitude: preferred.latitude ?? "", longitude: preferred.longitude ?? "" } : emptyAddress);
+      setAddressDirty(false);
+      setDeliveryGroups(null);
+      setDeliveryChoices({});
+    } catch (err) {
+      setAddressBookError(err.message || "Unable to delete this address.");
+    } finally { setAddressBusy(false); }
+  }
+  async function checkDeliveryOptions(event) {
+    event.preventDefault();
+    setError("");
+    setDeliveryBusy(true);
+    try {
+      const addressData = addressPayload();
+      const result = await getDeliveryOptions({
+        items,
+        ...(selectedAddressId && !addressDirty ? { addressId: Number(selectedAddressId) } : { address: addressData }),
+      });
+      setDeliveryGroups(result.groups || []);
+      const initialChoices = {};
+      for (const group of result.groups || []) {
+        if (group.selectedMethod) for (const productId of group.productIds) initialChoices[productId] = group.selectedMethod;
+      }
+      setDeliveryChoices(initialChoices);
+    } catch (err) {
+      setError(err.message || "Unable to check delivery options");
+      setDeliveryGroups(null);
+    } finally { setDeliveryBusy(false); }
+  }
+  function chooseMethod(group, method) {
+    setDeliveryChoices(current => {
+      const next = { ...current };
+      for (const productId of group.productIds) next[productId] = method;
+      return next;
+    });
+  }
   async function applyCoupon(event) {
     event.preventDefault();
     setCouponBusy(true); setCouponError(""); setCouponQuote(null);
@@ -39,12 +174,19 @@ export default function Checkout({ cart, setCart }) {
     event.preventDefault(); setError("");
     if (!cart.length) { setError("Your cart is empty."); return; }
     if (items.some((item) => !Number.isSafeInteger(item.productId) || item.productId <= 0)) { setError("Remove outdated saved items and add them again from the catalogue."); return; }
+    if (!deliveryGroups || !choicesReady) { setError("Check delivery options and choose a method for each farmer group."); return; }
+    if (zeroCoordinates && !zeroConfirmed) { setError("Confirm that the 0,0 coordinates are intentional before continuing."); return; }
     let idempotencyKey;
     try { idempotencyKey = getOrCreateCheckoutAttempt(); }
     catch (err) { setError(err.message); return; }
     setBusy(true);
     try {
-      const result = await placeOrder({ items, address, ...(couponQuote ? { couponCode: couponQuote.code } : {}) }, idempotencyKey);
+      const result = await placeOrder({
+        items,
+        ...(selectedAddressId && !addressDirty ? { addressId: Number(selectedAddressId) } : { address: addressPayload() }),
+        deliveryChoices,
+        ...(couponQuote ? { couponCode: couponQuote.code } : {}),
+      }, idempotencyKey);
       clearCheckoutAttempt();
       setCart([]);
       try { localStorage.removeItem("cart"); } catch { /* A confirmed order must still reach its success page. */ }
@@ -58,13 +200,49 @@ export default function Checkout({ cart, setCart }) {
   if (!cart.length) return <section className="content-page"><h1>Checkout</h1><p className="empty-state">Your cart is empty.</p></section>;
   return <section className="content-page checkout-page"><h1>Checkout</h1>
     <form onSubmit={submit}>
+      <label>Saved delivery address<select value={selectedAddressId} onChange={selectedAddress}>
+        <option value="">Enter a one-off address</option>
+        {savedAddresses.map(saved => <option key={saved.id} value={saved.id}>{saved.name} — {saved.street}, {saved.city}{saved.isDefault ? " (default)" : ""}</option>)}
+      </select></label>
       <fieldset className="address-form"><legend>Delivery address</legend>
         <label>Full name<input name="name" autoComplete="name" value={address.name} onChange={handleChange} required maxLength={100} /></label>
         <label>Phone number<input name="phone" autoComplete="tel" inputMode="tel" value={address.phone} onChange={handleChange} required maxLength={20} /></label>
         <label>Street and house number<input name="street" autoComplete="street-address" value={address.street} onChange={handleChange} required maxLength={240} /></label>
         <label>City<input name="city" autoComplete="address-level2" value={address.city} onChange={handleChange} required maxLength={100} /></label>
         <label>Postal code<input name="pincode" autoComplete="postal-code" value={address.pincode} onChange={handleChange} required maxLength={12} /></label>
+        <label>Latitude (optional)<input type="number" step="any" min="-90" max="90" name="latitude" value={address.latitude} onChange={handleChange} /></label>
+        <label>Longitude (optional)<input type="number" step="any" min="-180" max="180" name="longitude" value={address.longitude} onChange={handleChange} /></label>
       </fieldset>
+      {zeroCoordinates && <div className="state-warning">
+        <p>These coordinates are exactly 0,0. Confirm they are intentional; this location can be far from your actual address.</p>
+        <label><input type="checkbox" checked={zeroConfirmed} onChange={event => setZeroConfirmed(event.target.checked)} /> I confirm these coordinates are intentional.</label>
+      </div>}
+      <div className="tracking-actions">
+        <label><input type="checkbox" checked={defaultAddress} onChange={event => setDefaultAddress(event.target.checked)} /> Set as my default address</label>
+        <button type="button" className="secondary-button" disabled={addressBusy} onClick={saveAddress}>
+          {selectedAddressId ? "Save changes to address" : "Save address securely"}
+        </button>
+        {selectedAddressId && <button type="button" className="text-button" disabled={addressBusy} onClick={removeAddress}>Delete saved address</button>}
+      </div>
+      {addressBookError && <p className="muted" role="status">{addressBookError}</p>}
+      <button type="button" className="secondary-button" disabled={deliveryBusy || zeroCoordinates && !zeroConfirmed}
+        onClick={checkDeliveryOptions}>{deliveryBusy ? "Checking delivery…" : "Check delivery and pickup options"}</button>
+      {deliveryGroups && <section className="tracking-section" aria-label="Delivery choices">
+        <h2>Delivery options by farmer</h2>
+        {deliveryGroups.map((group, index) => <fieldset className="address-form" key={`group-${index}`}>
+          <legend>Products: {group.productIds.join(", ")}</legend>
+          {group.legacyUnconfigured && <p className="state-warning">Coverage is unknown for this existing farmer. The legacy delivery path remains available; distance and ETA are not inferred.</p>}
+          {group.coverage === "outside" && <p className="state-warning">This address is outside delivery coverage. Select pickup if offered.</p>}
+          {group.availableMethods.map(method => <label key={method}>
+            <input type="radio" name={`delivery-method-${index}`} checked={group.productIds.every(productId => deliveryChoices[productId] === method)}
+              onChange={() => chooseMethod(group, method)} />
+            {method === "delivery" ? "Delivery" : "Pickup"}
+          </label>)}
+          {group.distanceMeters !== null && <p>{(group.distanceMeters / 1000).toFixed(1)} km straight-line distance; this is not road distance.</p>}
+          {group.eta && <p>Approximate delivery window (not guaranteed): {new Date(group.eta.earliestAt).toLocaleString()} – {new Date(group.eta.latestAt).toLocaleString()}</p>}
+          {!group.eta && group.selectedMethod === "delivery" && <p className="muted">ETA unavailable; no delivery speed or distance was guessed.</p>}
+        </fieldset>)}
+      </section>}
       <section className="coupon-entry" aria-labelledby="coupon-heading">
         <h2 id="coupon-heading">Coupon code</h2>
         <div className="coupon-entry-row"><label htmlFor="checkout-coupon">Enter a coupon code</label><input id="checkout-coupon" value={couponCode} onChange={(event) => { setCouponCode(event.target.value); setCouponQuote(null); setCouponError(""); }} maxLength={40} autoComplete="off" disabled={couponBusy || busy} /><button type="button" className="secondary-button" onClick={applyCoupon} disabled={couponBusy || busy || !couponCode.trim()}>{couponBusy ? "Checking…" : "Apply"}</button>{couponQuote && <button type="button" className="text-button" onClick={removeCoupon} disabled={busy}>Remove</button>}</div>

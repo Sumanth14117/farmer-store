@@ -5,8 +5,10 @@ import {
   rejectFarmerFulfillment,
   reviewFarmerCancellation,
   updateFarmerFulfillment,
+  updateFarmerDeliveryEta,
 } from "./api";
 import { FULFILLMENT_NEXT_STATUSES, formatOrderTimestamp, trackingStatusLabel } from "./orderTrackingModel";
+import FarmerDeliverySettings from "./FarmerDeliverySettings";
 
 function money(value) {
   return `₹${Number(value || 0).toFixed(2)}`;
@@ -17,6 +19,7 @@ export default function FarmerOrders() {
   const [filters, setFilters] = useState({ status: "all", from: "", to: "" });
   const [applied, setApplied] = useState({ status: "all", from: "", to: "" });
   const [decisionReasons, setDecisionReasons] = useState({});
+  const [etaDrafts, setEtaDrafts] = useState({});
   const [loading, setLoading] = useState(true);
   const [savingId, setSavingId] = useState(null);
   const [error, setError] = useState("");
@@ -55,6 +58,7 @@ export default function FarmerOrders() {
   return <section className="content-page farmer-orders">
     <h1>Farmer order management</h1>
     <p>Only items assigned to your farmer account are shown. Customer contact details and payment evidence are not exposed.</p>
+    <FarmerDeliverySettings />
     <form className="order-filter-form" onSubmit={event => { event.preventDefault(); setApplied(filters); }}>
       <label>Status<select value={filters.status} onChange={event => setFilters(current => ({ ...current, status: event.target.value }))}>
         <option value="all">All statuses</option>
@@ -81,6 +85,27 @@ export default function FarmerOrders() {
               <span>{item.name} × {item.qty}</span><strong>{money(Number(item.price) * Number(item.qty))}</strong>
             </li>)}</ul>
             <p className="farmer-delivery-address"><strong>Delivery:</strong> {order.address?.name}, {order.address?.street}, {order.address?.city} {order.address?.pincode}</p>
+            {fulfillment.delivery?.method === "delivery" && <div className="request-review-row">
+              <strong>Delivery estimate</strong>
+              {fulfillment.delivery.distanceMeters !== null && <p>{(fulfillment.delivery.distanceMeters / 1000).toFixed(1)} km straight-line distance (not road distance).</p>}
+              {fulfillment.delivery.earliestAt && <p>Approximate window, not guaranteed: {formatOrderTimestamp(fulfillment.delivery.earliestAt)} – {formatOrderTimestamp(fulfillment.delivery.latestAt)}</p>}
+              {fulfillment.delivery.earliestAt && <div className="tracking-actions">
+                <label>New approximate earliest time<input type="datetime-local" value={etaDrafts[fulfillment.id]?.earliestLocal || ""}
+                  onChange={event => setEtaDrafts(current => ({ ...current, [fulfillment.id]: { ...current[fulfillment.id], earliestLocal: event.target.value } }))} /></label>
+                <label>New approximate latest time<input type="datetime-local" value={etaDrafts[fulfillment.id]?.latestLocal || ""}
+                  onChange={event => setEtaDrafts(current => ({ ...current, [fulfillment.id]: { ...current[fulfillment.id], latestLocal: event.target.value } }))} /></label>
+                <label>Reason for ETA change<input maxLength="500" value={etaDrafts[fulfillment.id]?.reason || ""}
+                  onChange={event => setEtaDrafts(current => ({ ...current, [fulfillment.id]: { ...current[fulfillment.id], reason: event.target.value } }))} /></label>
+                <button type="button" disabled={savingId === fulfillment.id
+                  || !etaDrafts[fulfillment.id]?.earliestLocal || !etaDrafts[fulfillment.id]?.latestLocal
+                  || !etaDrafts[fulfillment.id]?.reason?.trim()}
+                  onClick={() => perform(fulfillment.id, () => updateFarmerDeliveryEta(fulfillment.id, {
+                    earliestAt: new Date(etaDrafts[fulfillment.id].earliestLocal).toISOString(),
+                    latestAt: new Date(etaDrafts[fulfillment.id].latestLocal).toISOString(),
+                    reason: etaDrafts[fulfillment.id].reason.trim(),
+                  }))}>Update approximate ETA</button>
+              </div>}
+            </div>}
             <p className="muted">Farmer fulfillment updated {formatOrderTimestamp(fulfillment.updatedAt)}</p>
             {order.paymentStatus !== "paid" && <p className="state-warning">Fulfillment actions are unavailable until payment is verified.</p>}
             <div className="tracking-actions">
