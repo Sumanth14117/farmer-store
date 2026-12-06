@@ -1,0 +1,187 @@
+import { useCallback, useEffect, useState } from "react";
+import { Link, useParams } from "react-router-dom";
+import {
+  getOrderTracking,
+  requestOrderCancellation,
+  requestOrderRefund,
+} from "./api";
+import {
+  clearRefundIdempotencyKey,
+  formatOrderTimestamp,
+  getRefundIdempotencyKey,
+  orderTimeline,
+  trackingStatusLabel,
+} from "./orderTrackingModel";
+
+function money(value) {
+  return `₹${Number(value || 0).toFixed(2)}`;
+}
+
+function eventLabel(event) {
+  if (event.event_type === "fulfillment_status_changed") {
+    return `Fulfillment ${trackingStatusLabel(event.to_status)}`;
+  }
+  if (event.event_type === "payment_status_changed") {
+    return `Payment ${trackingStatusLabel(event.to_status)}`;
+  }
+  return trackingStatusLabel(event.event_type);
+}
+
+export default function OrderTracking() {
+  const { id } = useParams();
+  const [data, setData] = useState(null);
+  const [loading, setLoading] = useState(true);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
+  const [reasons, setReasons] = useState({});
+  const [refundAmounts, setRefundAmounts] = useState({});
+
+  const load = useCallback(async () => {
+    setLoading(true);
+    setError("");
+    try {
+      setData(await getOrderTracking(id));
+    } catch (err) {
+      setError(err.message || "Unable to load this order");
+    } finally {
+      setLoading(false);
+    }
+  }, [id]);
+
+  useEffect(() => { load(); }, [load]);
+
+  async function submit(action, fulfillmentId) {
+    setSaving(true);
+    setError("");
+    setNotice("");
+    try {
+      if (action === "cancel") {
+        await requestOrderCancellation(id, {
+          fulfillmentId,
+          reason: reasons[`cancel-${fulfillmentId}`] || undefined,
+        });
+        setNotice("Cancellation request submitted.");
+      } else {
+        const amountText = refundAmounts[fulfillmentId];
+        let amountMinor;
+        if (amountText) {
+          const parsed = Number(amountText);
+          if (!Number.isFinite(parsed) || parsed <= 0 || !/^\d+(\.\d{1,2})?$/.test(amountText)) {
+            setError("Enter a valid refund amount with up to two decimal places.");
+            return;
+          }
+          amountMinor = Math.round(parsed * 100);
+        }
+        const requestBody = {
+          fulfillmentId,
+          ...(amountMinor ? { amountMinor } : {}),
+          reason: reasons[`refund-${fulfillmentId}`]?.trim() || undefined,
+        };
+        const pending = await getRefundIdempotencyKey({
+          orderId: id,
+          fulfillmentId,
+          amountMinor: amountMinor ?? null,
+          reason: requestBody.reason || null,
+        });
+        const result = await requestOrderRefund(id, requestBody, pending.key);
+        clearRefundIdempotencyKey(pending.storageKey);
+        setNotice(result.replayed
+          ? "This refund request was already submitted. Its existing review status is shown below."
+          : "Refund request submitted for review. This does not indicate that money has been returned.");
+      }
+      await load();
+    } catch (err) {
+      setError(err.message || "Unable to submit your request");
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  if (loading) return <p className="page-state" role="status">Loading order details…</p>;
+  if (error && !data) return <section className="content-page"><p className="state-error" role="alert">{error}</p><Link to="/orders">Back to orders</Link></section>;
+  if (!data || !data.order) return <section className="content-page"><p className="state-error" role="alert">Order details are unavailable.</p></section>;
+
+  const { order, trackingStatus, events = [], fulfillments = [], cancellationRequests = [], refundRequests = [] } = data;
+  const timeline = orderTimeline(events);
+
+  return <main className="content-page tracking-page">
+    <p className="eyebrow"><Link to="/orders">My orders</Link> / Order #{order.id}</p>
+    <div className="store-heading">
+      <div><h1>Order #{order.id}</h1><p>Placed {formatOrderTimestamp(order.createdAt)}</p></div>
+      <span className="status-pill">{trackingStatusLabel(trackingStatus || order.status)}</span>
+    </div>
+    {notice && <p className="state-success" role="status">{notice}</p>}
+    {error && <p className="state-error" role="alert">{error}</p>}
+
+    <section className="tracking-section" aria-labelledby="tracking-timeline-heading">
+      <h2 id="tracking-timeline-heading">Order timeline</h2>
+      {timeline.length ? <ol className="order-timeline" aria-label="Chronological order events">
+        {timeline.map(event => <li key={event.id}>
+          <span className="timeline-marker" aria-hidden="true" />
+          <div><strong>{eventLabel(event)}</strong><time dateTime={event.created_at?.includes("T") ? event.created_at : `${String(event.created_at || "").replace(" ", "T")}Z`}>{formatOrderTimestamp(event.created_at)}</time>
+            {event.details?.note && <p>{event.details.note}</p>}</div>
+        </li>)}
+      </ol> : <p className="empty-state">No tracking events have been recorded yet.</p>}
+    </section>
+
+    <section className="tracking-section" aria-labelledby="tracking-items-heading">
+      <h2 id="tracking-items-heading">Items and fulfillment</h2>
+      {fulfillments.map(fulfillment => <article className="fulfillment-card" key={fulfillment.id}>
+        <div className="order-heading">
+          <div><h3>Farmer fulfillment</h3>
+            <p>Updated {formatOrderTimestamp(fulfillment.updatedAt)}</p></div>
+          <span className="status-pill">{trackingStatusLabel(fulfillment.status)}</span>
+        </div>
+        <ul className="tracking-items">{fulfillment.items.map((item, index) => <li key={`${item.productId ?? item.name}-${index}`}>
+          <span>{item.name} × {item.qty}</span><strong>{money(Number(item.price) * Number(item.qty))}</strong>
+        </li>)}</ul>
+        {fulfillment.dispatchedAt && <p><strong>Dispatched:</strong> {formatOrderTimestamp(fulfillment.dispatchedAt)}</p>}
+        {fulfillment.deliveredAt && <p><strong>Delivered:</strong> {formatOrderTimestamp(fulfillment.deliveredAt)}</p>}
+        {order.paymentStatus === "paid" && ["confirmed", "processing", "packed"].includes(fulfillment.status) &&
+          !cancellationRequests.some(request => request.fulfillment_id === fulfillment.id && ["pending", "requested", "under_review"].includes(request.status)) &&
+          <div className="tracking-request-form">
+            <label htmlFor={`cancel-reason-${fulfillment.id}`}>Cancellation reason (optional)</label>
+            <textarea id={`cancel-reason-${fulfillment.id}`} maxLength="500" value={reasons[`cancel-${fulfillment.id}`] || ""}
+              onChange={event => setReasons(current => ({ ...current, [`cancel-${fulfillment.id}`]: event.target.value }))} />
+            <button type="button" disabled={saving} onClick={() => submit("cancel", fulfillment.id)}>Request cancellation</button>
+          </div>}
+        {order.paymentStatus === "paid" && ["delivered", "cancelled"].includes(fulfillment.status) &&
+          <div className="tracking-request-form">
+            <label htmlFor={`refund-amount-${fulfillment.id}`}>Refund amount in rupees (optional; blank requests the remaining refundable amount)</label>
+            <input id={`refund-amount-${fulfillment.id}`} type="number" min="0.01" step="0.01"
+              value={refundAmounts[fulfillment.id] || ""}
+              onChange={event => setRefundAmounts(current => ({ ...current, [fulfillment.id]: event.target.value }))} />
+            <label htmlFor={`refund-reason-${fulfillment.id}`}>Refund reason (optional)</label>
+            <textarea id={`refund-reason-${fulfillment.id}`} maxLength="500" value={reasons[`refund-${fulfillment.id}`] || ""}
+              onChange={event => setReasons(current => ({ ...current, [`refund-${fulfillment.id}`]: event.target.value }))} />
+            <button type="button" disabled={saving} onClick={() => submit("refund", fulfillment.id)}>Request refund review</button>
+          </div>}
+      </article>)}
+    </section>
+
+    <section className="tracking-section tracking-details">
+      <div><h2>Payment and total</h2><p>Payment: <strong>{trackingStatusLabel(order.paymentStatus)}</strong></p>
+        <p>Order total: <strong>{money(order.total)}</strong></p>
+        {order.couponCode && <p>Coupon {order.couponCode}: −{money((order.discountMinor || 0) / 100)}</p>}</div>
+      <div><h2>Delivery address</h2><address>{order.address?.name}<br />{order.address?.street}<br />
+        {order.address?.city} {order.address?.pincode}</address></div>
+    </section>
+
+    {(cancellationRequests.length > 0 || refundRequests.length > 0) && <section className="tracking-section">
+      <h2>Cancellation and refund history</h2>
+      {cancellationRequests.map(request => <article className="request-history-row" key={`cancel-${request.id}`}>
+        <strong>Cancellation · {trackingStatusLabel(request.status)}</strong>
+        <span>{formatOrderTimestamp(request.created_at)}</span>
+        {request.reason && <p>Request reason: {request.reason}</p>}
+        {request.decision_reason && <p>Decision: {request.decision_reason}</p>}
+      </article>)}
+      {refundRequests.map(request => <article className="request-history-row" key={`refund-${request.id}`}>
+        <strong>Refund · {trackingStatusLabel(request.status)} · {money(request.amount_minor / 100)}</strong>
+        <span>{formatOrderTimestamp(request.created_at)}</span>
+        <p>Refund status is an administrative/provider record; completion is shown only after verified evidence.</p>
+        {request.reason && <p>Reason: {request.reason}</p>}
+      </article>)}
+    </section>}
+  </main>;
+}

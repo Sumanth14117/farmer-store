@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { apiRequest, initializeSession, setAccessToken, clearAccessToken, getProducts, createProduct, uploadProductImage, moderateProduct, getProductImageBlob } from "../src/api.js";
+import { apiRequest, initializeSession, setAccessToken, clearAccessToken, getProducts, createProduct, uploadProductImage, moderateProduct, getProductImageBlob, getOrderTracking, requestOrderRefund, getFarmerOrders, updateAdminRefundRequest, getNotifications, markNotificationRead, assignAdminLegacyFulfillment } from "../src/api.js";
 import { localProductImage } from "../src/productImages.js";
 import { applyProductSaveFeedback } from "../src/productSaveFeedback.js";
 test("API client keeps access JWT in memory, sends it with credentials, and sets JSON type", async () => {
@@ -55,6 +55,36 @@ test("API client fetches protected image blobs with the in-memory access token",
   } finally {
     clearAccessToken();
     globalThis.fetch = old;
+  }
+});
+
+test("order tracking API wrappers preserve scoped routes, filters, and request payloads", async () => {
+  const oldFetch = globalThis.fetch;
+  const seen = [];
+  globalThis.fetch = async (url, options) => {
+    seen.push({ url: String(url), options });
+    return new Response(JSON.stringify({ ok: true }), { status: 200, headers: { "Content-Type": "application/json" } });
+  };
+  try {
+    await getOrderTracking(17);
+    await requestOrderRefund(17, { fulfillmentId: 31, amountMinor: 1250 }, "refund-api-key-0001");
+    await getFarmerOrders({ status: "packed", from: "2026-04-01" });
+    await updateAdminRefundRequest(9, "under_review", "Checking evidence");
+    await getNotifications();
+    await markNotificationRead(8);
+    await assignAdminLegacyFulfillment(44, { farmerUserId: 6, reason: "Admin assigned active work" });
+
+    assert.match(seen[0].url, /\/order-tracking\/orders\/17$/);
+    assert.equal(JSON.parse(seen[1].options.body).amountMinor, 1250);
+    assert.equal(seen[1].options.headers.get("Idempotency-Key"), "refund-api-key-0001");
+    assert.match(seen[2].url, /\/farmer\/orders\?status=packed&from=2026-04-01$/);
+    assert.equal(seen[3].options.method, "PATCH");
+    assert.equal(JSON.parse(seen[3].options.body).status, "under_review");
+    assert.match(seen[4].url, /\/notifications$/);
+    assert.match(seen[5].url, /\/notifications\/8\/read$/);
+    assert.match(seen[6].url, /\/admin\/order-requests\/fulfillments\/44\/assignment$/);
+  } finally {
+    globalThis.fetch = oldFetch;
   }
 });
 test("API client clears memory token and emits expiry after unauthorized session", async () => {

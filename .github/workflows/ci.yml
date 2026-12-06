@@ -39,6 +39,7 @@ jobs:
       - name: Tests (unit, integration and migrations)
         working-directory: backend
         env:
+          NODE_ENV: test
           M3_TEST_SECURITY_BYPASS: "true"
         run: npm test
       - name: Whitespace check

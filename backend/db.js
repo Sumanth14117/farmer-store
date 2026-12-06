@@ -20,6 +20,9 @@ function run(db, sql, params = []) {
 function all(db, sql, params = []) {
   return new Promise((resolve, reject) => db.all(sql, params, (error, rows) => error ? reject(error) : resolve(rows)));
 }
+function get(db, sql, params = []) {
+  return new Promise((resolve, reject) => db.get(sql, params, (error, row) => error ? reject(error) : resolve(row)));
+}
 
 async function migrateDatabase(db) {
   await run(db, "PRAGMA foreign_keys = ON");
@@ -1831,6 +1834,338 @@ async function migrateDatabase(db) {
           OR COALESCE(NEW.coupon_snapshot_json,'') != COALESCE(OLD.coupon_snapshot_json,'')
         BEGIN SELECT RAISE(ABORT, 'order coupon financial snapshot is immutable'); END`);
       await run(db, "INSERT INTO schema_migrations(version,name) VALUES(33,'coupons-discounts-and-redemption-reservations')");
+    }
+
+    if (!versions.has(34)) {
+      const trackingOrderColumns = new Set((await all(db, "PRAGMA table_info(orders)")).map((row) => row.name));
+      if (!trackingOrderColumns.has("fulfilled_at")) await run(db, "ALTER TABLE orders ADD COLUMN fulfilled_at TEXT");
+      await run(db, `CREATE TABLE IF NOT EXISTS order_fulfillments (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        order_id INTEGER NOT NULL REFERENCES orders(id) ON DELETE RESTRICT,
+        farmer_user_id INTEGER REFERENCES users(id) ON DELETE RESTRICT,
+        status TEXT NOT NULL CHECK (status IN ('confirmed','processing','packed','dispatched','in_transit','out_for_delivery','delivered','cancelled','rejected')),
+        items_snapshot_json TEXT NOT NULL CHECK (json_valid(items_snapshot_json)),
+        accepted_at TEXT,
+        dispatched_at TEXT,
+        delivered_at TEXT,
+        stock_restored_at TEXT,
+        created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+      )`);
+      await run(db, "CREATE UNIQUE INDEX IF NOT EXISTS idx_order_fulfillments_order_farmer ON order_fulfillments(order_id,COALESCE(farmer_user_id,0))");
+      await run(db, "CREATE INDEX IF NOT EXISTS idx_order_fulfillments_farmer_status ON order_fulfillments(farmer_user_id,status,updated_at DESC)");
+      await run(db, `CREATE TABLE IF NOT EXISTS order_status_events (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        event_key TEXT NOT NULL UNIQUE,
+        order_id INTEGER NOT NULL REFERENCES orders(id) ON DELETE RESTRICT,
+        fulfillment_id INTEGER REFERENCES order_fulfillments(id) ON DELETE SET NULL,
+        actor_user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+        actor_role TEXT NOT NULL CHECK (actor_role IN ('customer','farmer','admin','system')),
+        event_type TEXT NOT NULL CHECK (length(event_type) BETWEEN 1 AND 80),
+        from_status TEXT,
+        to_status TEXT,
+        details_json TEXT NOT NULL DEFAULT '{}' CHECK (json_valid(details_json)),
+        created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+      )`);
+      await run(db, "CREATE INDEX IF NOT EXISTS idx_order_status_events_order_created ON order_status_events(order_id,created_at,id)");
+      await run(db, `CREATE TRIGGER IF NOT EXISTS order_status_events_no_update
+        BEFORE UPDATE ON order_status_events BEGIN SELECT RAISE(ABORT,'order status events are append-only'); END`);
+      await run(db, `CREATE TRIGGER IF NOT EXISTS order_status_events_no_delete
+        BEFORE DELETE ON order_status_events BEGIN SELECT RAISE(ABORT,'order status events are append-only'); END`);
+      await run(db, `CREATE TABLE IF NOT EXISTS order_cancellation_requests (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        order_id INTEGER NOT NULL REFERENCES orders(id) ON DELETE RESTRICT,
+        fulfillment_id INTEGER NOT NULL REFERENCES order_fulfillments(id) ON DELETE RESTRICT,
+        customer_user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
+        reason TEXT CHECK (reason IS NULL OR length(reason) <= 500),
+        status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','approved','rejected')),
+        decision_reason TEXT CHECK (decision_reason IS NULL OR length(decision_reason) <= 500),
+        decided_by_user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+        decided_by_role TEXT CHECK (decided_by_role IS NULL OR decided_by_role IN ('farmer','admin')),
+        created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        decided_at TEXT,
+        CHECK ((status='pending' AND decided_at IS NULL AND decided_by_user_id IS NULL AND decided_by_role IS NULL)
+          OR (status IN ('approved','rejected') AND decided_at IS NOT NULL AND decided_by_user_id IS NOT NULL AND decided_by_role IS NOT NULL))
+      )`);
+      await run(db, "CREATE UNIQUE INDEX IF NOT EXISTS idx_order_cancellation_one_pending ON order_cancellation_requests(fulfillment_id) WHERE status='pending'");
+      await run(db, "CREATE INDEX IF NOT EXISTS idx_order_cancellation_order_created ON order_cancellation_requests(order_id,created_at,id)");
+      await run(db, `CREATE TABLE IF NOT EXISTS order_cancellation_events (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        event_key TEXT NOT NULL UNIQUE,
+        request_id INTEGER NOT NULL REFERENCES order_cancellation_requests(id) ON DELETE RESTRICT,
+        actor_user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+        actor_role TEXT NOT NULL CHECK (actor_role IN ('customer','farmer','admin','system')),
+        event_type TEXT NOT NULL CHECK (event_type IN ('requested','approved','rejected')),
+        reason TEXT CHECK (reason IS NULL OR length(reason) <= 500),
+        created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+      )`);
+      await run(db, `CREATE TRIGGER IF NOT EXISTS order_cancellation_events_no_update
+        BEFORE UPDATE ON order_cancellation_events BEGIN SELECT RAISE(ABORT,'cancellation events are append-only'); END`);
+      await run(db, `CREATE TRIGGER IF NOT EXISTS order_cancellation_events_no_delete
+        BEFORE DELETE ON order_cancellation_events BEGIN SELECT RAISE(ABORT,'cancellation events are append-only'); END`);
+      await run(db, `CREATE TABLE IF NOT EXISTS order_refund_requests (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        order_id INTEGER NOT NULL REFERENCES orders(id) ON DELETE RESTRICT,
+        fulfillment_id INTEGER NOT NULL REFERENCES order_fulfillments(id) ON DELETE RESTRICT,
+        requested_by_user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+        source TEXT NOT NULL CHECK (source IN ('customer','cancellation','farmer_rejection')),
+        amount_minor INTEGER NOT NULL CHECK (amount_minor > 0),
+        currency TEXT NOT NULL CHECK (currency GLOB '[A-Z][A-Z][A-Z]'),
+        reason TEXT CHECK (reason IS NULL OR length(reason) <= 500),
+        status TEXT NOT NULL DEFAULT 'requested' CHECK (status IN ('requested','under_review','approved','rejected','processing','completed','failed')),
+        decision_reason TEXT CHECK (decision_reason IS NULL OR length(decision_reason) <= 500),
+        decided_by_user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+        payment_refund_event_id INTEGER UNIQUE REFERENCES payment_refund_events(id) ON DELETE RESTRICT,
+        created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        completed_at TEXT,
+        CHECK ((status='completed' AND payment_refund_event_id IS NOT NULL AND completed_at IS NOT NULL)
+          OR (status!='completed' AND payment_refund_event_id IS NULL AND completed_at IS NULL))
+      )`);
+      await run(db, "CREATE INDEX IF NOT EXISTS idx_order_refund_requests_order_created ON order_refund_requests(order_id,created_at,id)");
+      await run(db, "CREATE INDEX IF NOT EXISTS idx_order_refund_requests_fulfillment ON order_refund_requests(fulfillment_id,status,created_at)");
+      await run(db, "CREATE INDEX IF NOT EXISTS idx_order_refund_requests_status ON order_refund_requests(status,created_at)");
+      await run(db, `CREATE TABLE IF NOT EXISTS order_refund_request_events (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        event_key TEXT NOT NULL UNIQUE,
+        refund_request_id INTEGER NOT NULL REFERENCES order_refund_requests(id) ON DELETE RESTRICT,
+        actor_user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+        actor_role TEXT NOT NULL CHECK (actor_role IN ('customer','farmer','admin','system')),
+        from_status TEXT,
+        to_status TEXT NOT NULL,
+        reason TEXT CHECK (reason IS NULL OR length(reason) <= 500),
+        created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+      )`);
+      await run(db, `CREATE TRIGGER IF NOT EXISTS order_refund_request_events_no_update
+        BEFORE UPDATE ON order_refund_request_events BEGIN SELECT RAISE(ABORT,'refund request events are append-only'); END`);
+      await run(db, `CREATE TRIGGER IF NOT EXISTS order_refund_request_events_no_delete
+        BEFORE DELETE ON order_refund_request_events BEGIN SELECT RAISE(ABORT,'refund request events are append-only'); END`);
+      await run(db, `CREATE TABLE IF NOT EXISTS user_notification_preferences (
+        user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+        in_app_enabled INTEGER NOT NULL DEFAULT 1 CHECK (in_app_enabled IN (0,1)),
+        email_enabled INTEGER NOT NULL DEFAULT 1 CHECK (email_enabled IN (0,1)),
+        updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+      )`);
+      await run(db, `CREATE TABLE IF NOT EXISTS user_notifications (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        order_id INTEGER NOT NULL REFERENCES orders(id) ON DELETE RESTRICT,
+        event_key TEXT NOT NULL,
+        event_type TEXT NOT NULL CHECK (length(event_type) BETWEEN 1 AND 80),
+        title TEXT NOT NULL CHECK (length(title) BETWEEN 1 AND 120),
+        body TEXT NOT NULL CHECK (length(body) BETWEEN 1 AND 300),
+        read_at TEXT,
+        created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        UNIQUE(user_id,event_key)
+      )`);
+      await run(db, "CREATE INDEX IF NOT EXISTS idx_user_notifications_unread ON user_notifications(user_id,read_at,created_at DESC)");
+      await run(db, `CREATE TRIGGER IF NOT EXISTS user_notifications_read_only
+        BEFORE UPDATE ON user_notifications
+        WHEN NEW.id != OLD.id OR NEW.user_id != OLD.user_id OR NEW.order_id != OLD.order_id
+          OR NEW.event_key != OLD.event_key OR NEW.event_type != OLD.event_type
+          OR NEW.title != OLD.title OR NEW.body != OLD.body OR NEW.created_at != OLD.created_at
+          OR OLD.read_at IS NOT NULL OR NEW.read_at IS NULL
+        BEGIN SELECT RAISE(ABORT,'notifications are immutable except for marking them read'); END`);
+      await run(db, `ALTER TABLE payment_event_ingestions ADD COLUMN order_refund_request_id INTEGER REFERENCES order_refund_requests(id) ON DELETE RESTRICT`);
+      await run(db, "CREATE INDEX IF NOT EXISTS idx_payment_ingestions_refund_request ON payment_event_ingestions(order_refund_request_id) WHERE order_refund_request_id IS NOT NULL");
+
+      const priorOrders = await all(db, "SELECT * FROM orders ORDER BY id");
+      for (const order of priorOrders) {
+          await run(db, `INSERT OR IGNORE INTO order_status_events
+            (event_key,order_id,actor_user_id,actor_role,event_type,to_status,details_json,created_at)
+            VALUES(?,?,?,'system','order_placed',?,'{"imported":true}',?)`,
+          [`order:${order.id}:placed`, order.id, order.user_id ?? null, order.status || "pending_payment", order.created_at || new Date().toISOString()]);
+          if (!["paid", "refunded"].includes(order.payment_status) || !["confirmed", "fulfilled"].includes(order.status)) continue;
+          await run(db, `INSERT OR IGNORE INTO order_status_events
+            (event_key,order_id,actor_role,event_type,from_status,to_status,details_json,created_at)
+            VALUES(?,?,'system','order_confirmed','pending_payment','confirmed','{"imported":true}',?)`,
+          [`order:${order.id}:payment-confirmed`, order.id, order.paid_at || order.created_at || new Date().toISOString()]);
+
+          let parsedItems = [];
+          try {
+            const parsed = JSON.parse(order.items || "[]");
+            parsedItems = Array.isArray(parsed) ? parsed : Array.isArray(parsed?.items) ? parsed.items : [];
+          } catch { parsedItems = []; }
+          const groups = new Map();
+          for (const item of parsedItems) {
+            const productId = Number(item?.productId ?? item?.id);
+            const quantity = Number(item?.qty ?? item?.quantity);
+            if (!Number.isSafeInteger(productId) || productId < 1 || !Number.isSafeInteger(quantity) || quantity < 1) continue;
+            let farmerUserId = null;
+            if (Object.hasOwn(item, "farmerUserId")) {
+              const snapshotOwner = Number(item.farmerUserId);
+              farmerUserId = Number.isSafeInteger(snapshotOwner) && snapshotOwner > 0 ? snapshotOwner : null;
+            } else {
+              const product = await get(db, "SELECT owner_user_id FROM products WHERE id=?", [productId]);
+              const ownerId = Number(product?.owner_user_id);
+              farmerUserId = Number.isSafeInteger(ownerId) && ownerId > 0 ? ownerId : null;
+            }
+            const groupKey = farmerUserId === null ? "platform" : `farmer:${farmerUserId}`;
+            if (!groups.has(groupKey)) groups.set(groupKey, { farmerUserId, items: [] });
+            groups.get(groupKey).items.push({ ...item, productId, qty: quantity, farmerUserId });
+          }
+          for (const group of groups.values()) {
+            const status = order.status === "fulfilled" ? "delivered" : "confirmed";
+            const inserted = await run(db, `INSERT INTO order_fulfillments
+              (order_id,farmer_user_id,status,items_snapshot_json,created_at,delivered_at,updated_at)
+              SELECT ?,?,?,?,?,?,? WHERE NOT EXISTS (
+                SELECT 1 FROM order_fulfillments WHERE order_id=? AND COALESCE(farmer_user_id,0)=COALESCE(?,0))`,
+            [order.id, group.farmerUserId, status, JSON.stringify(group.items), order.created_at || new Date().toISOString(),
+              null, order.created_at || new Date().toISOString(), order.id, group.farmerUserId]);
+            if (inserted.changes !== 1) continue;
+            const fulfillment = await get(db, "SELECT id FROM order_fulfillments WHERE order_id=? AND COALESCE(farmer_user_id,0)=COALESCE(?,0)",
+              [order.id, group.farmerUserId]);
+            if (status === "delivered") {
+              await run(db, `INSERT OR IGNORE INTO order_status_events
+                (event_key,order_id,fulfillment_id,actor_role,event_type,from_status,to_status,details_json,created_at)
+                VALUES(?, ?, ?,'system','legacy_fulfilled','confirmed','delivered','{"deliveryTimestampAvailable":false}',CURRENT_TIMESTAMP)`,
+              [`fulfillment:${fulfillment.id}:legacy-delivered`, order.id, fulfillment.id]);
+            } else {
+              await run(db, `INSERT OR IGNORE INTO order_status_events
+                (event_key,order_id,fulfillment_id,actor_role,event_type,to_status,details_json,created_at)
+                VALUES(?, ?, ?,'system','fulfillment_confirmed','confirmed','{"imported":true}',?)`,
+              [`fulfillment:${fulfillment.id}:confirmed`, order.id, fulfillment.id, order.paid_at || order.created_at || new Date().toISOString()]);
+            }
+          }
+      }
+      await run(db, "INSERT INTO schema_migrations(version,name) VALUES(34,'order-tracking-fulfillment-cancellation-refunds-and-notifications')");
+    }
+
+    if (!versions.has(35)) {
+      const fulfillmentColumns = new Set((await all(db, "PRAGMA table_info(order_fulfillments)")).map((row) => row.name));
+      if (!fulfillmentColumns.has("ownership_status")) {
+        await run(db, `ALTER TABLE order_fulfillments ADD COLUMN ownership_status TEXT NOT NULL DEFAULT 'legacy_unassigned'
+          CHECK (ownership_status IN ('verified','platform','legacy_unassigned','admin_assigned'))`);
+      }
+      const refundColumns = new Set((await all(db, "PRAGMA table_info(order_refund_requests)")).map((row) => row.name));
+      if (!refundColumns.has("idempotency_key")) {
+        await run(db, "ALTER TABLE order_refund_requests ADD COLUMN idempotency_key TEXT");
+      }
+      if (!refundColumns.has("idempotency_payload_hash")) {
+        await run(db, "ALTER TABLE order_refund_requests ADD COLUMN idempotency_payload_hash TEXT");
+      }
+
+      await run(db, "DROP INDEX IF EXISTS idx_order_fulfillments_order_farmer");
+      await run(db, `CREATE TABLE IF NOT EXISTS order_fulfillment_assignment_events (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        fulfillment_id INTEGER NOT NULL REFERENCES order_fulfillments(id) ON DELETE RESTRICT,
+        order_id INTEGER NOT NULL REFERENCES orders(id) ON DELETE RESTRICT,
+        from_farmer_user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+        to_farmer_user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
+        actor_user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
+        reason TEXT NOT NULL CHECK (length(reason) BETWEEN 1 AND 500),
+        created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        UNIQUE(fulfillment_id)
+      )`);
+      await run(db, "CREATE INDEX IF NOT EXISTS idx_fulfillment_assignment_order ON order_fulfillment_assignment_events(order_id,created_at,id)");
+      await run(db, `CREATE TRIGGER IF NOT EXISTS fulfillment_assignment_events_no_update
+        BEFORE UPDATE ON order_fulfillment_assignment_events BEGIN SELECT RAISE(ABORT,'fulfillment assignment history is immutable'); END`);
+      await run(db, `CREATE TRIGGER IF NOT EXISTS fulfillment_assignment_events_no_delete
+        BEFORE DELETE ON order_fulfillment_assignment_events BEGIN SELECT RAISE(ABORT,'fulfillment assignment history is immutable'); END`);
+
+      const legacyFulfillments = await all(db, `SELECT f.*,o.items AS order_items
+        FROM order_fulfillments f JOIN orders o ON o.id=f.order_id ORDER BY f.id`);
+      for (const fulfillment of legacyFulfillments) {
+        let orderItems = [];
+        let fulfillmentItems = [];
+        try {
+          const parsed = JSON.parse(fulfillment.order_items || "[]");
+          orderItems = Array.isArray(parsed) ? parsed : Array.isArray(parsed?.items) ? parsed.items : [];
+        } catch { orderItems = []; }
+        try {
+          const parsed = JSON.parse(fulfillment.items_snapshot_json || "[]");
+          fulfillmentItems = Array.isArray(parsed) ? parsed : Array.isArray(parsed?.items) ? parsed.items : [];
+        } catch { fulfillmentItems = []; }
+
+        const ownerEvidence = new Map();
+        for (const item of orderItems) {
+          const productId = Number(item?.productId ?? item?.id);
+          if (!Number.isSafeInteger(productId) || productId < 1) continue;
+          let evidence = { known: false, ownerId: null };
+          if (Object.hasOwn(item, "farmerUserId")) {
+            if (item.farmerUserId === null) evidence = { known: true, ownerId: null };
+            else {
+              const ownerId = Number(item.farmerUserId);
+              if (Number.isSafeInteger(ownerId) && ownerId > 0) evidence = { known: true, ownerId };
+            }
+          }
+          const prior = ownerEvidence.get(productId);
+          if (!prior) ownerEvidence.set(productId, evidence);
+          else if (!prior.known || !evidence.known || prior.ownerId !== evidence.ownerId) {
+            ownerEvidence.set(productId, { known: false, ownerId: null });
+          }
+        }
+
+        const groups = new Map();
+        const addLine = (item) => {
+          const productId = Number(item?.productId ?? item?.id);
+          const evidence = Number.isSafeInteger(productId) ? ownerEvidence.get(productId) : null;
+          const known = Boolean(evidence?.known);
+          const ownerId = known ? evidence.ownerId : null;
+          const ownershipStatus = !known ? "legacy_unassigned" : ownerId === null ? "platform" : "verified";
+          const key = ownershipStatus === "verified" ? `farmer:${ownerId}` : ownershipStatus;
+          if (!groups.has(key)) groups.set(key, { ownerId, ownershipStatus, items: [] });
+          groups.get(key).items.push({ ...item, farmerUserId: ownerId });
+        };
+        fulfillmentItems.forEach(addLine);
+        if (!groups.size) {
+          groups.set("legacy_unassigned", {
+            ownerId: null,
+            ownershipStatus: "legacy_unassigned",
+            items: fulfillmentItems,
+          });
+        }
+
+        const candidates = [...groups.entries()];
+        const keepIndex = candidates.findIndex(([, group]) =>
+          group.ownershipStatus === "verified" && Number(group.ownerId) === Number(fulfillment.farmer_user_id));
+        const platformIndex = candidates.findIndex(([, group]) => group.ownershipStatus === "platform");
+        const ambiguousIndex = candidates.findIndex(([, group]) => group.ownershipStatus === "legacy_unassigned");
+        const selectedIndex = keepIndex >= 0 ? keepIndex : fulfillment.farmer_user_id === null && platformIndex >= 0
+          ? platformIndex : fulfillment.farmer_user_id === null && ambiguousIndex >= 0
+            ? ambiguousIndex : 0;
+        const updateGroup = async (id, group) => run(db, `UPDATE order_fulfillments
+          SET farmer_user_id=?,ownership_status=?,items_snapshot_json=?
+          WHERE id=?`,
+        [group.ownerId, group.ownershipStatus, JSON.stringify(group.items), id]);
+        const [, retained] = candidates[selectedIndex];
+        await updateGroup(fulfillment.id, retained);
+
+        for (let index = 0; index < candidates.length; index += 1) {
+          if (index === selectedIndex) continue;
+          const [, group] = candidates[index];
+          const inserted = await run(db, `INSERT INTO order_fulfillments
+            (order_id,farmer_user_id,status,items_snapshot_json,accepted_at,dispatched_at,delivered_at,
+             stock_restored_at,created_at,updated_at,ownership_status)
+            VALUES(?,?,?,?,?,?,?,?,?,?,?)`,
+          [fulfillment.order_id, group.ownerId, fulfillment.status, JSON.stringify(group.items),
+            fulfillment.accepted_at, fulfillment.dispatched_at, fulfillment.delivered_at,
+            fulfillment.stock_restored_at, fulfillment.created_at, fulfillment.updated_at, group.ownershipStatus]);
+          const copiedEvents = await all(db, `SELECT * FROM order_status_events
+            WHERE fulfillment_id=? ORDER BY created_at,id`, [fulfillment.id]);
+          for (const event of copiedEvents) {
+            await run(db, `INSERT INTO order_status_events
+              (event_key,order_id,fulfillment_id,actor_user_id,actor_role,event_type,from_status,to_status,details_json,created_at)
+              VALUES(?,?,?,?,?,?,?,?,?,?)`,
+            [`fulfillment:${inserted.lastID}:ownership-copy:${event.id}`, event.order_id, inserted.lastID,
+              event.actor_user_id, event.actor_role, event.event_type, event.from_status, event.to_status,
+              event.details_json, event.created_at]);
+          }
+        }
+      }
+
+      await run(db, `CREATE UNIQUE INDEX IF NOT EXISTS idx_order_fulfillments_order_farmer
+        ON order_fulfillments(order_id,farmer_user_id) WHERE farmer_user_id IS NOT NULL`);
+      await run(db, `CREATE UNIQUE INDEX IF NOT EXISTS idx_order_fulfillments_one_platform
+        ON order_fulfillments(order_id) WHERE ownership_status='platform'`);
+      await run(db, "CREATE INDEX IF NOT EXISTS idx_order_fulfillments_ownership_status ON order_fulfillments(ownership_status,updated_at DESC)");
+      await run(db, `CREATE UNIQUE INDEX IF NOT EXISTS idx_order_refund_customer_idempotency
+        ON order_refund_requests(requested_by_user_id,idempotency_key)
+        WHERE source='customer' AND requested_by_user_id IS NOT NULL AND idempotency_key IS NOT NULL`);
+      await run(db, `CREATE INDEX IF NOT EXISTS idx_order_refund_idempotency_key
+        ON order_refund_requests(idempotency_key) WHERE idempotency_key IS NOT NULL`);
+      await run(db, "INSERT INTO schema_migrations(version,name) VALUES(35,'refund-idempotency-and-safe-legacy-ownership')");
     }
 
     await run(db, "COMMIT");
