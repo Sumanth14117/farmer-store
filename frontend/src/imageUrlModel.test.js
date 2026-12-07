@@ -89,6 +89,14 @@ test("active gallery excludes non-public rights states and puts the primary imag
   assert.deepEqual(activeGalleryImages(product).map((image) => image.id), [2, 1]);
 });
 
+test("active gallery admits only legacy-unverified images with a verified demo attribution record", () => {
+  const product = { images: [
+    { id: 1, rights_status: "legacy_unverified" },
+    { id: 2, rights_status: "legacy_unverified", demo_attribution_verified: true },
+  ] };
+  assert.deepEqual(activeGalleryImages(product).map((image) => image.id), [2]);
+});
+
 test("active gallery falls back to the current primary image", () => {
   assert.equal(activeGalleryImages({ primary_image: { url: `/api/product-images/${KEY}` }, images: [] }).length, 1);
   assert.equal(activeGalleryImages({ primary_image: { url: `/api/product-images/${KEY}` }, images: [{ id: 1, superseded: true }] }).length, 1);

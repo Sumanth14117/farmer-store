@@ -282,7 +282,20 @@ async function getPublicCategories(db) {
     WHERE ${PUBLIC_PRODUCT_PREDICATE}
     GROUP BY p.category_id`);
   const countById = new Map(counts.map((row) => [Number(row.category_id), Number(row.count)]));
-  const categoryMap = new Map(rows.map((row) => [row.id, { ...row, product_count: countById.get(Number(row.id)) || 0 }]));
+  // The public product filter includes descendant categories. Aggregate counts the
+  // same way so a top-level chip never claims fewer products than selecting it shows.
+  const parentById = new Map(rows.map((row) => [Number(row.id), row.parent_id === null || row.parent_id === undefined ? null : Number(row.parent_id)]));
+  const aggregateById = new Map();
+  for (const [categoryId, count] of countById) {
+    const seen = new Set();
+    let current = categoryId;
+    while (current !== null && Number.isSafeInteger(current) && parentById.has(current) && !seen.has(current)) {
+      seen.add(current);
+      aggregateById.set(current, (aggregateById.get(current) || 0) + count);
+      current = parentById.get(current);
+    }
+  }
+  const categoryMap = new Map(rows.map((row) => [row.id, { ...row, product_count: aggregateById.get(Number(row.id)) || 0 }]));
   return [...categoryMap.values()];
 }
 

@@ -44,7 +44,9 @@ function createAdminImageSourceRouter({ db, auth, pexelsProvider, rateLimitMaxBu
     const validStatuses = ["", "legacy_unverified", "farmer_attested", "admin_verified", "rejected"];
     if (!validStatuses.includes(status)) return res.status(400).json({ error: "Invalid image rights status" });
     try {
-      const uploadFilter = status ? "WHERE im.rights_status=?" : "";
+      const uploadFilter = status
+        ? "WHERE im.rights_status=? AND NOT EXISTS (SELECT 1 FROM demo_image_attributions dia WHERE dia.product_image_id=im.id)"
+        : "WHERE NOT EXISTS (SELECT 1 FROM demo_image_attributions dia WHERE dia.product_image_id=im.id)";
       const params = status ? [status, limit, offset] : [limit, offset];
       const uploads = await all(db, `SELECT im.id,im.product_id,p.name AS product_name,im.storage_key,im.source_type,
         im.rights_status,im.rights_asserted_by,im.rights_asserted_at,im.rights_reviewed_by,im.rights_reviewed_at,
@@ -85,9 +87,15 @@ function createAdminImageSourceRouter({ db, auth, pexelsProvider, rateLimitMaxBu
       return res.status(400).json({ error: "Verified images require an HTTPS source, a licence name and HTTPS licence information" });
     }
     try {
+      if (await get(db, "SELECT 1 FROM demo_image_attributions WHERE product_image_id=?", [imageId])) {
+        return res.status(409).json({ error: "Imported demo image attribution is managed separately from farmer/admin image-rights review" });
+      }
       const result = await transaction(db, async () => {
         const image = await get(db, "SELECT * FROM product_images WHERE id=?", [imageId]);
         if (!image) return null;
+        if (await get(db, "SELECT 1 FROM demo_image_attributions WHERE product_image_id=?", [imageId])) {
+          throw Object.assign(new Error("demo_attribution_managed_separately"), { code: "DEMO_ATTRIBUTION_MANAGED" });
+        }
         const next = {
           rights_status: body.status,
           rights_source_url: body.source_url === undefined ? image.rights_source_url : sourceUrl || null,
@@ -108,7 +116,10 @@ function createAdminImageSourceRouter({ db, auth, pexelsProvider, rateLimitMaxBu
       });
       if (!result) return res.status(404).json({ error: "Image not found" });
       return res.json({ image: { id: imageId, ...result } });
-    } catch {
+    } catch (error) {
+      if (error.code === "DEMO_ATTRIBUTION_MANAGED") {
+        return res.status(409).json({ error: "Imported demo image attribution is managed separately from farmer/admin image-rights review" });
+      }
       return res.status(500).json({ error: "Unable to save image rights decision" });
     }
   });

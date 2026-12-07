@@ -58,6 +58,7 @@ const {
 } = require("./orderTrackingRoutes");
 const { startReservationExpiryWorker, startPaymentApplicationRetryWorker } = require("./orderLifecycle");
 const { startWorker: startEmailOutboxWorker } = require("./emailOutbox");
+const { publicProductImagePredicate } = require("./imageRights");
 const SRL = require("./securityRateLimit");
 const HASH_LIMITER = require("./passwordResetHashLimiter");
 const AS = require("./authSessions");
@@ -68,7 +69,6 @@ const { acquireInstanceLock } = require("./instanceLock");
 const productImages = require("./productImageStorage");
 const { createPexelsProvider } = require("./pexelsProvider");
 const { PUBLIC_PRODUCT_PREDICATE } = require("./productVisibility");
-const { isPublicImageRightsStatus } = require("./imageRights");
 function parseCookies(req, _res, next) {
   const header = req.headers.cookie || "";
   req.cookies = {};
@@ -285,13 +285,13 @@ function createApp(options = {}) {
     try {
       const image = await new Promise((resolve, reject) => db.get(`SELECT pi.rights_status,p.owner_user_id,
         u.status AS owner_status,u.role AS owner_role,a.status AS application_status,
-        (${PUBLIC_PRODUCT_PREDICATE}) AS is_public
+        ((${PUBLIC_PRODUCT_PREDICATE}) AND ${publicProductImagePredicate("pi")}) AS is_public
         FROM product_images pi JOIN products p ON p.id=pi.product_id
         LEFT JOIN users u ON u.id=p.owner_user_id
         LEFT JOIN farmer_applications a ON a.user_id=u.id
         WHERE pi.storage_key=?`, [req.params.key], (error, row) => error ? reject(error) : resolve(row)));
       if (!image) return res.status(404).json({ error: "Image not found" });
-      const publicAccess = Boolean(image.is_public) && isPublicImageRightsStatus(image.rights_status);
+      const publicAccess = Boolean(image.is_public);
       const ownerAccess = req.user?.id === image.owner_user_id &&
         image.owner_status === "active" && image.owner_role === "farmer" &&
         image.application_status === "approved";

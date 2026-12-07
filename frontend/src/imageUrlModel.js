@@ -60,7 +60,7 @@ export function activeGalleryImages(product) {
   const images = Array.isArray(product?.images) ? product.images : [];
   const current = images.filter((image) => image
     && image.superseded !== true
-    && (!image.rights_status || PUBLIC_RIGHTS_STATUSES.has(image.rights_status)));
+    && (!image.rights_status || PUBLIC_RIGHTS_STATUSES.has(image.rights_status) || image.demo_attribution_verified === true || image.demo_attribution_verified === 1));
   if (current.length) {
     return [...current].sort((left, right) => Number(Boolean(right.is_primary)) - Number(Boolean(left.is_primary))
       || (Number(left.sort_order) || 0) - (Number(right.sort_order) || 0)

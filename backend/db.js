@@ -2305,6 +2305,16 @@ async function migrateDatabase(db) {
       await run(db, "INSERT INTO schema_migrations(version,name) VALUES(36,'delivery-addresses-coverage-quotes-and-exceptions')");
     }
 
+    if (!versions.has(37)) {
+      const productColumns = new Set((await all(db, "PRAGMA table_info(products)")).map((row) => row.name));
+      if (!productColumns.has("catalogue_seed_key")) {
+        await run(db, "ALTER TABLE products ADD COLUMN catalogue_seed_key TEXT");
+      }
+      await run(db, `CREATE UNIQUE INDEX IF NOT EXISTS idx_products_catalogue_seed_key
+        ON products(catalogue_seed_key) WHERE catalogue_seed_key IS NOT NULL`);
+      await run(db, "INSERT INTO schema_migrations(version,name) VALUES(37,'m13-stable-catalogue-import-keys')");
+    }
+
     await run(db, "COMMIT");
   } catch (error) {
     await run(db, "ROLLBACK").catch(() => {});
