@@ -66,6 +66,9 @@ private-artifacts/
 local-uploads/
 frontend/public/images/media_to_upload*
 
+# M13 isolated demo database, downloaded source images and generated uploads
+/backend/data/
+
 # Publication security: local backups and private artifacts
 backups/
 **/backups/
