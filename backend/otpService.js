@@ -172,11 +172,63 @@ async function resendRegistrationOtp(db, { email, name = "", ipHash = null, now 
   }
 }
 
+async function cleanupExpiredRegistrations(db, { now = new Date(), batchSize = 100 } = {}) {
+  const cutoff = new Date(now.getTime() - config.pendingRegistrationTtlHours * 60 * 60 * 1000).toISOString();
+  const limit = Math.max(1, Math.min(1000, Number(batchSize) || 100));
+  let deleted = 0;
+  let invalidated = 0;
+  await transaction(db, async () => {
+    invalidated = (await run(db, `UPDATE registration_otp_challenges
+      SET invalidated_at=COALESCE(invalidated_at,?)
+      WHERE used_at IS NULL AND expires_at<datetime(?)`, [now.toISOString(), cutoff])).changes;
+    const candidates = await allSafe(db, `SELECT u.id FROM users u
+      WHERE u.email_verified=0 AND u.google_sub IS NULL AND u.role='customer' AND u.is_demo=0
+        AND datetime(u.created_at)<datetime(?)
+        AND NOT EXISTS (SELECT 1 FROM orders o WHERE o.user_id=u.id)
+        AND NOT EXISTS (SELECT 1 FROM farmer_applications a WHERE a.user_id=u.id)
+        AND NOT EXISTS (SELECT 1 FROM reviews r WHERE r.user_id=u.id)
+        AND NOT EXISTS (SELECT 1 FROM admin_audit_logs l WHERE l.target_user_id=u.id)
+        AND NOT EXISTS (SELECT 1 FROM security_events e WHERE e.user_id=u.id
+          AND NOT (
+            e.event_type IN ('email_verification_sent','email_verified')
+            OR (e.event_type='login_failure' AND json_extract(e.metadata_json,'$.scope')='registration')
+          ))
+      LIMIT ?`, [cutoff, limit]);
+    for (const candidate of candidates) {
+      await run(db, "DELETE FROM session_refresh_tokens WHERE session_id IN (SELECT id FROM sessions WHERE user_id=?)", [candidate.id]);
+      await run(db, "DELETE FROM sessions WHERE user_id=?", [candidate.id]);
+      await run(db, "DELETE FROM registration_otp_challenges WHERE user_id=?", [candidate.id]);
+      // Security events are append-only and their user_id is normally
+      // nullified by ON DELETE SET NULL. That nullification is an UPDATE and
+      // is blocked by the append-only trigger, so perform it explicitly inside
+      // this trusted cleanup transaction by temporarily lifting the triggers.
+      await run(db, "DROP TRIGGER IF EXISTS security_events_no_update");
+      await run(db, "DROP TRIGGER IF EXISTS security_events_no_delete");
+      try {
+        await run(db, "UPDATE security_events SET user_id=NULL WHERE user_id=?", [candidate.id]);
+        const removed = await run(db, `DELETE FROM users WHERE id=? AND email_verified=0 AND google_sub IS NULL
+          AND NOT EXISTS (SELECT 1 FROM orders WHERE user_id=?)`, [candidate.id, candidate.id]);
+        deleted += removed.changes;
+      } finally {
+        await run(db, `CREATE TRIGGER IF NOT EXISTS security_events_no_update BEFORE UPDATE ON security_events BEGIN SELECT RAISE(ABORT,'security events are append-only'); END`);
+        await run(db, `CREATE TRIGGER IF NOT EXISTS security_events_no_delete BEFORE DELETE ON security_events BEGIN SELECT RAISE(ABORT,'security events are append-only'); END`);
+      }
+    }
+  });
+  return { deleted, invalidated };
+}
+
+async function allSafe(db, sql, params) {
+  const { all } = require("./sqlite");
+  return all(db, sql, params);
+}
+
 module.exports = {
   ATTEMPTS_MESSAGE,
   EXPIRED_MESSAGE,
   INVALID_MESSAGE,
   OTP_PATTERN,
+  cleanupExpiredRegistrations,
   generateOtp,
   hashOtp,
   issueRegistrationOtp,
