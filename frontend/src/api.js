@@ -129,6 +129,16 @@ export const signupUser = b => apiRequest("/auth/signup", {
   auth: false,
   body: json(b)
 });
+export const verifyRegistrationOtp = b => apiRequest("/auth/register/otp/verify", {
+  method: "POST",
+  auth: false,
+  body: json(b)
+});
+export const resendRegistrationOtp = b => apiRequest("/auth/register/otp/resend", {
+  method: "POST",
+  auth: false,
+  body: json(b)
+});
 export const getCurrentUser = () => apiRequest("/auth/me");
 export async function logoutUser() {
   try {

@@ -109,6 +109,10 @@ const DEFAULTS = {
   email_change_account: { max: 5, windowMs: 15 * 60 * 1000 },
   email_change_ip: { max: 20, windowMs: 15 * 60 * 1000 },
   login_failure: { max: 10, windowMs: 15 * 60 * 1000 },
+  otp_request_account: { max: 5, windowMs: 15 * 60 * 1000 },
+  otp_request_ip: { max: 15, windowMs: 15 * 60 * 1000 },
+  otp_verify_account: { max: 10, windowMs: 15 * 60 * 1000 },
+  otp_verify_ip: { max: 30, windowMs: 15 * 60 * 1000 },
 };
 
 // Reuse the established reset environment variables while keeping reset counters

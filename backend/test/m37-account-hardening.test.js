@@ -119,13 +119,20 @@ test("production signup returns one generic no-session response for new and dupl
     cookies: firstCookies,
   });
   assert.equal(first.response.status, 200);
-  assert.deepEqual(first.data, { ok: true, message: "If the address is eligible, check your email to continue." });
+  assert.equal(first.data.ok, true);
+  assert.equal(first.data.otpRequired, true);
+  assert.equal(first.data.email, email);
+  assert.equal(first.data.expiresInSeconds, 600);
+  assert.equal(first.data.resendAfterSeconds, 60);
+  assert.equal(first.data.accessToken, undefined);
+  assert.equal(first.data.user, undefined);
   assert.equal(first.response.headers.get("set-cookie"), null);
   assert.equal(firstCookies.header(), "");
   const created = await get(db, "SELECT id,email_verified FROM users WHERE email=?", [email]);
   assert.ok(created);
   assert.equal(created.email_verified, 0);
-  assert.equal((await get(db, "SELECT COUNT(*) AS n FROM email_verification_tokens WHERE user_id=?", [created.id])).n, 1);
+  assert.equal((await get(db, "SELECT COUNT(*) AS n FROM registration_otp_challenges WHERE user_id=? AND used_at IS NULL", [created.id])).n, 1);
+  assert.equal((await get(db, "SELECT COUNT(*) AS n FROM email_verification_tokens WHERE user_id=?", [created.id])).n, 0);
   const afterOutbox = (await get(db, "SELECT COUNT(*) AS n FROM email_outbox")).n;
   assert.equal(afterOutbox, beforeOutbox + 1);
 

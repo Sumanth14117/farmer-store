@@ -18,7 +18,7 @@ process.env.ENV_FILE = "/tmp/m37-devmailsink-absent.env";
 const EO = require("../emailOutbox");
 
 test("production configuration rejects DevMailSink", () => {
-  assert.throws(() => EO.validateConfig(), /Production email delivery supports only none or resend/i);
+  assert.throws(() => EO.validateConfig(), /Production email delivery supports only none, resend or smtp/i);
   assert.throws(() => EO.createProvider(), /Unsupported production email provider|Test and development email providers require their matching non-production mode/i);
 });
 

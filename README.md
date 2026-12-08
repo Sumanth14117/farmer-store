@@ -49,6 +49,9 @@ Copy `backend/.env.example` to `backend/.env` and replace the JWT placeholder wi
 | `PEXELS_API_KEY` | Optional server-side credential for the official Pexels API. If unset, provider search is disabled while farmer uploads and the catalogue remain available. Never expose it through a `VITE_` variable. |
 | `DELIVERY_LOCATION_ENCRYPTION_KEY` | Dedicated 32-byte hex key for encrypted customer delivery addresses and private farmer delivery locations. Keep distinct from every other key; location persistence fails closed if missing or invalid. |
 | `DELIVERY_ETA_*` | Optional explicit ETA model configuration. All eight values in `production.env.example` must be valid to enable estimates; otherwise the API returns an unavailable estimate. No speed or buffer defaults are assumed. |
+| `EMAIL_PROVIDER` | `none`, `resend`, `smtp`, `dev` or `test`. Production supports `none`, `resend` and `smtp`. |
+| `SMTP_HOST` / `SMTP_PORT` / `SMTP_SECURE` / `SMTP_USER` / `SMTP_PASS` | SMTP delivery settings used when `EMAIL_PROVIDER=smtp`. |
+| `OTP_EXPIRY_MINUTES` / `OTP_MAX_ATTEMPTS` / `OTP_RESEND_COOLDOWN_SECONDS` / `PENDING_REGISTRATION_TTL_HOURS` / `OTP_HASH_SECRET` | M15 registration OTP controls (defaults 10 min, 5 attempts, 60 s, 24 h). |
 | `FRONTEND_BASE_URL` | Frontend origin used after OAuth callback; defaults to `http://localhost:5173`. |
 | `UPLOAD_DIR` | Private directory for product images; defaults to `~/.farmer-store/uploads`. Production uses a mounted volume. |
 | `UPLOAD_MAX_BYTES_PER_FARMER` | Aggregate stored image bytes allowed per farmer; defaults to `104857600` (100 MiB). |
@@ -89,7 +92,7 @@ Migration 34 adds the M11 tracking and notification records. See [docs/M11_ORDER
 
 Migration 36 adds M12 delivery data. See [docs/M12_DELIVERY.md](docs/M12_DELIVERY.md) for address encryption, farmer coverage, quote snapshots, ETA configuration, authorization, rollout limitations, and tests.
 
-Migration 38 adds M14 offer/catalogue links. See [docs/M14_MARKETPLACE.md](docs/M14_MARKETPLACE.md).
+Migration 38 adds M14 offer/catalogue links and M15 OTP registration. See [docs/M14_MARKETPLACE.md](docs/M14_MARKETPLACE.md) and [docs/M15_EMAIL_OTP_REGISTRATION.md](docs/M15_EMAIL_OTP_REGISTRATION.md).
 
 ## Tests and checks
 
@@ -146,6 +149,7 @@ Theme controls are native, keyboard-operable selects with an accessible name and
 - Customer account-scoped wishlist and recently viewed pages, accessible search suggestions, admin-curated featured products and a bounded activity-based trending list.
 - Customer-owned encrypted delivery addresses, farmer delivery/pickup settings, server-validated coverage and per-farmer checkout quote snapshots. Approximate straight-line distance and ETA are shown only when explicit model configuration is supplied. Legacy farmers remain `coverage unknown` until configured; production must separately approve and publish the grace-period end date and launch policy.
 - M14: 11 fictional demo farmers and 120 offers linked to canonical M13 catalogue products, with farmer/location/delivery/rating metadata, sortable/filterable price comparison, `Bangalore`/`Bengaluru` administrative-area alias discovery, and cart revalidation of exact offer price/stock.
+- M15: email/password registration with hashed, expiring, one-time six-digit OTP (resend cooldown, attempt limits, account/IP rate limits, enumeration-safe responses), SMTP delivery support, and OTP entry UI with Google button preserved.
 
 ## M8 marketplace experience
 

@@ -99,6 +99,14 @@ const marketplaceReadGlobalRateLimitMax = boundedInteger("MARKETPLACE_READ_RATE_
 // client-IP traffic. When full, new clients are rejected until expired buckets are pruned.
 const rateLimitMaxBuckets = boundedInteger("RATE_LIMIT_MAX_BUCKETS", 10000, 100, 1000000);
 const emailProviderTimeoutMs = boundedInteger("EMAIL_PROVIDER_TIMEOUT_MS", 10000, 100, 120000);
+// M15 registration OTP controls. Defaults are deliberately short-lived and
+// conservative; every value is environment-configurable and validated at startup.
+const otpExpiryMinutes = boundedInteger("OTP_EXPIRY_MINUTES", 10, 1, 30);
+const otpMaxAttempts = boundedInteger("OTP_MAX_ATTEMPTS", 5, 1, 10);
+const otpResendCooldownSeconds = boundedInteger("OTP_RESEND_COOLDOWN_SECONDS", 60, 15, 900);
+const pendingRegistrationTtlHours = boundedInteger("PENDING_REGISTRATION_TTL_HOURS", 24, 1, 168);
+const otpHashSecret = process.env.OTP_HASH_SECRET || jwtSecret;
+if (otpHashSecret.length < 32) throw new Error("OTP_HASH_SECRET must contain at least 32 characters");
 const reauthTokenCleanupIntervalMs = boundedInteger("REAUTH_TOKEN_CLEANUP_INTERVAL_MS", 60 * 60 * 1000, 60 * 1000, 24 * 60 * 60 * 1000);
 const reauthTokenCleanupBatchSize = boundedInteger("REAUTH_TOKEN_CLEANUP_BATCH_SIZE", 100, 1, 1000);
 const authRateLimitMax = strictBoundedInteger("AUTH_RATE_LIMIT_MAX", 10, 1, 1000000);
@@ -165,6 +173,11 @@ module.exports = Object.freeze({
   marketplaceReadGlobalRateLimitMax,
   rateLimitMaxBuckets,
   emailProviderTimeoutMs,
+  otpExpiryMinutes,
+  otpMaxAttempts,
+  otpResendCooldownSeconds,
+  pendingRegistrationTtlHours,
+  otpHashSecret,
   reauthTokenCleanupIntervalMs,
   reauthTokenCleanupBatchSize,
 });
