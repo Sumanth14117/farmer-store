@@ -30,6 +30,7 @@ import NearbyFarmers from "./NearbyFarmers";
 import ComparePrices from "./ComparePrices";
 import { WishlistPage, RecentlyViewedPage } from "./MarketplaceExperience";
 import { WishlistProvider } from "./WishlistContext";
+import { addCartLine, captureAddSource, flyToCart, validateOfferForCart } from "./cartFeedback";
 const Dashboard = lazy(() => import("./Dashboard"));
 const FarmerAnalytics = lazy(() => import("./FarmerAnalytics"));
 import { AuthProvider } from "./AuthContext.jsx";
@@ -54,12 +55,11 @@ function StoreApp() {
       // Cart state remains usable for this visit when browser storage is unavailable.
     }
   }, [cart]);
-  function addToCart(product) {
-    setCart(current => {
-      const found = current.find(item => Number(item.productId ?? item.id) === Number(product.id));
-      if (found) return current.map(item => Number(item.productId ?? item.id) === Number(product.id) ? { ...item, productId: product.id, qty: (Number(item.qty) || 0) + 1 } : item);
-      return [...current, { productId: product.id, name: product.name, price: product.price, image: product.image, qty: 1 }];
-    });
+  async function addToCart(product, options = {}) {
+    const source = captureAddSource(options.source);
+    const offer = await validateOfferForCart(product);
+    setCart(current => addCartLine(current, offer));
+    flyToCart(source, offer);
   }
   const page = (content, admin = false, allowedRoles) => <ProtectedRoute adminOnly={admin} allowedRoles={allowedRoles}><Shell cart={cart} setCart={setCart}>{content}</Shell></ProtectedRoute>;
   return <Routes><Route path="/" element={<Navigate to="/store" replace />} /><Route path="/login" element={<Login />} /><Route path="/signup" element={<Signup />} />

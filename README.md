@@ -92,7 +92,7 @@ Migration 34 adds the M11 tracking and notification records. See [docs/M11_ORDER
 
 Migration 36 adds M12 delivery data. See [docs/M12_DELIVERY.md](docs/M12_DELIVERY.md) for address encryption, farmer coverage, quote snapshots, ETA configuration, authorization, rollout limitations, and tests.
 
-Migration 38 adds M14 offer/catalogue links and M15 OTP registration. See [docs/M14_MARKETPLACE.md](docs/M14_MARKETPLACE.md) and [docs/M15_EMAIL_OTP_REGISTRATION.md](docs/M15_EMAIL_OTP_REGISTRATION.md).
+Migration 38 adds M14 offer/catalogue links and M15 OTP registration. See [docs/M14_MARKETPLACE.md](docs/M14_MARKETPLACE.md), [docs/M15_EMAIL_OTP_REGISTRATION.md](docs/M15_EMAIL_OTP_REGISTRATION.md) and [docs/M16_CART_ANIMATIONS.md](docs/M16_CART_ANIMATIONS.md).
 
 ## Tests and checks
 
@@ -150,6 +150,7 @@ Theme controls are native, keyboard-operable selects with an accessible name and
 - Customer-owned encrypted delivery addresses, farmer delivery/pickup settings, server-validated coverage and per-farmer checkout quote snapshots. Approximate straight-line distance and ETA are shown only when explicit model configuration is supplied. Legacy farmers remain `coverage unknown` until configured; production must separately approve and publish the grace-period end date and launch policy.
 - M14: 11 fictional demo farmers and 120 offers linked to canonical M13 catalogue products, with farmer/location/delivery/rating metadata, sortable/filterable price comparison, `Bangalore`/`Bengaluru` administrative-area alias discovery, and cart revalidation of exact offer price/stock.
 - M15: email/password registration with hashed, expiring, one-time six-digit OTP (resend cooldown, attempt limits, account/IP rate limits, enumeration-safe responses), SMTP delivery support, and OTP entry UI with Google button preserved.
+- M16: add-to-cart fly animation, badge/button/card feedback, quantity/removal animations, loading/disabled states, and reduced-motion support; animation only after successful backend validation.
 
 ## M8 marketplace experience
 
