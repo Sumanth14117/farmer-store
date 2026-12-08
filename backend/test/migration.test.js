@@ -97,7 +97,7 @@ test("fresh database schema and existing backup migration are repeatable and pre
   assert.equal((await get(fresh, "SELECT COUNT(*) AS count FROM schema_migrations WHERE version = 19")).count, 1);
   assert.ok(await all(fresh, "PRAGMA table_info(payment_events)"));
   assert.equal((await get(fresh, "SELECT COUNT(*) AS count FROM schema_migrations WHERE version = 20")).count, 1);
-  assert.equal((await get(fresh, "SELECT COUNT(*) AS count FROM schema_migrations WHERE version = 37")).count, 1);
+  assert.equal((await get(fresh, "SELECT COUNT(*) AS count FROM schema_migrations WHERE version = 38")).count, 1);
   assert.ok((await all(fresh, "PRAGMA table_info(products)")).some((column) => column.name === "catalogue_seed_key"));
   assert.equal((await all(fresh, "PRAGMA index_list(products)")).some((index) => index.name === "idx_products_catalogue_seed_key" && Number(index.unique) === 1), true);
   assert.ok((await all(fresh, "PRAGMA table_info(products)")).some((column) => column.name === "reserved_quantity"));

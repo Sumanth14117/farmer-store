@@ -113,9 +113,9 @@ SKU catalogue rather than string similarity.
 ## Distance capability
 
 `farmer_applications` has nullable `latitude` / `longitude` columns and the application form
-validates ranges and requires both-or-neither. In the demo database **no farmer has
-coordinates** (`COUNT(*) WHERE latitude IS NOT NULL AND longitude IS NOT NULL = 0`), and the
-demo seeder never writes them.
+validates ranges and requires both-or-neither. The M14 demo database stores coordinates on
+every demo farmer application, but no public discovery route reads them and the seeder does
+not use them for ranking or matching.
 
 Consequences, all enforced in code and tests:
 

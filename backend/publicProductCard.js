@@ -8,7 +8,9 @@ const PUBLIC_CARD_FROM = `products p
   LEFT JOIN demo_image_attributions dia ON dia.product_image_id=im.id AND dia.product_id=im.product_id
   LEFT JOIN provider_images pi ON pi.id=p.primary_external_image_id AND pi.product_id=p.id`;
 const PUBLIC_CARD_COLUMNS = `p.id,p.name,p.description,p.price_minor,p.price,p.unit,p.quantity,c.name AS category,
-  COALESCE(a.farm_name,u.name) AS farmer_name,im.storage_key AS local_storage_key,
+  p.catalogue_product_id,p.offer_seed_key,COALESCE(a.farm_name,u.name) AS farmer_name,a.public_id AS farmer_public_id,
+  a.city_village AS farmer_city,a.district AS farmer_district,a.state AS farmer_state,u.is_demo AS farmer_is_demo,
+  im.storage_key AS local_storage_key,
   im.source_type AS local_source_type,im.rights_status AS local_rights_status,
   im.rights_attribution_text AS local_attribution_text,im.rights_attribution_url AS local_attribution_url,
   im.rights_license_name AS local_license_name,im.rights_license_url AS local_license_url,
@@ -40,7 +42,11 @@ function mapPublicProductCard(row) {
   const image = primary_image?.url || null;
   return { id: row.id, name: row.name, description: row.description || "", price: Number(row.price_minor ?? Math.round(Number(row.price) * 100)) / 100,
     unit: row.unit || "kg", quantity: Number(row.quantity || 0), category: row.category || null,
-    farmer_name: row.farmer_name || null, image, primary_image };
+    farmer_name: row.farmer_name || null, image, primary_image,
+    catalogue_product_id: row.catalogue_product_id ?? null, offer_id: row.id,
+    farmer_public_id: row.farmer_public_id || null,
+    farmer_location: [row.farmer_city, row.farmer_district, row.farmer_state].filter(Boolean).join(", "),
+    farmer_is_demo: Boolean(row.farmer_is_demo) };
 }
 
 module.exports = { PUBLIC_CARD_FROM, PUBLIC_CARD_COLUMNS, mapPublicProductCard };

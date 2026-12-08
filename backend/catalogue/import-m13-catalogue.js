@@ -276,7 +276,7 @@ async function importCatalogue({ args, apply = false, cataloguePath = CATALOGUE_
     try {
       const { get, all } = require("../sqlite");
       const migration = await readOnlyRun(db, "get", "SELECT MAX(version) AS version FROM schema_migrations");
-      if (Number(migration?.version) !== 37) throw new Error("M13 database must be migrated through version 37 before dry-run");
+      if (Number(migration?.version) !== 38) throw new Error("M13 database must be migrated through version 38 before dry-run");
       const categories = await resolveCategories(db, all, products, validateAttributeValues);
       const seedKeys = await all(db, "SELECT catalogue_seed_key FROM products WHERE catalogue_seed_key IS NOT NULL");
       const existing = new Set(seedKeys.map((row) => row.catalogue_seed_key));

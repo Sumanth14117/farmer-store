@@ -34,6 +34,7 @@ const OWNER_IS_PUBLIC_FARMER = `p.owner_user_id IS NOT NULL AND u.status='active
 const PUBLIC_FARMER_WHERE = "a.status='approved' AND a.directory_consent=1 AND u.role='farmer' AND u.status='active'";
 const OFFER_FROM = `products p LEFT JOIN product_categories c ON c.id=p.category_id
   LEFT JOIN users u ON u.id=p.owner_user_id LEFT JOIN farmer_applications a ON a.user_id=u.id
+  LEFT JOIN farmer_delivery_profiles dp ON dp.farmer_user_id=u.id
   LEFT JOIN product_images im ON im.id=p.primary_image_id AND im.product_id=p.id AND ${publicImageRightsPredicate("im.rights_status")}
   LEFT JOIN provider_images pi ON pi.id=p.primary_external_image_id AND pi.product_id=p.id`;
 const OFFER_WHERE = `${VISIBLE_PRODUCT} AND ${OWNER_IS_PUBLIC_FARMER}`;
@@ -46,6 +47,16 @@ function collapseWhitespace(value) {
 
 function normalizeText(value) {
   return normalizeProductSearchText(value);
+}
+
+// Comparison filters use the same administrative-area semantics as discovery: a
+// place name is matched against the farmer application's own city/village, district,
+// state or PIN. Delivery PIN coverage is never used as a farm location.
+function appendAdministrativeLocationFilter(filterSql, filterParams, location) {
+  if (!location) return filterSql;
+  const pattern = likeContains(location);
+  filterParams.push(pattern, pattern, pattern, location);
+  return `${filterSql} AND ((a.city_village LIKE ? ESCAPE '!' OR a.district LIKE ? ESCAPE '!' OR a.state LIKE ? ESCAPE '!') OR a.pincode=?)`;
 }
 
 function normalizeProductName(value) {
@@ -186,6 +197,10 @@ function makeOffer(row) {
     availability: purchasable ? "available" : "unavailable",
     category: row.category_name || null,
     farmer_name: row.farmer_name || null,
+    farmer_location: [row.farmer_city, row.farmer_district, row.farmer_state].filter(Boolean).join(", "),
+    farmer_is_demo: Boolean(row.farmer_is_demo),
+    catalogue_product_id: row.catalogue_product_id ?? null,
+    offer_id: row.id,
     // Opaque public farm identifier so an offer can link to the farm profile without exposing
     // the owner's account id.
     farmer_public_id: row.farmer_public_id || null,
@@ -196,6 +211,15 @@ function makeOffer(row) {
       : null,
     is_cheapest: false,
     price_rank: null,
+    rating_average: row.rating_average == null ? null : Number(row.rating_average),
+    review_count: Number(row.review_count || 0),
+    delivery_available: Number(row.delivery_enabled) === 1,
+    pickup_available: Number(row.pickup_enabled) === 1,
+    preparation_min_minutes: row.preparation_min_minutes == null ? null : Number(row.preparation_min_minutes),
+    preparation_max_minutes: row.preparation_max_minutes == null ? null : Number(row.preparation_max_minutes),
+    // A delivery window depends on the customer's address; comparison never
+    // invents one. Checkout supplies the addressed ETA where configured.
+    eta_available: false,
   };
   // Keep the exact normalised price for ordering without exposing a second, more precise
   // price in the public JSON. Two offers that display the same 2-decimal figure can still
@@ -224,16 +248,33 @@ function compareOffers(a, b) {
 function markCheapest(offers) {
   const ranked = offers.filter((offer) => offer.available);
   if (!ranked.length) return null;
-  const cheapestPrice = offerPrice(ranked[0]);
-  ranked.forEach((offer, index) => {
+  const byPrice = [...ranked].sort(compareOffers);
+  const cheapestPrice = offerPrice(byPrice[0]);
+  byPrice.forEach((offer, index) => {
     offer.price_rank = index + 1;
     offer.is_cheapest = Math.abs(offerPrice(offer) - cheapestPrice) <= PRICE_EPSILON;
   });
-  return ranked[0];
+  return byPrice[0];
 }
 
 function offerIdentity(row) {
+  if (row.catalogue_product_id !== null && row.catalogue_product_id !== undefined) return `catalogue\u0000${row.catalogue_product_id}`;
   return `${normalizeProductName(row.name)}\u0000${row.category_id ?? ""}\u0000${comparisonUnitKey(row.unit)}`;
+}
+
+function sortOffers(offers, mode = "price_asc") {
+  return [...offers].sort((a, b) => {
+    const availability = Number(b.available) - Number(a.available);
+    if (availability) return availability;
+    if (mode === "price_desc") return offerPrice(b) - offerPrice(a) || a.product_id - b.product_id;
+    if (mode === "farmer") return String(a.farmer_name || "").localeCompare(String(b.farmer_name || ""), "en") || offerPrice(a) - offerPrice(b) || a.product_id - b.product_id;
+    if (mode === "delivery_time") {
+      const left = Number.isFinite(a.preparation_max_minutes) ? a.preparation_max_minutes : Infinity;
+      const right = Number.isFinite(b.preparation_max_minutes) ? b.preparation_max_minutes : Infinity;
+      return left - right || offerPrice(a) - offerPrice(b) || a.product_id - b.product_id;
+    }
+    return offerPrice(a) - offerPrice(b) || a.product_id - b.product_id;
+  });
 }
 
 function parseAvailabilityParam(value) {
@@ -413,8 +454,12 @@ function createMarketplaceRouter({ db }) {
   });
 
   async function visibleOffers({ filterSql = "", filterParams = [], availability = "available" } = {}) {
-    const rows = await all(db, `SELECT p.id,p.name,p.price_minor,p.price,p.unit,p.quantity,p.available,p.category_id,c.name AS category_name,
-      p.owner_user_id,a.public_id AS farmer_public_id,COALESCE(NULLIF(a.farm_name,''),u.name) AS farmer_name,im.storage_key AS primary_storage_key,
+    const rows = await all(db, `SELECT p.id,p.name,p.price_minor,p.price,p.unit,p.quantity,p.available,p.category_id,p.catalogue_product_id,c.name AS category_name,
+      p.owner_user_id,a.public_id AS farmer_public_id,a.city_village AS farmer_city,a.district AS farmer_district,a.state AS farmer_state,
+      u.is_demo AS farmer_is_demo,COALESCE(NULLIF(a.farm_name,''),u.name) AS farmer_name,im.storage_key AS primary_storage_key,
+      dp.delivery_enabled,dp.pickup_enabled,dp.preparation_min_minutes,dp.preparation_max_minutes,
+      (SELECT ROUND(AVG(r.rating),1) FROM reviews r WHERE r.product_id=p.id) AS rating_average,
+      (SELECT COUNT(*) FROM reviews r WHERE r.product_id=p.id) AS review_count,
       pi.image_url AS primary_external_image_url
       FROM ${OFFER_FROM}
       WHERE ${availability === "available" ? OFFER_WHERE : LISTED_OFFER_WHERE}${availabilityClause(availability)}${filterSql}
@@ -548,6 +593,11 @@ function createMarketplaceRouter({ db }) {
     if (q.length > 100) return res.status(400).json({ error: "Search must be 100 characters or fewer" });
     const sort = req.query.sort === undefined ? "name" : String(req.query.sort);
     if (!["name", "price_asc"].includes(sort)) return res.status(400).json({ error: "Invalid sort option" });
+    const offerSort = req.query.offerSort === undefined ? "price_asc" : String(req.query.offerSort);
+    if (!["price_asc", "price_desc", "farmer", "delivery_time"].includes(offerSort)) return res.status(400).json({ error: "Invalid offer sort option" });
+    const location = typeof req.query.location === "string" ? req.query.location.trim() : "";
+    const farmer = typeof req.query.farmer === "string" ? req.query.farmer.trim() : "";
+    if (location.length > 100 || farmer.length > 100 || hasControlCharacters(location) || hasControlCharacters(farmer)) return res.status(400).json({ error: "Invalid comparison filter" });
 
     try {
       let filterSql = "";
@@ -558,6 +608,13 @@ function createMarketplaceRouter({ db }) {
         const pattern = likeContains(q);
         filterSql = " AND (p.normalized_name LIKE ? ESCAPE '!' OR c.normalized_name LIKE ? ESCAPE '!')";
         filterParams.push(pattern, pattern);
+      }
+      if (location) {
+        filterSql = appendAdministrativeLocationFilter(filterSql, filterParams, location);
+      }
+      if (farmer) {
+        filterSql += " AND COALESCE(NULLIF(a.farm_name,''),u.name) LIKE ? ESCAPE '!'";
+        filterParams.push(likeContains(farmer));
       }
       const scan = await visibleOffers({ filterSql, filterParams, availability: availability.value });
       const groups = new Map();
@@ -583,9 +640,8 @@ function createMarketplaceRouter({ db }) {
         groups.set(key, group);
       }
       const result = [...groups.values()].map((group) => {
-        group.offers.sort(compareOffers);
         const cheapest = markCheapest(group.offers);
-        const returnedOffers = group.offers.slice(0, MAX_OFFERS_PER_GROUP);
+        const returnedOffers = sortOffers(group.offers, offerSort).slice(0, MAX_OFFERS_PER_GROUP);
         return {
           key: group.key,
           name: group.name,
@@ -620,6 +676,8 @@ function createMarketplaceRouter({ db }) {
         limit: pagination.value.limit,
         offset: pagination.value.offset,
         sort,
+        offer_sort: offerSort,
+        filters: { location: location || null, farmer: farmer || null },
         availability: availability.value,
         query: q || null,
         normalization: "Product names and search text use NFKC normalization, whitespace collapsing and JavaScript locale lowercasing. Original names are preserved; this is not full Unicode caseless matching. Unit prices are normalised only within a physical dimension (mass, volume or count).",
@@ -637,16 +695,21 @@ function createMarketplaceRouter({ db }) {
     if (!Number.isSafeInteger(productId) || productId < 1) return res.status(400).json({ error: "Invalid product ID" });
     const pagination = parsePagination(req.query, 25);
     if (pagination.error) return res.status(400).json({ error: pagination.error });
-    const keys = Object.keys(req.query).filter((key) => !["limit", "offset", "availability"].includes(key));
+    const keys = Object.keys(req.query).filter((key) => !["limit", "offset", "availability", "sort", "location", "farmer"].includes(key));
     if (keys.length) return res.status(400).json({ error: "Unsupported comparison parameter" });
     const availability = parseAvailabilityParam(req.query.availability);
     if (availability.error) return res.status(400).json({ error: availability.error });
+    const offerSort = req.query.sort === undefined ? "price_asc" : String(req.query.sort);
+    if (!["price_asc", "price_desc", "farmer", "delivery_time"].includes(offerSort)) return res.status(400).json({ error: "Invalid sort option" });
+    const location = typeof req.query.location === "string" ? req.query.location.trim() : "";
+    const farmer = typeof req.query.farmer === "string" ? req.query.farmer.trim() : "";
+    if (location.length > 100 || farmer.length > 100 || hasControlCharacters(location) || hasControlCharacters(farmer)) return res.status(400).json({ error: "Invalid comparison filter" });
 
     try {
       // The requested product must itself be a discloseable listing: pending, rejected and
       // archived rows always 404. With the default availability=available an out-of-stock
       // listing also 404s rather than revealing its existence or prices.
-      const base = await get(db, `SELECT p.id,p.name,p.price_minor,p.price,p.unit,p.category_id,c.name AS category_name
+      const base = await get(db, `SELECT p.id,p.name,p.price_minor,p.price,p.unit,p.category_id,p.catalogue_product_id,c.name AS category_name
         FROM ${OFFER_FROM}
         WHERE p.id=? AND ${availability.value === "available" ? OFFER_WHERE : LISTED_OFFER_WHERE}`, [productId]);
       if (!base) return res.status(404).json({ error: "Product not found" });
@@ -656,12 +719,19 @@ function createMarketplaceRouter({ db }) {
       // same product, while an unrelated unit (each, bunch) stays in its own group.
       const categoryId = base.category_id ?? null;
       const baseName = normalizeProductName(base.name);
-      const filterSql = " AND p.category_id IS ? AND p.normalized_name=?";
-      const filterParams = [categoryId, baseName];
+      let filterSql = base.catalogue_product_id == null ? " AND p.category_id IS ? AND p.normalized_name=?" : " AND p.catalogue_product_id=?";
+      const filterParams = base.catalogue_product_id == null ? [categoryId, baseName] : [base.catalogue_product_id];
+      if (location) {
+        filterSql = appendAdministrativeLocationFilter(filterSql, filterParams, location);
+      }
+      if (farmer) {
+        filterSql += " AND COALESCE(NULLIF(a.farm_name,''),u.name) LIKE ? ESCAPE '!'";
+        filterParams.push(likeContains(farmer));
+      }
       const scan = await visibleOffers({ filterSql, filterParams, availability: availability.value });
       const baseIdentity = offerIdentity(base);
       const matchingRows = scan.rows.filter((row) => offerIdentity(row) === baseIdentity);
-      const offers = matchingRows.map(makeOffer).sort(compareOffers);
+      const offers = matchingRows.map(makeOffer);
       const cheapest = markCheapest(offers);
       const farmerCount = new Set(matchingRows.map((row) => row.owner_user_id)).size;
       const total = matchingRows.length;
@@ -683,12 +753,14 @@ function createMarketplaceRouter({ db }) {
           cheapest_stated_price: cheapest?.price ?? null,
           cheapest_stated_unit: cheapest?.unit ?? null,
         },
-        offers: offers.slice(pagination.value.offset, pagination.value.offset + pagination.value.limit),
+        offers: sortOffers(offers, offerSort).slice(pagination.value.offset, pagination.value.offset + pagination.value.limit),
         total,
         total_is_lower_bound: scan.truncated,
         limit: pagination.value.limit,
         offset: pagination.value.offset,
         availability: availability.value,
+        sort: offerSort,
+        filters: { location: location || null, farmer: farmer || null },
         offers_truncated: scan.truncated,
         offer_scan_limit: MAX_VISIBLE_OFFERS,
         matching: "Only identical normalized product names and categories are compared, and only within one physical dimension (mass, volume or count). Stated prices and units are preserved; price_per_base_unit expresses the same offer per kg, litre or each. Unrecognised units are compared only when the unit is identical. Prices, stock and availability come from the database, not the request.",

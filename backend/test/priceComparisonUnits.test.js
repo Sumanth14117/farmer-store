@@ -234,7 +234,7 @@ test("Phase 3 comparison normalises compatible units and honours availability", 
     "/marketplace/products/abc/offers",
     "/marketplace/products/1.5/offers",
     "/marketplace/products/1/offers?availability=sometimes",
-    "/marketplace/products/1/offers?sort=price_asc",
+    "/marketplace/products/1/offers?sort=cheapest",
   ]) {
     assert.equal((await request(url)).response.status, 400, `${url} must be a client error`);
   }

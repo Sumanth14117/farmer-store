@@ -7,7 +7,7 @@ A React and Express agricultural marketplace backed by SQLite. M6 adds an expand
 - Frontend: React 19, Vite, React Router, and Recharts (`frontend/src`).
 - Backend: Express 5, bcrypt, jsonwebtoken, and SQLite (`backend`).
 - SQLite schema migrations are versioned in `schema_migrations` and applied transactionally by the backend at startup.
-- Migration 34 adds order tracking; additive migration 35 adds refund idempotency, safe legacy ownership classification, explicit admin assignment audit history and supporting indexes. Additive migration 36 adds delivery addresses, farmer delivery profiles and immutable delivery quotes without rewriting migrations 1–35.
+- Migration 34 adds order tracking; additive migration 35 adds refund idempotency, safe legacy ownership classification, explicit admin assignment audit history and supporting indexes. Additive migration 36 adds delivery addresses, farmer delivery profiles and immutable delivery quotes without rewriting migrations 1–35. Additive migration 38 links farmer offers to canonical M13 catalogue products and adds registration OTP challenges (M14/M15).
 - Products are read from SQLite. Checkout price and totals are calculated by the API. Reviews and order history are associated with database IDs.
 - Product images are validated, re-encoded with `sharp` (metadata removed, orientation applied), stored outside the source tree and served by the API with defensive headers.
 - The frontend uses semantic CSS design tokens for both light and dark themes; theme selection is independent of authentication and is applied before the app renders to prevent a flash of the wrong theme.
@@ -89,6 +89,8 @@ Migration 34 adds the M11 tracking and notification records. See [docs/M11_ORDER
 
 Migration 36 adds M12 delivery data. See [docs/M12_DELIVERY.md](docs/M12_DELIVERY.md) for address encryption, farmer coverage, quote snapshots, ETA configuration, authorization, rollout limitations, and tests.
 
+Migration 38 adds M14 offer/catalogue links. See [docs/M14_MARKETPLACE.md](docs/M14_MARKETPLACE.md).
+
 ## Tests and checks
 
 ```powershell
@@ -143,6 +145,7 @@ Theme controls are native, keyboard-operable selects with an accessible name and
 - Farmer ownership, moderation, inventory, image and resubmission coverage in the backend test suite.
 - Customer account-scoped wishlist and recently viewed pages, accessible search suggestions, admin-curated featured products and a bounded activity-based trending list.
 - Customer-owned encrypted delivery addresses, farmer delivery/pickup settings, server-validated coverage and per-farmer checkout quote snapshots. Approximate straight-line distance and ETA are shown only when explicit model configuration is supplied. Legacy farmers remain `coverage unknown` until configured; production must separately approve and publish the grace-period end date and launch policy.
+- M14: 10 fictional demo farmers and 110 offers linked to canonical M13 catalogue products, with farmer/location/delivery/rating metadata, sortable/filterable price comparison, and cart revalidation of exact offer price/stock.
 
 ## M8 marketplace experience
 

@@ -170,7 +170,7 @@ test("migration 34 upgrades from version 33, imports paid order state and rolls 
     { productId, name: "Old order pumpkin", price: 10, qty: 1, lineSubtotalMinor: 1000, farmerUserId: currentFarmer.lastID },
   ]);
   await database.migrateDatabase(upgraded);
-  assert.equal((await get(upgraded, "SELECT MAX(version) AS version FROM schema_migrations")).version, 37);
+  assert.equal((await get(upgraded, "SELECT MAX(version) AS version FROM schema_migrations")).version, 38);
   const historical = await get(upgraded, "SELECT status,farmer_user_id,ownership_status FROM order_fulfillments WHERE order_id=?", [historicalOrder.lastID]);
   assert.deepEqual([historical.status, historical.farmer_user_id, historical.ownership_status], ["confirmed", historicalFarmer.lastID, "verified"]);
   const ambiguous = await get(upgraded, "SELECT status,farmer_user_id,ownership_status FROM order_fulfillments WHERE order_id=?", [ambiguousOrder.lastID]);

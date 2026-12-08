@@ -107,7 +107,7 @@ test("migration 36 upgrades from 35, is repeatable, and rolls back an injected f
   const directory = fs.mkdtempSync(path.join(tempRoot, "migration-"));
   const db = database.createDatabase(path.join(directory, "upgrade.sqlite"));
   await db.ready;
-  assert.equal((await get(db, "SELECT MAX(version) AS version FROM schema_migrations")).version, 37);
+  assert.equal((await get(db, "SELECT MAX(version) AS version FROM schema_migrations")).version, 38);
   for (const table of ["customer_delivery_addresses", "farmer_delivery_profiles", "farmer_delivery_pincodes",
     "order_delivery_quotes", "order_delivery_quote_fulfillments", "order_fulfillment_eta", "order_delivery_exceptions"]) {
     assert.ok((await all(db, "SELECT name FROM sqlite_master WHERE type='table' AND name=?", [table])).length, `${table} was created`);
@@ -122,7 +122,7 @@ test("migration 36 upgrades from 35, is repeatable, and rolls back an injected f
       const columns = await all(db, "PRAGMA table_info(orders)");
       if (columns.some((entry) => entry.name === column)) await run(db, `ALTER TABLE orders DROP COLUMN ${column}`);
     }
-    await run(db, "DELETE FROM schema_migrations WHERE version IN (36,37)");
+    await run(db, "DELETE FROM schema_migrations WHERE version IN (36,37,38)");
     await run(db, "PRAGMA foreign_keys=ON");
   };
   try {
