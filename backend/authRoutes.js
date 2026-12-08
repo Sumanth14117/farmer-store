@@ -7,6 +7,7 @@ const { get, run, transaction } = require("./sqlite");
 const S = require("./authSessions");
 const PS = require("./passwordService");
 const EV = require("./emailVerification");
+const OTP = require("./otpService");
 const PR = require("./passwordRecovery");
 const SRL = require("./securityRateLimit");
 const SE = require("./securityEvents");
@@ -129,12 +130,26 @@ function createAuthRouter({ db, secret, auth, rateLimit, googleClient, enumerati
       return res.status(429).json({ error: "Too many signup attempts" });
     }
 
+    // A production signup without a deliverable verification email would create a
+    // pending account that can never be activated. Fail closed before any account
+    // row, OTP challenge or outbox row is written.
+    if (config.isProduction && !EO.isEmailDeliveryConfigured()) {
+      return res.status(503).json({ error: "Email verification is temporarily unavailable. No account was created; try again later." });
+    }
+
     // Production and other real deployments never create a session before the
     // address is verified. Isolated test deployments retain the historic immediate
     // session so the existing deterministic suite can exercise authenticated routes;
     // securityMode forbids a test deployment from being production.
     const allowImmediateSession = securityMode.testSecurityBypass || securityMode.deploymentEnv === "test";
-    const genericSignupBody = { ok: true, message: "If the address is eligible, check your email to continue." };
+    const genericSignupBody = {
+      ok: true,
+      otpRequired: true,
+      email,
+      expiresInSeconds: config.otpExpiryMinutes * 60,
+      resendAfterSeconds: config.otpResendCooldownSeconds,
+      message: "If the address is eligible, enter the verification code sent to your email.",
+    };
 
     let outcome = null;
     try {
@@ -149,21 +164,22 @@ function createAuthRouter({ db, secret, auth, rateLimit, googleClient, enumerati
         const autoVerified = securityMode.testSecurityBypass ? 1 : 0;
         const insert = await run(db, "INSERT INTO users(name,email,password,password_hash,is_admin,role,status,email_verified,email_verified_at) VALUES(?,?,?, ?,0,'customer','active',?,?)", [name, email, hashed, hashed, autoVerified, autoVerified ? new Date().toISOString() : null]);
         const u = { id: insert.lastID, name, email, role: "customer", status: "active", created_at: new Date().toISOString(), password_hash: hashed, email_verified: autoVerified, mfa_enabled: 0 };
-        // Token issuance and outbox enqueue share this transaction. If the required
-        // outbox row cannot be written, remove any token issued for this attempt
-        // and keep the account recoverable through resend-verification rather
-        // than leaving an unusable verification credential behind.
-        try {
-          await EV.sendVerificationEmail(db, { userId: u.id, email, purpose: "signup", frontendBaseUrl: config.frontendBaseUrl, inTransaction: true });
+        // Isolated tests retain the legacy immediate session. Every real
+        // deployment creates an unverified account and sends a single-use OTP.
+        if (!allowImmediateSession) {
+          const issued = await OTP.issueRegistrationOtp(db, { userId: u.id, email, name, ipHash: ipHashReq(req), inTransaction: true });
           await SE.recordSecurityEvent(db, { userId: u.id, eventType: "email_verification_sent", metadata: { purpose: "signup" }, ipHash: ipHashReq(req) });
-        } catch {}
-        outcome = { user: u };
+          outcome = { user: u, otp: issued };
+        } else {
+          await SE.recordSecurityEvent(db, { userId: u.id, eventType: "email_verification_sent", metadata: { purpose: "signup", testBypass: true }, ipHash: ipHashReq(req) });
+          outcome = { user: u };
+        }
       });
     } catch (error) {
       if (error.code === "SQLITE_CONSTRAINT" || error.code?.startsWith("SQLITE_CONSTRAINT_")) {
         outcome = { duplicate: true };
       } else {
-        return res.status(500).json({ error: "Unable to create account" });
+        return res.status(503).json({ error: "Email verification is temporarily unavailable. No account was created; try again later." });
       }
     }
 
@@ -171,7 +187,7 @@ function createAuthRouter({ db, secret, auth, rateLimit, googleClient, enumerati
       // Same work and a bounded delay as a real signup; never distinguish status,
       // body, cookies, or account/session side effects.
       await enumerationDelay(DEFAULT_ENUMERATION_DELAY_MS);
-      if (!allowImmediateSession) return res.status(200).json(genericSignupBody);
+      if (!allowImmediateSession) return res.status(200).json({ ...genericSignupBody, email });
       return res.status(400).json({ error: "Unable to create account" });
     }
 
@@ -231,6 +247,40 @@ function createAuthRouter({ db, secret, auth, rateLimit, googleClient, enumerati
       }
       // reset failed login count
       await run(db, "UPDATE users SET failed_login_count=0 WHERE id=?", [u.id]).catch(()=>{});
+
+      // Password verification succeeded but the address has not been activated.
+      // Send a fresh OTP instead of creating a session. The response is only
+      // reachable after presenting the correct password, so it does not expose
+      // account existence to an anonymous caller.
+      if (!(securityMode.testSecurityBypass || securityMode.deploymentEnv === "test") && Number(u.email_verified) !== 1) {
+        if (!EO.isEmailDeliveryConfigured()) {
+          return res.status(503).json({ error: "Email verification is temporarily unavailable. Try again later." });
+        }
+        const otpLimit = await SRL.admitComposite(db, [
+          { scope: "otp_request_account", key: String(u.id) },
+          { scope: "otp_request_ip", key: ip },
+        ]);
+        if (!otpLimit.allowed) {
+          if (otpLimit.reason === "capacity") return res.status(503).json({ error: "Email verification is temporarily unavailable" });
+          res.set("Retry-After", String(otpLimit.retryAfter));
+          return res.status(429).json({ error: "Too many verification requests. Try again later." });
+        }
+        try {
+          const issued = await OTP.issueRegistrationOtp(db, { userId: u.id, email: u.email, name: u.name, ipHash: ipHashReq(req) });
+          await SE.recordSecurityEvent(db, { userId: u.id, eventType: "email_verification_sent", metadata: { purpose: "login" }, ipHash: ipHashReq(req) });
+          return res.status(403).json({
+            error: "Verify your email address to continue.",
+            code: "email_unverified",
+            otpRequired: true,
+            email: u.email,
+            expiresAt: issued.expiresAt,
+            expiresInSeconds: issued.expiresInSeconds,
+            resendAfterSeconds: issued.resendAfterSeconds,
+          });
+        } catch {
+          return res.status(503).json({ error: "Email verification is temporarily unavailable. Try again later." });
+        }
+      }
 
       // MFA challenge
       if (u.mfa_enabled) {
@@ -466,8 +516,19 @@ function createAuthRouter({ db, secret, auth, rateLimit, googleClient, enumerati
       const created = await transaction(db, async () => {
         let account = await get(db, "SELECT * FROM users WHERE google_sub=?", [p.sub]);
         if (account) return { account };
-        const emailUser = await get(db, "SELECT id FROM users WHERE email=? COLLATE NOCASE", [String(p.email).toLowerCase()]);
-        if (emailUser) return { emailConflict: true };
+        const emailUser = await get(db, "SELECT id,email_verified,google_sub,status FROM users WHERE email=? COLLATE NOCASE", [String(p.email).toLowerCase()]);
+        if (emailUser) {
+          // A pending password registration whose email Google has just verified is
+          // safe to link automatically. A verified password account still requires
+          // the explicit link flow so a Google login can never seize it silently.
+          if (Number(emailUser.email_verified) === 0 && !emailUser.google_sub && emailUser.status === "active") {
+            await run(db, "UPDATE users SET google_sub=?,email_verified=1,email_verified_at=CURRENT_TIMESTAMP WHERE id=? AND email_verified=0 AND google_sub IS NULL", [p.sub, emailUser.id]);
+            await run(db, "UPDATE registration_otp_challenges SET invalidated_at=CURRENT_TIMESTAMP WHERE user_id=? AND used_at IS NULL", [emailUser.id]);
+            account = await get(db, "SELECT * FROM users WHERE id=?", [emailUser.id]);
+            return { account };
+          }
+          return { emailConflict: true };
+        }
         const dummy = await bcrypt.hash(S.random(), 12);
         const insert = await run(db, "INSERT INTO users(name,email,password,password_hash,role,status,google_sub,email_verified,email_verified_at) VALUES(?,?,?,NULL,'customer','active',?,1,CURRENT_TIMESTAMP)", [String(p.name || p.email).slice(0,100), String(p.email).toLowerCase(), dummy, p.sub]);
         account = await get(db, "SELECT * FROM users WHERE id=?", [insert.lastID]);
@@ -504,14 +565,77 @@ function createAuthRouter({ db, secret, auth, rateLimit, googleClient, enumerati
       }
       await S.makeSession(db, u, req, res, secret);
       return res.redirect(`${config.frontendBaseUrl}/auth/callback?google=success`);
-    } catch { return res.redirect(`${config.frontendBaseUrl}/auth/callback?error=google_signin_failed`); }
+   } catch (error) {
+  console.error("[Google OAuth callback failed]", {
+    name: error?.name,
+    code: error?.code,
+    status: error?.response?.status,
+    message: error?.message,
   });
-
+  return res.redirect(`${config.frontendBaseUrl}/auth/callback?error=google_signin_failed`);
+ }
+ });
   router.delete("/google/link", auth, async (req, res) => {
     if (!req.user.google_sub) return res.status(404).json({ error: "No Google account is linked" });
     if (!req.user.password_hash) return res.status(409).json({ error: "Add an email password before unlinking Google" });
     try { await run(db, "UPDATE users SET google_sub=NULL WHERE id=?", [req.user.id]); return res.json({ ok: true }); }
     catch { return res.status(500).json({ error: "Unable to unlink Google account" }); }
+  });
+
+  // ---------- Email OTP registration verification ----------
+  router.post("/register/otp/verify", rateLimit, async (req, res) => {
+    const email = typeof req.body?.email === "string" ? req.body.email.trim().toLowerCase() : "";
+    const code = req.body?.code ?? req.body?.otp;
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || email.length > 254 || typeof code !== "string" || !OTP.OTP_PATTERN.test(code)) {
+      return res.status(400).json({ error: OTP.INVALID_MESSAGE, code: "invalid_otp" });
+    }
+    const ip = req.ip || "unknown";
+    const admission = await SRL.admitComposite(db, [
+      { scope: "otp_verify_account", key: email },
+      { scope: "otp_verify_ip", key: ip },
+    ]);
+    if (!admission.allowed) {
+      if (admission.reason === "capacity") return res.status(503).json({ error: "Unable to verify this code" });
+      res.set("Retry-After", String(admission.retryAfter));
+      return res.status(429).json({ error: "Too many verification attempts. Try again later." });
+    }
+    const result = await OTP.verifyRegistrationOtp(db, { email, otp: code });
+    if (!result.ok) {
+      await SE.recordSecurityEvent(db, { eventType: "login_failure", metadata: { reason: "otp_failed", scope: "registration" }, ipHash: ipHashReq(req) }).catch(() => {});
+      return res.status(400).json({ error: result.message, code: result.reason, ...(Number.isInteger(result.attemptsRemaining) ? { attemptsRemaining: result.attemptsRemaining } : {}) });
+    }
+    await SE.recordSecurityEvent(db, { userId: result.user.id, eventType: "email_verified", metadata: { purpose: "signup", method: "otp" }, ipHash: ipHashReq(req) }).catch(() => {});
+    if (result.alreadyVerified) {
+      // An already-verified address never receives a session from this endpoint;
+      // the customer signs in normally so password/MFA policy is always applied.
+      // Do not echo the account state: a valid code is all the client needs.
+      return res.json({ ok: true });
+    }
+    try {
+      return res.json(await S.makeSession(db, result.user, req, res, secret));
+    } catch {
+      return res.status(500).json({ error: "Email verified, but sign-in could not be completed. Sign in normally." });
+    }
+  });
+
+  router.post("/register/otp/resend", rateLimit, async (req, res) => {
+    const email = typeof req.body?.email === "string" ? req.body.email.trim().toLowerCase() : "";
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || email.length > 254) return res.status(400).json({ error: "Enter a valid email address" });
+    if (!EO.isEmailDeliveryConfigured()) {
+      return res.status(503).json({ error: "Email verification is temporarily unavailable. Try again later." });
+    }
+    const ip = req.ip || "unknown";
+    const admission = await SRL.admitComposite(db, [
+      { scope: "otp_request_account", key: email },
+      { scope: "otp_request_ip", key: ip },
+    ]);
+    if (!admission.allowed) {
+      if (admission.reason === "capacity") return res.status(503).json({ error: "Unable to process verification request" });
+      res.set("Retry-After", String(admission.retryAfter));
+      return res.status(429).json({ error: "Too many verification requests. Try again later." });
+    }
+    const result = await OTP.resendRegistrationOtp(db, { email, ipHash: ipHashReq(req) });
+    return res.json({ ok: true, resendAfterSeconds: result.resendAfterSeconds, ...(result.expiresAt ? { expiresAt: result.expiresAt, expiresInSeconds: result.expiresInSeconds } : {}), message: "If an unverified account exists for this address, a new code has been sent." });
   });
 
   // ---------- Email verification ----------

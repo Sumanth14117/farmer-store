@@ -76,7 +76,7 @@ class ResendMailProvider {
           to: msg.to,
           subject: msg.subject,
           text: msg.text,
-          html: `<pre style="white-space:pre-wrap;font-family:inherit">${this._escapeHtml(msg.text || "")}</pre>`,
+          html: msg.html || `<pre style="white-space:pre-wrap;font-family:inherit">${this._escapeHtml(msg.text || "")}</pre>`,
         }),
         signal: controller.signal,
       });
@@ -94,17 +94,73 @@ class ResendMailProvider {
   }
 }
 
+class SmtpMailProvider {
+  constructor({ host, port, secure, user, password, from, timeoutMs = 10000 }) {
+    if (typeof host !== "string" || !host) throw new Error("SMTP_HOST is required");
+    if (!Number.isSafeInteger(port) || port < 1 || port > 65535) throw new Error("SMTP_PORT must be an integer between 1 and 65535");
+    if (typeof secure !== "boolean") throw new Error("SMTP_SECURE must be true or false");
+    if (typeof from !== "string" || !from) throw new Error("EMAIL_FROM is required");
+    if (Boolean(user) !== Boolean(password)) throw new Error("SMTP_USER and SMTP_PASS must be configured together");
+    const nodemailer = require("nodemailer");
+    this.from = from;
+    this.timeoutMs = timeoutMs;
+    this.name = "smtp";
+    this.transporter = nodemailer.createTransport({
+      host,
+      port,
+      secure,
+      ...(user ? { auth: { user, pass: password } } : {}),
+      connectionTimeout: timeoutMs,
+      greetingTimeout: timeoutMs,
+      socketTimeout: timeoutMs,
+      pool: false,
+    });
+  }
+  async send(msg) {
+    const info = await this.transporter.sendMail({
+      from: this.from,
+      to: msg.to,
+      subject: msg.subject,
+      text: msg.text,
+      html: msg.html || undefined,
+    });
+    return { ok: true, provider: "smtp", id: info?.messageId };
+  }
+}
+
+// Production registration depends on email verification. A provider that cannot
+// deliver makes every password registration unusable, so production must configure
+// resend or smtp. Development and test deployments may intentionally use none.
+function isEmailDeliveryConfigured() {
+  const name = (process.env.EMAIL_PROVIDER || "").toLowerCase();
+  if (securityMode.deploymentEnv !== "production") return true;
+  if (name === "resend") return Boolean(process.env.RESEND_API_KEY && process.env.EMAIL_FROM);
+  if (name === "smtp") return Boolean(process.env.SMTP_HOST && process.env.EMAIL_FROM);
+  return false;
+}
+
 function createProvider() {
   const name = (process.env.EMAIL_PROVIDER || "").toLowerCase();
   if (name === "resend") {
     return new ResendMailProvider(process.env.RESEND_API_KEY || "", process.env.EMAIL_FROM || "", Number(process.env.EMAIL_PROVIDER_TIMEOUT_MS || 10000));
   }
-  if (securityMode.deploymentEnv === "production" && name !== "none") throw new Error("Unsupported production email provider");
+  if (name === "smtp") {
+    return new SmtpMailProvider({
+      host: process.env.SMTP_HOST || "",
+      port: Number(process.env.SMTP_PORT || 587),
+      secure: process.env.SMTP_SECURE === "true",
+      user: process.env.SMTP_USER || "",
+      password: process.env.SMTP_PASS || "",
+      from: process.env.EMAIL_FROM || "",
+      timeoutMs: Number(process.env.EMAIL_PROVIDER_TIMEOUT_MS || 10000),
+    });
+  }
+  if (securityMode.deploymentEnv === "production") throw new Error("Production email delivery requires EMAIL_PROVIDER=resend or smtp");
   if (name === "test" && securityMode.testSecurityBypass) return new TestMailSink();
   if (name === "dev" && securityMode.deploymentEnv !== "production") return new DevMailSink();
   if (name === "test" || name === "dev") throw new Error("Test and development email providers require their matching non-production mode");
   if (!name && securityMode.testSecurityBypass) return new TestMailSink();
-  // Production/non-production without explicit provider: fail safely.
+  // Non-production without explicit provider: fail safely at send time.
   return {
     name: "none",
     async send() { throw new Error("Email provider not configured"); },
@@ -115,25 +171,38 @@ function validateConfig() {
   const timeout = Number(process.env.EMAIL_PROVIDER_TIMEOUT_MS || 10000);
   if (!Number.isSafeInteger(timeout) || timeout < 100 || timeout > 120000) throw new Error("EMAIL_PROVIDER_TIMEOUT_MS must be an integer between 100 and 120000");
   const provider = String(process.env.EMAIL_PROVIDER || "").toLowerCase();
-  if (!["none", "resend", "test", "dev"].includes(provider)) throw new Error("EMAIL_PROVIDER must be none, resend, test, or dev");
+  if (!["none", "resend", "smtp", "test", "dev"].includes(provider)) throw new Error("EMAIL_PROVIDER must be none, resend, smtp, test, or dev");
   if (provider === "resend") {
     if (typeof process.env.RESEND_API_KEY !== "string" || !process.env.RESEND_API_KEY) throw new Error("RESEND_API_KEY is required when EMAIL_PROVIDER=resend");
     if (typeof process.env.EMAIL_FROM !== "string" || !process.env.EMAIL_FROM) throw new Error("EMAIL_FROM is required when EMAIL_PROVIDER=resend");
   }
+  if (provider === "smtp") {
+    if (typeof process.env.SMTP_HOST !== "string" || !process.env.SMTP_HOST) throw new Error("SMTP_HOST is required when EMAIL_PROVIDER=smtp");
+    const port = Number(process.env.SMTP_PORT || 587);
+    if (!Number.isSafeInteger(port) || port < 1 || port > 65535) throw new Error("SMTP_PORT must be an integer between 1 and 65535");
+    if (!["true", "false"].includes(process.env.SMTP_SECURE || "false")) throw new Error("SMTP_SECURE must be true or false");
+    if (typeof process.env.EMAIL_FROM !== "string" || !process.env.EMAIL_FROM) throw new Error("EMAIL_FROM is required when EMAIL_PROVIDER=smtp");
+    if (Boolean(process.env.SMTP_USER) !== Boolean(process.env.SMTP_PASS)) throw new Error("SMTP_USER and SMTP_PASS must be configured together");
+  }
   if (securityMode.deploymentEnv === "production") {
     if (!/^[0-9a-fA-F]{64}$/.test(process.env.EMAIL_OUTBOX_ENCRYPTION_KEY || "")) throw new Error("EMAIL_OUTBOX_ENCRYPTION_KEY must be a 32-byte hexadecimal key in production");
-    if (provider !== "none" && provider !== "resend") throw new Error("Production email delivery supports only none or resend");
+    // Registration requires a deliverable verification email. Allowing none would
+    // create pending accounts that can never be activated.
+    if (provider !== "resend" && provider !== "smtp") throw new Error("Production email delivery requires EMAIL_PROVIDER=resend or smtp");
     if (provider === "resend" && (!process.env.RESEND_API_KEY || !process.env.EMAIL_FROM)) throw new Error("Resend production delivery requires RESEND_API_KEY and EMAIL_FROM");
   }
   return true;
 }
 
-async function enqueue(db, { to, category, subject, body }) {
+async function enqueue(db, { to, category, subject, body, html = null }) {
   // The recipient and body may both contain personal or credential-bearing data.
   // Store them only as AES-256-GCM ciphertext: no plaintext address at rest.
   if (typeof to !== "string" || !to) throw new Error("Email recipient is required");
   const recipientCiphertext = encryptPayload(to);
-  const ciphertext = encryptPayload(body);
+  // Keep legacy plain-text payloads readable while allowing a branded HTML body
+  // alongside the text fallback. The entire envelope is encrypted at rest.
+  const payload = html ? JSON.stringify({ version: 1, text: body, html }) : body;
+  const ciphertext = encryptPayload(payload);
   const res = await run(db, "INSERT INTO email_outbox(to_email,recipient_ciphertext,category,subject,payload_ciphertext,status,next_attempt_at) VALUES(NULL,?,?,?,?,'pending',CURRENT_TIMESTAMP)", [recipientCiphertext, category, subject, ciphertext]);
   return res.lastID;
 }
@@ -173,9 +242,16 @@ async function processOne(db, provider, { workerId = "worker", leaseMs = 60000, 
   });
   if (!claimed) return false;
   const row = await get(db, "SELECT * FROM email_outbox WHERE id=?", [claimed]);
-  let body, recipient;
+  let body, recipient, html = null;
   try {
-    body = decryptPayload(row.payload_ciphertext);
+    const decrypted = decryptPayload(row.payload_ciphertext);
+    try {
+      const envelope = JSON.parse(decrypted);
+      if (envelope && envelope.version === 1 && typeof envelope.text === "string") {
+        body = envelope.text;
+        html = typeof envelope.html === "string" ? envelope.html : null;
+      } else body = decrypted;
+    } catch { body = decrypted; }
     // New rows encrypt the recipient. Rows written before migration 32 may still
     // carry a legacy plaintext address; process them and clear it after delivery.
     recipient = row.recipient_ciphertext ? decryptPayload(row.recipient_ciphertext) : row.to_email;
@@ -185,7 +261,7 @@ async function processOne(db, provider, { workerId = "worker", leaseMs = 60000, 
     return true;
   }
   try {
-    await sendBounded(provider, { to: recipient, subject: row.subject, text: body }, timeoutMs, signal);
+    await sendBounded(provider, { to: recipient, subject: row.subject, text: body, html }, timeoutMs, signal);
     // Clear every recipient-bearing field once delivery is acknowledged. The subject
     // is non-personal and is retained for operational reporting.
     await run(db, "UPDATE email_outbox SET status='delivered', delivered_at=CURRENT_TIMESTAMP, payload_ciphertext=NULL,recipient_ciphertext=NULL,to_email=NULL,processing_lease_until=NULL,processing_worker=NULL WHERE id=? AND status='processing' AND processing_worker=? AND processing_lease_until>?", [claimed, workerId, new Date().toISOString()]);
@@ -236,9 +312,11 @@ module.exports = {
   processOne,
   startWorker,
   createProvider,
+  isEmailDeliveryConfigured,
   validateConfig,
   sendBounded,
   TestMailSink,
   DevMailSink,
   ResendMailProvider,
+  SmtpMailProvider,
 };

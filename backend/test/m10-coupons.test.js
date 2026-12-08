@@ -143,7 +143,7 @@ test("migration 33 upgrades, repeats safely and rolls back all coupon DDL on inj
   const fresh = database.createDatabase(path.join(root, "migration-fresh.sqlite"));
   await fresh.ready;
   t.after(async () => fresh.closeAsync().catch(() => {}));
-  assert.equal((await get(fresh, "SELECT MAX(version) AS version FROM schema_migrations")).version, 37);
+  assert.equal((await get(fresh, "SELECT MAX(version) AS version FROM schema_migrations")).version, 38);
   for (const table of ["coupons", "coupon_products", "coupon_categories", "coupon_redemptions"]) {
     assert.ok((await all(fresh, `PRAGMA table_info(${table})`)).length > 0, `${table} was created`);
   }

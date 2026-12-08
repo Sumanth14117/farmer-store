@@ -113,9 +113,9 @@ SKU catalogue rather than string similarity.
 ## Distance capability
 
 `farmer_applications` has nullable `latitude` / `longitude` columns and the application form
-validates ranges and requires both-or-neither. In the demo database **no farmer has
-coordinates** (`COUNT(*) WHERE latitude IS NOT NULL AND longitude IS NOT NULL = 0`), and the
-demo seeder never writes them.
+validates ranges and requires both-or-neither. The M14 demo database stores coordinates on
+every demo farmer application, but no public discovery route reads them and the seeder does
+not use them for ranking or matching.
 
 Consequences, all enforced in code and tests:
 
@@ -141,7 +141,10 @@ Requirements for a future distance feature (not implemented in Phase 3):
    origin-dependent sorting is exposed publicly.
 
 Until then `/marketplace/farmers` continues to match on city/village, district, state or PIN
-code and says so in `notes.proximity`.
+code and says so in `notes.proximity`. Common transliteration aliases such as
+`Bangalore`/`Bengaluru` resolve to the same administrative area. Delivery PIN coverage
+(`farmer_delivery_pincodes`) is not a location source and never qualifies a farmer for
+administrative-area discovery.
 
 ## Frontend integration
 

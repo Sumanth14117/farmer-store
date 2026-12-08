@@ -4,6 +4,7 @@ import { getProducts, getProductCategories } from "./api";
 import ProductCard from "./components/ProductCard";
 import { MarketplaceHighlights } from "./MarketplaceExperience";
 import SearchAutocomplete from "./SearchAutocomplete";
+import { addCartLine, captureAddSource, flyToCart, validateOfferForCart } from "./cartFeedback";
 
 const PAGE_SIZE = 12;
 const emptyFilters = { q: "", category: "", minPrice: "", maxPrice: "", farmer: "", sort: "newest", attributes: {} };
@@ -107,12 +108,11 @@ export default function FarmerStore({ cart, setCart }) {
     loadQuery(emptyFilters);
   }
 
-  function addToCart(product) {
-    setCart(current => {
-      const found = current.find(item => Number(item.productId ?? item.id) === product.id);
-      if (found) return current.map(item => Number(item.productId ?? item.id) === product.id ? { ...item, productId: product.id, qty: (Number(item.qty) || 0) + 1 } : item);
-      return [...current, { productId: product.id, name: product.name, price: product.price, image: product.image, qty: 1 }];
-    });
+  async function addToCart(product, options = {}) {
+    const source = captureAddSource(options.source);
+    const offer = await validateOfferForCart(product);
+    setCart(current => addCartLine(current, offer));
+    flyToCart(source, offer);
   }
 
   function updateAttribute(key, value) {

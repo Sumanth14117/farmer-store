@@ -2315,6 +2315,69 @@ async function migrateDatabase(db) {
       await run(db, "INSERT INTO schema_migrations(version,name) VALUES(37,'m13-stable-catalogue-import-keys')");
     }
 
+    if (!versions.has(38)) {
+      // M14 keeps the existing marketplace model: a farmer-owned product row is the
+      // offer, while an ownerless M13 row is the canonical catalogue product. The
+      // catalogue_product_id link lets several farmer offers share one catalogue
+      // record, image and attribution without duplicating the catalogue itself.
+      const userColumns = new Set((await all(db, "PRAGMA table_info(users)")).map((row) => row.name));
+      if (!userColumns.has("is_demo")) {
+        await run(db, "ALTER TABLE users ADD COLUMN is_demo INTEGER NOT NULL DEFAULT 0 CHECK (is_demo IN (0,1))");
+      }
+      const productColumns = new Set((await all(db, "PRAGMA table_info(products)")).map((row) => row.name));
+      if (!productColumns.has("catalogue_product_id")) {
+        await run(db, "ALTER TABLE products ADD COLUMN catalogue_product_id INTEGER REFERENCES products(id) ON DELETE RESTRICT");
+      }
+      if (!productColumns.has("offer_seed_key")) {
+        await run(db, "ALTER TABLE products ADD COLUMN offer_seed_key TEXT");
+      }
+      await run(db, "CREATE INDEX IF NOT EXISTS idx_products_catalogue_offers ON products(catalogue_product_id,approval_status,available,quantity)");
+      await run(db, "CREATE UNIQUE INDEX IF NOT EXISTS idx_products_offer_seed_key ON products(offer_seed_key) WHERE offer_seed_key IS NOT NULL");
+      await run(db, `CREATE UNIQUE INDEX IF NOT EXISTS idx_products_farmer_catalogue_offer
+        ON products(owner_user_id,catalogue_product_id)
+        WHERE owner_user_id IS NOT NULL AND catalogue_product_id IS NOT NULL`);
+
+      // OTP issuance and verification have independent account/IP buckets. Rebuild
+      // the scope constraint without discarding existing authentication counters.
+      await run(db, "DROP INDEX IF EXISTS idx_auth_rate_limits_expiry");
+      await run(db, "DROP INDEX IF EXISTS idx_auth_rate_limits_scope_key");
+      await run(db, "ALTER TABLE auth_rate_limits RENAME TO auth_rate_limits_v38");
+      await run(db, `CREATE TABLE auth_rate_limits (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        scope TEXT NOT NULL CHECK (scope IN ('ip','account','ip_account','subnet','signup','password_reset','password_reset_ip','password_reset_token','email_verification_resend','login_failure','email_change_account','email_change_ip','otp_request_account','otp_request_ip','otp_verify_account','otp_verify_ip')),
+        key_hash TEXT NOT NULL,
+        window_start INTEGER NOT NULL,
+        window_ms INTEGER NOT NULL CHECK (window_ms >= 1000),
+        count INTEGER NOT NULL DEFAULT 0 CHECK (count >= 0),
+        expires_at INTEGER NOT NULL,
+        UNIQUE(scope,key_hash,window_start)
+      )`);
+      await run(db, `INSERT INTO auth_rate_limits(id,scope,key_hash,window_start,window_ms,count,expires_at)
+        SELECT id,scope,key_hash,window_start,window_ms,count,expires_at FROM auth_rate_limits_v38`);
+      await run(db, "DROP TABLE auth_rate_limits_v38");
+      await run(db, "CREATE INDEX idx_auth_rate_limits_expiry ON auth_rate_limits(expires_at)");
+      await run(db, "CREATE INDEX idx_auth_rate_limits_scope_key ON auth_rate_limits(scope,key_hash,expires_at)");
+
+      // Registration OTP challenges never store the six-digit code in plaintext. A
+      // new challenge invalidates older unused challenges for the same account.
+      await run(db, `CREATE TABLE IF NOT EXISTS registration_otp_challenges (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        otp_hash TEXT NOT NULL,
+        expires_at TEXT NOT NULL,
+        attempts_remaining INTEGER NOT NULL CHECK (attempts_remaining >= 0),
+        max_attempts INTEGER NOT NULL CHECK (max_attempts BETWEEN 1 AND 20),
+        last_sent_at TEXT NOT NULL,
+        request_ip_hash TEXT,
+        used_at TEXT,
+        invalidated_at TEXT,
+        created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+      )`);
+      await run(db, "CREATE INDEX IF NOT EXISTS idx_registration_otp_user_active ON registration_otp_challenges(user_id,used_at,invalidated_at,expires_at)");
+      await run(db, "CREATE INDEX IF NOT EXISTS idx_registration_otp_expiry ON registration_otp_challenges(expires_at)");
+      await run(db, "INSERT INTO schema_migrations(version,name) VALUES(38,'farmer-offers-catalogue-links-and-otp-registration')");
+    }
+
     await run(db, "COMMIT");
   } catch (error) {
     await run(db, "ROLLBACK").catch(() => {});

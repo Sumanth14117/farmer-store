@@ -16,7 +16,9 @@ process.env.MFA_ENCRYPTION_KEY = "11".repeat(32);
 process.env.OAUTH_FLOW_ENCRYPTION_KEY = "22".repeat(32);
 process.env.AUTH_RATE_LIMIT_HMAC_SECRET = "33".repeat(32);
 process.env.EMAIL_OUTBOX_ENCRYPTION_KEY = "44".repeat(32);
-process.env.EMAIL_PROVIDER = "none";
+process.env.EMAIL_PROVIDER = "resend";
+process.env.RESEND_API_KEY = "m37-test-resend-key-not-real";
+process.env.EMAIL_FROM = "Farmer Store <no-reply@example.test>";
 process.env.CORS_ALLOWED_ORIGINS = "http://localhost:5173";
 process.env.FRONTEND_BASE_URL = "http://localhost:5173";
 process.env.DB_FILE = path.join(root, "default.sqlite");
@@ -119,13 +121,20 @@ test("production signup returns one generic no-session response for new and dupl
     cookies: firstCookies,
   });
   assert.equal(first.response.status, 200);
-  assert.deepEqual(first.data, { ok: true, message: "If the address is eligible, check your email to continue." });
+  assert.equal(first.data.ok, true);
+  assert.equal(first.data.otpRequired, true);
+  assert.equal(first.data.email, email);
+  assert.equal(first.data.expiresInSeconds, 600);
+  assert.equal(first.data.resendAfterSeconds, 60);
+  assert.equal(first.data.accessToken, undefined);
+  assert.equal(first.data.user, undefined);
   assert.equal(first.response.headers.get("set-cookie"), null);
   assert.equal(firstCookies.header(), "");
   const created = await get(db, "SELECT id,email_verified FROM users WHERE email=?", [email]);
   assert.ok(created);
   assert.equal(created.email_verified, 0);
-  assert.equal((await get(db, "SELECT COUNT(*) AS n FROM email_verification_tokens WHERE user_id=?", [created.id])).n, 1);
+  assert.equal((await get(db, "SELECT COUNT(*) AS n FROM registration_otp_challenges WHERE user_id=? AND used_at IS NULL", [created.id])).n, 1);
+  assert.equal((await get(db, "SELECT COUNT(*) AS n FROM email_verification_tokens WHERE user_id=?", [created.id])).n, 0);
   const afterOutbox = (await get(db, "SELECT COUNT(*) AS n FROM email_outbox")).n;
   assert.equal(afterOutbox, beforeOutbox + 1);
 
@@ -139,6 +148,36 @@ test("production signup returns one generic no-session response for new and dupl
   assert.equal(duplicate.response.headers.get("set-cookie"), null);
   assert.equal((await get(db, "SELECT COUNT(*) AS n FROM users WHERE email=? COLLATE NOCASE", [email])).n, 1);
   assert.equal((await get(db, "SELECT COUNT(*) AS n FROM email_outbox")).n, afterOutbox);
+});
+
+test("production signup and OTP resend fail closed when email delivery is unavailable", async () => {
+  const email = "no-email-provider@example.test";
+  const previous = process.env.EMAIL_PROVIDER;
+  process.env.EMAIL_PROVIDER = "none";
+  try {
+    const beforeUsers = (await get(db, "SELECT COUNT(*) AS n FROM users")).n;
+    const beforeOutbox = (await get(db, "SELECT COUNT(*) AS n FROM email_outbox")).n;
+    const cookies = jar();
+    const signup = await request("/api/auth/signup", {
+      method: "POST",
+      body: { name: "No Provider", email, password: PASSWORD },
+      cookies,
+    });
+    assert.equal(signup.response.status, 503);
+    assert.deepEqual(signup.data, { error: "Email verification is temporarily unavailable. No account was created; try again later." });
+    assert.equal(signup.response.headers.get("set-cookie"), null);
+    assert.equal(cookies.header(), "");
+    assert.equal((await get(db, "SELECT COUNT(*) AS n FROM users WHERE email=?", [email])).n, 0);
+    assert.equal((await get(db, "SELECT COUNT(*) AS n FROM users")).n, beforeUsers);
+    assert.equal((await get(db, "SELECT COUNT(*) AS n FROM email_outbox")).n, beforeOutbox);
+
+    const resend = await request("/api/auth/register/otp/resend", { method: "POST", body: { email } });
+    assert.equal(resend.response.status, 503);
+    assert.deepEqual(resend.data, { error: "Email verification is temporarily unavailable. Try again later." });
+    assert.equal((await get(db, "SELECT COUNT(*) AS n FROM email_outbox")).n, beforeOutbox);
+  } finally {
+    process.env.EMAIL_PROVIDER = previous;
+  }
 });
 
 test("verification and reset links use URL fragments and outbox stores no plaintext recipient", async () => {
@@ -198,7 +237,7 @@ test("migration 32 installs encrypted outbox recipient and case-insensitive pend
   const migrateDb = database.createDatabase(path.join(root, "migration.sqlite"));
   await migrateDb.ready;
   try {
-    assert.equal((await get(migrateDb, "SELECT MAX(version) AS v FROM schema_migrations")).v, 37);
+    assert.equal((await get(migrateDb, "SELECT MAX(version) AS v FROM schema_migrations")).v, 38);
     const columns = new Map((await all(migrateDb, "PRAGMA table_info(email_outbox)")).map((c) => [c.name, c]));
     assert.ok(columns.has("recipient_ciphertext"));
     assert.equal(columns.get("to_email").notnull, 0);

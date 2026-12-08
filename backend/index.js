@@ -64,6 +64,7 @@ const HASH_LIMITER = require("./passwordResetHashLimiter");
 const AS = require("./authSessions");
 const securityMode = require("./securityMode");
 const EO = require("./emailOutbox");
+const OTP = require("./otpService");
 const { startReauthCleanupWorker } = require("./reauthCleanup");
 const { acquireInstanceLock } = require("./instanceLock");
 const productImages = require("./productImageStorage");
@@ -367,6 +368,7 @@ async function startServer() {
       global.__m3CleanupInFlight = (async () => {
       try { await AS.cleanupExpiredSessions(database); } catch {}
       try { await SRL.cleanup(database); } catch {}
+      try { await OTP.cleanupExpiredRegistrations(database); } catch {}
       })().finally(() => { global.__m3CleanupInFlight = null; });
       return global.__m3CleanupInFlight;
     };

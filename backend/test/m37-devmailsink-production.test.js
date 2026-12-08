@@ -17,9 +17,42 @@ process.env.ENV_FILE = "/tmp/m37-devmailsink-absent.env";
 
 const EO = require("../emailOutbox");
 
+function withEnv(values, fn) {
+  const previous = {};
+  for (const key of Object.keys(values)) {
+    previous[key] = process.env[key];
+    if (values[key] === undefined) delete process.env[key];
+    else process.env[key] = values[key];
+  }
+  try {
+    return fn();
+  } finally {
+    for (const key of Object.keys(values)) {
+      if (previous[key] === undefined) delete process.env[key];
+      else process.env[key] = previous[key];
+    }
+  }
+}
+
 test("production configuration rejects DevMailSink", () => {
-  assert.throws(() => EO.validateConfig(), /Production email delivery supports only none or resend/i);
-  assert.throws(() => EO.createProvider(), /Unsupported production email provider|Test and development email providers require their matching non-production mode/i);
+  assert.throws(() => EO.validateConfig(), /Production email delivery requires EMAIL_PROVIDER=resend or smtp/i);
+  assert.throws(() => EO.createProvider(), /Production email delivery requires EMAIL_PROVIDER=resend or smtp|Test and development email providers require their matching non-production mode/i);
+});
+
+test("production configuration rejects the disabled email provider", () => {
+  withEnv({ EMAIL_PROVIDER: "none" }, () => {
+    assert.equal(EO.isEmailDeliveryConfigured(), false);
+    assert.throws(() => EO.validateConfig(), /Production email delivery requires EMAIL_PROVIDER=resend or smtp/i);
+    assert.throws(() => EO.createProvider(), /Production email delivery requires EMAIL_PROVIDER=resend or smtp/i);
+  });
+});
+
+test("production configuration accepts a fully configured resend provider", () => {
+  withEnv({ EMAIL_PROVIDER: "resend", RESEND_API_KEY: "test-key-not-real", EMAIL_FROM: "Farmer Store <no-reply@example.test>" }, () => {
+    assert.equal(EO.isEmailDeliveryConfigured(), true);
+    assert.equal(EO.validateConfig(), true);
+    assert.equal(EO.createProvider().name, "resend");
+  });
 });
 
 test("DevMailSink refuses to send in production", async () => {

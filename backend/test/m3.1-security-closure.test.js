@@ -195,7 +195,11 @@ test("production-only secret validators reject weak or missing independent keys"
     OAUTH_FLOW_ENCRYPTION_KEY: "56".repeat(32),
     AUTH_RATE_LIMIT_HMAC_SECRET: "12".repeat(32),
     EMAIL_OUTBOX_ENCRYPTION_KEY: "34".repeat(32),
-    EMAIL_PROVIDER: "none",
+    EMAIL_PROVIDER: "smtp",
+    SMTP_HOST: "smtp.example.test",
+    SMTP_PORT: "587",
+    SMTP_SECURE: "false",
+    EMAIL_FROM: "Farmer Store <no-reply@example.test>",
   };
   const execute = (env, expression) => spawnSync(process.execPath, ["-e", expression], { cwd: backend, env, encoding: "utf8" });
   assert.equal(execute(base, "require('./config'); require('./securityRateLimit').validateConfig(); require('./emailOutbox').validateConfig()").status, 0);
@@ -206,7 +210,7 @@ test("production-only secret validators reject weak or missing independent keys"
     const missing = { ...base }; delete missing[key];
     assert.notEqual(execute(missing, code).status, 0, `${key} must reject missing values`);
   }
-  for (const provider of ["", "dev", "test", "smtp-unknown"]) {
+  for (const provider of ["", "none", "dev", "test", "smtp-unknown"]) {
     const env = { ...base, EMAIL_PROVIDER: provider };
     assert.notEqual(execute(env, "require('./emailOutbox').validateConfig()").status, 0, `production must reject unsupported email provider '${provider || "unset"}'`);
   }
