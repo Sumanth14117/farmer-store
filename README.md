@@ -145,7 +145,7 @@ Theme controls are native, keyboard-operable selects with an accessible name and
 - Farmer ownership, moderation, inventory, image and resubmission coverage in the backend test suite.
 - Customer account-scoped wishlist and recently viewed pages, accessible search suggestions, admin-curated featured products and a bounded activity-based trending list.
 - Customer-owned encrypted delivery addresses, farmer delivery/pickup settings, server-validated coverage and per-farmer checkout quote snapshots. Approximate straight-line distance and ETA are shown only when explicit model configuration is supplied. Legacy farmers remain `coverage unknown` until configured; production must separately approve and publish the grace-period end date and launch policy.
-- M14: 10 fictional demo farmers and 110 offers linked to canonical M13 catalogue products, with farmer/location/delivery/rating metadata, sortable/filterable price comparison, and cart revalidation of exact offer price/stock.
+- M14: 11 fictional demo farmers and 120 offers linked to canonical M13 catalogue products, with farmer/location/delivery/rating metadata, sortable/filterable price comparison, `Bangalore`/`Bengaluru` administrative-area alias discovery, and cart revalidation of exact offer price/stock.
 
 ## M8 marketplace experience
 

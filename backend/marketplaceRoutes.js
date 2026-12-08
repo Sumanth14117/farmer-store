@@ -49,14 +49,34 @@ function normalizeText(value) {
   return normalizeProductSearchText(value);
 }
 
-// Comparison filters use the same administrative-area semantics as discovery: a
-// place name is matched against the farmer application's own city/village, district,
-// state or PIN. Delivery PIN coverage is never used as a farm location.
+// Administrative-area aliases. Discovery compares a place name with the farmer's own
+// application city/village, district, state or PIN. Some places are commonly written in
+// more than one transliteration, so either spelling must resolve to the same administrative
+// area. This is deliberately independent of delivery PIN coverage: aliases only widen the
+// value compared with the application location and never turn a delivery-only PIN into a
+// farm location.
+const LOCATION_ALIAS_GROUPS = Object.freeze([
+  Object.freeze(["bengaluru", "bangalore"]),
+]);
+
+function expandLocationTerms(location) {
+  const key = normalizeText(location);
+  const group = LOCATION_ALIAS_GROUPS.find((aliases) => aliases.includes(key));
+  return group ? [...group] : [location];
+}
+
+// Comparison filters use the same administrative-area semantics as discovery so a place
+// alias selects the same farmers in both places.
 function appendAdministrativeLocationFilter(filterSql, filterParams, location) {
   if (!location) return filterSql;
-  const pattern = likeContains(location);
-  filterParams.push(pattern, pattern, pattern, location);
-  return `${filterSql} AND ((a.city_village LIKE ? ESCAPE '!' OR a.district LIKE ? ESCAPE '!' OR a.state LIKE ? ESCAPE '!') OR a.pincode=?)`;
+  const terms = expandLocationTerms(location);
+  const patterns = terms.map((term) => likeContains(term));
+  const placeMatch = terms
+    .map(() => "(a.city_village LIKE ? ESCAPE '!' OR a.district LIKE ? ESCAPE '!' OR a.state LIKE ? ESCAPE '!')")
+    .join(" OR ");
+  for (const pattern of patterns) filterParams.push(pattern, pattern, pattern);
+  filterParams.push(location);
+  return `${filterSql} AND ((${placeMatch}) OR a.pincode=?)`;
 }
 
 function normalizeProductName(value) {
@@ -142,13 +162,14 @@ function proximityForRow(row, location, isPin) {
   if (isPin) {
     return row.pincode === location ? { match: "pincode", label: "Same PIN code" } : null;
   }
-  const term = normalizeText(location);
-  const city = normalizeText(row.city_village);
-  if (city && city.includes(term)) return { match: "city", label: "Same city or village" };
-  const district = normalizeText(row.district);
-  if (district && district.includes(term)) return { match: "district", label: "Same district" };
-  const state = normalizeText(row.state);
-  if (state && state.includes(term)) return { match: "state", label: "Same state" };
+  const terms = expandLocationTerms(location).map(normalizeText);
+  const matchesAny = (value) => {
+    const normalized = normalizeText(value);
+    return Boolean(normalized) && terms.some((term) => normalized.includes(term));
+  };
+  if (matchesAny(row.city_village)) return { match: "city", label: "Same city or village" };
+  if (matchesAny(row.district)) return { match: "district", label: "Same district" };
+  if (matchesAny(row.state)) return { match: "state", label: "Same state" };
   return null;
 }
 
@@ -388,14 +409,20 @@ function createMarketplaceRouter({ db }) {
       rankExpression = "CASE WHEN a.pincode=? THEN 0 ELSE 4 END";
       rankParams.push(rawLocation);
     } else {
-      const pattern = likeContains(location);
+      const terms = expandLocationTerms(location);
+      const patterns = terms.map((term) => likeContains(term));
       const city = sqlCollapsed("a.city_village");
       const district = sqlCollapsed("a.district");
       const state = sqlCollapsed("a.state");
-      where.push(`(${city} LIKE ? ESCAPE '!' OR ${district} LIKE ? ESCAPE '!' OR ${state} LIKE ? ESCAPE '!')`);
-      whereParams.push(pattern, pattern, pattern);
-      rankExpression = `CASE WHEN ${city} LIKE ? ESCAPE '!' THEN 1 WHEN ${district} LIKE ? ESCAPE '!' THEN 2 WHEN ${state} LIKE ? ESCAPE '!' THEN 3 ELSE 4 END`;
-      rankParams.push(pattern, pattern, pattern);
+      where.push(`(${terms.map(() => `(${city} LIKE ? ESCAPE '!' OR ${district} LIKE ? ESCAPE '!' OR ${state} LIKE ? ESCAPE '!')`).join(" OR ")})`);
+      for (const pattern of patterns) whereParams.push(pattern, pattern, pattern);
+      const cityMatch = terms.map(() => `${city} LIKE ? ESCAPE '!'`).join(" OR ");
+      const districtMatch = terms.map(() => `${district} LIKE ? ESCAPE '!'`).join(" OR ");
+      const stateMatch = terms.map(() => `${state} LIKE ? ESCAPE '!'`).join(" OR ");
+      rankExpression = `CASE WHEN ${cityMatch} THEN 1 WHEN ${districtMatch} THEN 2 WHEN ${stateMatch} THEN 3 ELSE 4 END`;
+      for (const pattern of patterns) rankParams.push(pattern);
+      for (const pattern of patterns) rankParams.push(pattern);
+      for (const pattern of patterns) rankParams.push(pattern);
     }
 
     const order = sort === "newest"

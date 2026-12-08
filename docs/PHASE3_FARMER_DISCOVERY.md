@@ -141,7 +141,10 @@ Requirements for a future distance feature (not implemented in Phase 3):
    origin-dependent sorting is exposed publicly.
 
 Until then `/marketplace/farmers` continues to match on city/village, district, state or PIN
-code and says so in `notes.proximity`.
+code and says so in `notes.proximity`. Common transliteration aliases such as
+`Bangalore`/`Bengaluru` resolve to the same administrative area. Delivery PIN coverage
+(`farmer_delivery_pincodes`) is not a location source and never qualifies a farmer for
+administrative-area discovery.
 
 ## Frontend integration
 

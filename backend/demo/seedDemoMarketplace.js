@@ -26,7 +26,15 @@ const FARMERS = Object.freeze([
   { name: "Vikram Patel", farm: "Sabarmati Agro Farm", city: "Ahmedabad", district: "Ahmedabad", state: "Gujarat", pincode: "380001", latitude: 23.0225, longitude: 72.5714, crops: "Groundnuts, cumin, wheat" },
   { name: "Kavya Menon", farm: "Nilgiri Hill Produce", city: "Ooty", district: "Nilgiris", state: "Tamil Nadu", pincode: "643001", latitude: 11.4102, longitude: 76.6950, crops: "Carrots, beans, tea" },
   { name: "Imran Khan", farm: "Aravalli Organics", city: "Jaipur", district: "Jaipur", state: "Rajasthan", pincode: "302001", latitude: 26.9124, longitude: 75.7873, crops: "Wheat, coriander, pulses" },
+  { name: "Nandini Rao", farm: "Lalbagh Terrace Farm", city: "Bengaluru", district: "Bengaluru Urban", state: "Karnataka", pincode: "560001", latitude: 12.9716, longitude: 77.5946, crops: "Millets, greens, tomatoes" },
 ]);
+
+// The ten original farms keep their existing offer distribution. The appended
+// Bengaluru farm also offers every popular product so nearby discovery and price
+// comparison both have visible data for it.
+const CORE_DEMO_FARMER_COUNT = 10;
+const BENGALURU_DEMO_FARMER_INDEX = FARMERS.findIndex((farmer) => farmer.city === "Bengaluru" && farmer.pincode === "560001");
+if (BENGALURU_DEMO_FARMER_INDEX === -1) throw new Error("The Bengaluru demo farmer is required");
 
 function parseArgs(argv) {
   const args = { apply: false };
@@ -69,8 +77,12 @@ function offerAssignments(products) {
   for (const product of popular) {
     for (const farmerIndex of [0, 3, 6, 9]) assignments.push({ product, farmerIndex });
   }
-  // Keep the farmers' catalogue distribution and price factors stable across re-seeds.
-  remaining.forEach((product, index) => assignments.push({ product, farmerIndex: index % FARMERS.length }));
+  // Keep the original ten farmers' catalogue distribution and price factors stable
+  // across re-seeds. New assignments are appended, never inserted.
+  remaining.forEach((product, index) => assignments.push({ product, farmerIndex: index % CORE_DEMO_FARMER_COUNT }));
+  // The Bengaluru farm offers every popular product so nearby discovery and price
+  // comparison both have visible data for it, without changing existing allocations.
+  for (const product of popular) assignments.push({ product, farmerIndex: BENGALURU_DEMO_FARMER_INDEX });
   return assignments;
 }
 
