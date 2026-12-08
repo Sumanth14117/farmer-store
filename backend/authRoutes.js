@@ -130,6 +130,13 @@ function createAuthRouter({ db, secret, auth, rateLimit, googleClient, enumerati
       return res.status(429).json({ error: "Too many signup attempts" });
     }
 
+    // A production signup without a deliverable verification email would create a
+    // pending account that can never be activated. Fail closed before any account
+    // row, OTP challenge or outbox row is written.
+    if (config.isProduction && !EO.isEmailDeliveryConfigured()) {
+      return res.status(503).json({ error: "Email verification is temporarily unavailable. No account was created; try again later." });
+    }
+
     // Production and other real deployments never create a session before the
     // address is verified. Isolated test deployments retain the historic immediate
     // session so the existing deterministic suite can exercise authenticated routes;
@@ -246,6 +253,9 @@ function createAuthRouter({ db, secret, auth, rateLimit, googleClient, enumerati
       // reachable after presenting the correct password, so it does not expose
       // account existence to an anonymous caller.
       if (!(securityMode.testSecurityBypass || securityMode.deploymentEnv === "test") && Number(u.email_verified) !== 1) {
+        if (!EO.isEmailDeliveryConfigured()) {
+          return res.status(503).json({ error: "Email verification is temporarily unavailable. Try again later." });
+        }
         const otpLimit = await SRL.admitComposite(db, [
           { scope: "otp_request_account", key: String(u.id) },
           { scope: "otp_request_ip", key: ip },
@@ -598,7 +608,8 @@ function createAuthRouter({ db, secret, auth, rateLimit, googleClient, enumerati
     if (result.alreadyVerified) {
       // An already-verified address never receives a session from this endpoint;
       // the customer signs in normally so password/MFA policy is always applied.
-      return res.json({ ok: true, alreadyVerified: true });
+      // Do not echo the account state: a valid code is all the client needs.
+      return res.json({ ok: true });
     }
     try {
       return res.json(await S.makeSession(db, result.user, req, res, secret));
@@ -610,6 +621,9 @@ function createAuthRouter({ db, secret, auth, rateLimit, googleClient, enumerati
   router.post("/register/otp/resend", rateLimit, async (req, res) => {
     const email = typeof req.body?.email === "string" ? req.body.email.trim().toLowerCase() : "";
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || email.length > 254) return res.status(400).json({ error: "Enter a valid email address" });
+    if (!EO.isEmailDeliveryConfigured()) {
+      return res.status(503).json({ error: "Email verification is temporarily unavailable. Try again later." });
+    }
     const ip = req.ip || "unknown";
     const admission = await SRL.admitComposite(db, [
       { scope: "otp_request_account", key: email },

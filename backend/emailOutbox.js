@@ -128,6 +128,17 @@ class SmtpMailProvider {
   }
 }
 
+// Production registration depends on email verification. A provider that cannot
+// deliver makes every password registration unusable, so production must configure
+// resend or smtp. Development and test deployments may intentionally use none.
+function isEmailDeliveryConfigured() {
+  const name = (process.env.EMAIL_PROVIDER || "").toLowerCase();
+  if (securityMode.deploymentEnv !== "production") return true;
+  if (name === "resend") return Boolean(process.env.RESEND_API_KEY && process.env.EMAIL_FROM);
+  if (name === "smtp") return Boolean(process.env.SMTP_HOST && process.env.EMAIL_FROM);
+  return false;
+}
+
 function createProvider() {
   const name = (process.env.EMAIL_PROVIDER || "").toLowerCase();
   if (name === "resend") {
@@ -144,12 +155,12 @@ function createProvider() {
       timeoutMs: Number(process.env.EMAIL_PROVIDER_TIMEOUT_MS || 10000),
     });
   }
-  if (securityMode.deploymentEnv === "production" && name !== "none") throw new Error("Unsupported production email provider");
+  if (securityMode.deploymentEnv === "production") throw new Error("Production email delivery requires EMAIL_PROVIDER=resend or smtp");
   if (name === "test" && securityMode.testSecurityBypass) return new TestMailSink();
   if (name === "dev" && securityMode.deploymentEnv !== "production") return new DevMailSink();
   if (name === "test" || name === "dev") throw new Error("Test and development email providers require their matching non-production mode");
   if (!name && securityMode.testSecurityBypass) return new TestMailSink();
-  // Production/non-production without explicit provider: fail safely.
+  // Non-production without explicit provider: fail safely at send time.
   return {
     name: "none",
     async send() { throw new Error("Email provider not configured"); },
@@ -175,7 +186,9 @@ function validateConfig() {
   }
   if (securityMode.deploymentEnv === "production") {
     if (!/^[0-9a-fA-F]{64}$/.test(process.env.EMAIL_OUTBOX_ENCRYPTION_KEY || "")) throw new Error("EMAIL_OUTBOX_ENCRYPTION_KEY must be a 32-byte hexadecimal key in production");
-    if (provider !== "none" && provider !== "resend" && provider !== "smtp") throw new Error("Production email delivery supports only none, resend or smtp");
+    // Registration requires a deliverable verification email. Allowing none would
+    // create pending accounts that can never be activated.
+    if (provider !== "resend" && provider !== "smtp") throw new Error("Production email delivery requires EMAIL_PROVIDER=resend or smtp");
     if (provider === "resend" && (!process.env.RESEND_API_KEY || !process.env.EMAIL_FROM)) throw new Error("Resend production delivery requires RESEND_API_KEY and EMAIL_FROM");
   }
   return true;
@@ -299,6 +312,7 @@ module.exports = {
   processOne,
   startWorker,
   createProvider,
+  isEmailDeliveryConfigured,
   validateConfig,
   sendBounded,
   TestMailSink,

@@ -49,7 +49,7 @@ Copy `backend/.env.example` to `backend/.env` and replace the JWT placeholder wi
 | `PEXELS_API_KEY` | Optional server-side credential for the official Pexels API. If unset, provider search is disabled while farmer uploads and the catalogue remain available. Never expose it through a `VITE_` variable. |
 | `DELIVERY_LOCATION_ENCRYPTION_KEY` | Dedicated 32-byte hex key for encrypted customer delivery addresses and private farmer delivery locations. Keep distinct from every other key; location persistence fails closed if missing or invalid. |
 | `DELIVERY_ETA_*` | Optional explicit ETA model configuration. All eight values in `production.env.example` must be valid to enable estimates; otherwise the API returns an unavailable estimate. No speed or buffer defaults are assumed. |
-| `EMAIL_PROVIDER` | `none`, `resend`, `smtp`, `dev` or `test`. Production supports `none`, `resend` and `smtp`. |
+| `EMAIL_PROVIDER` | `none`, `resend`, `smtp`, `dev` or `test`. Production requires `resend` or `smtp`; `none` is development/test-only because password registration depends on email OTP delivery. |
 | `SMTP_HOST` / `SMTP_PORT` / `SMTP_SECURE` / `SMTP_USER` / `SMTP_PASS` | SMTP delivery settings used when `EMAIL_PROVIDER=smtp`. |
 | `OTP_EXPIRY_MINUTES` / `OTP_MAX_ATTEMPTS` / `OTP_RESEND_COOLDOWN_SECONDS` / `PENDING_REGISTRATION_TTL_HOURS` / `OTP_HASH_SECRET` | M15 registration OTP controls (defaults 10 min, 5 attempts, 60 s, 24 h). |
 | `FRONTEND_BASE_URL` | Frontend origin used after OAuth callback; defaults to `http://localhost:5173`. |
@@ -149,7 +149,7 @@ Theme controls are native, keyboard-operable selects with an accessible name and
 - Customer account-scoped wishlist and recently viewed pages, accessible search suggestions, admin-curated featured products and a bounded activity-based trending list.
 - Customer-owned encrypted delivery addresses, farmer delivery/pickup settings, server-validated coverage and per-farmer checkout quote snapshots. Approximate straight-line distance and ETA are shown only when explicit model configuration is supplied. Legacy farmers remain `coverage unknown` until configured; production must separately approve and publish the grace-period end date and launch policy.
 - M14: 11 fictional demo farmers and 120 offers linked to canonical M13 catalogue products, with farmer/location/delivery/rating metadata, sortable/filterable price comparison, `Bangalore`/`Bengaluru` administrative-area alias discovery, and cart revalidation of exact offer price/stock.
-- M15: email/password registration with hashed, expiring, one-time six-digit OTP (resend cooldown, attempt limits, account/IP rate limits, enumeration-safe responses), SMTP delivery support, and OTP entry UI with Google button preserved.
+- M15: email/password registration with hashed, expiring, one-time six-digit OTP (resend cooldown, attempt limits, account/IP rate limits, enumeration-safe responses), SMTP delivery support, and OTP entry UI with Google button preserved. Production requires `resend` or `smtp`, and signup fails closed with a generic service-unavailable response when delivery is not configured.
 - M16: add-to-cart fly animation, badge/button/card feedback, quantity/removal animations, loading/disabled states, and reduced-motion support; animation only after successful backend validation.
 
 ## M8 marketplace experience

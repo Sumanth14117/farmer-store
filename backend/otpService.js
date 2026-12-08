@@ -96,7 +96,10 @@ async function verifyRegistrationOtp(db, { email, otp, now = new Date() } = {}) 
     result = await transaction(db, async () => {
       const user = await get(db, "SELECT * FROM users WHERE email=? COLLATE NOCASE", [normalizedEmail]);
       if (!user) return { ok: false, reason: "invalid", message: INVALID_MESSAGE };
-      if (Number(user.email_verified) === 1) return { ok: true, alreadyVerified: true, user };
+      // Verification success always requires an active challenge and a matching
+      // code. The response depends only on challenge state, never on whether the
+      // account is already verified, so an arbitrary code cannot reveal account
+      // status. A verified account still receives no session from this endpoint.
       const challenge = await latestActiveChallenge(db, user.id, nowIso);
       if (!challenge) {
         const expired = await get(db, `SELECT id FROM registration_otp_challenges
