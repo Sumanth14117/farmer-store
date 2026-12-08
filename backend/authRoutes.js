@@ -555,9 +555,16 @@ function createAuthRouter({ db, secret, auth, rateLimit, googleClient, enumerati
       }
       await S.makeSession(db, u, req, res, secret);
       return res.redirect(`${config.frontendBaseUrl}/auth/callback?google=success`);
-    } catch { return res.redirect(`${config.frontendBaseUrl}/auth/callback?error=google_signin_failed`); }
+   } catch (error) {
+  console.error("[Google OAuth callback failed]", {
+    name: error?.name,
+    code: error?.code,
+    status: error?.response?.status,
+    message: error?.message,
   });
-
+  return res.redirect(`${config.frontendBaseUrl}/auth/callback?error=google_signin_failed`);
+ }
+ });
   router.delete("/google/link", auth, async (req, res) => {
     if (!req.user.google_sub) return res.status(404).json({ error: "No Google account is linked" });
     if (!req.user.password_hash) return res.status(409).json({ error: "Add an email password before unlinking Google" });
