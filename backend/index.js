@@ -56,6 +56,7 @@ const {
   createFarmerOrderRouter,
   createNotificationRouter,
 } = require("./orderTrackingRoutes");
+const { createPushRouter } = require("./pushRoutes");
 const { startReservationExpiryWorker, startPaymentApplicationRetryWorker } = require("./orderLifecycle");
 const { startWorker: startEmailOutboxWorker } = require("./emailOutbox");
 const { publicProductImagePredicate } = require("./imageRights");
@@ -269,6 +270,7 @@ function createApp(options = {}) {
       return enforceAdminMfa(req, res, next);
     });
   }, createAdminOrderWorkflowRouter({ db, auth }));
+  app.use("/api/notifications/push", createPushRouter({ db, auth }));
   app.use("/api/notifications", createNotificationRouter({ db, auth }));
   app.use("/api/customer-experience", createCustomerExperienceRouter({
     db,

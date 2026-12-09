@@ -3,6 +3,7 @@
 const { createHash } = require("node:crypto");
 const { all, get, run } = require("./sqlite");
 const { enqueue } = require("./emailOutbox");
+const push = require("./pushService");
 
 const FULFILLMENT_TRANSITIONS = Object.freeze({
   confirmed: new Set(["processing"]),
@@ -119,6 +120,9 @@ async function recordOrderEvent(db, {
       await run(db, `INSERT INTO user_notifications(user_id,order_id,event_key,event_type,title,body,created_at)
         VALUES(?,?,?,?,?,?,?)`,
       [user.id, orderId, eventKey, eventType, copy.title, copy.body, safeTimestamp(now)]);
+      // Push delivery is a foundation hook. It is skipped unless a full VAPID
+      // configuration and sender exist, so no false delivery claim is made.
+      await push.notifyPush(db, { userId: user.id, eventType, title: copy.title, body: copy.body }).catch(() => {});
       notified += 1;
     }
   }
