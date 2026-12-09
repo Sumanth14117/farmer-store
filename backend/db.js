@@ -2378,6 +2378,26 @@ async function migrateDatabase(db) {
       await run(db, "INSERT INTO schema_migrations(version,name) VALUES(38,'farmer-offers-catalogue-links-and-otp-registration')");
     }
 
+    if (!versions.has(39)) {
+      // M17 push foundation. The endpoint hash is unique per user so repeated
+      // subscriptions from the same browser update one row instead of growing
+      // the table. Delivery stays disabled until VAPID configuration exists.
+      await run(db, `CREATE TABLE IF NOT EXISTS push_subscriptions (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        endpoint TEXT NOT NULL,
+        endpoint_hash TEXT NOT NULL,
+        p256dh TEXT NOT NULL,
+        auth TEXT NOT NULL,
+        user_agent TEXT,
+        created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        last_seen_at TEXT,
+        UNIQUE(user_id,endpoint_hash)
+      )`);
+      await run(db, "CREATE INDEX IF NOT EXISTS idx_push_subscriptions_user ON push_subscriptions(user_id)");
+      await run(db, "INSERT INTO schema_migrations(version,name) VALUES(39,'pwa-push-subscription-foundation')");
+    }
+
     await run(db, "COMMIT");
   } catch (error) {
     await run(db, "ROLLBACK").catch(() => {});

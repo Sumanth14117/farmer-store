@@ -46,7 +46,7 @@ async function initializeDatabase({ database, apply = false }) {
   try {
     await db.ready;
     const [migration] = await require("../sqlite").all(db, "SELECT MAX(version) AS version FROM schema_migrations");
-    if (Number(migration.version) !== 38) throw new Error("M13 database initialization did not reach migration 38");
+    if (Number(migration.version) < 38) throw new Error("M13 database initialization must reach migration 38 or newer");
     console.log(JSON.stringify({ database, migrationVersion: Number(migration.version) }, null, 2));
   } finally {
     await db.closeAsync();

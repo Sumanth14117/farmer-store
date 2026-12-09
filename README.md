@@ -7,7 +7,7 @@ A React and Express agricultural marketplace backed by SQLite. M6 adds an expand
 - Frontend: React 19, Vite, React Router, and Recharts (`frontend/src`).
 - Backend: Express 5, bcrypt, jsonwebtoken, and SQLite (`backend`).
 - SQLite schema migrations are versioned in `schema_migrations` and applied transactionally by the backend at startup.
-- Migration 34 adds order tracking; additive migration 35 adds refund idempotency, safe legacy ownership classification, explicit admin assignment audit history and supporting indexes. Additive migration 36 adds delivery addresses, farmer delivery profiles and immutable delivery quotes without rewriting migrations 1–35. Additive migration 38 links farmer offers to canonical M13 catalogue products and adds registration OTP challenges (M14/M15).
+- Migration 34 adds order tracking; additive migration 35 adds refund idempotency, safe legacy ownership classification, explicit admin assignment audit history and supporting indexes. Additive migration 36 adds delivery addresses, farmer delivery profiles and immutable delivery quotes without rewriting migrations 1–35. Additive migration 38 links farmer offers to canonical M13 catalogue products and adds registration OTP challenges (M14/M15). Additive migration 39 adds the M17 push-subscription table.
 - Products are read from SQLite. Checkout price and totals are calculated by the API. Reviews and order history are associated with database IDs.
 - Product images are validated, re-encoded with `sharp` (metadata removed, orientation applied), stored outside the source tree and served by the API with defensive headers.
 - The frontend uses semantic CSS design tokens for both light and dark themes; theme selection is independent of authentication and is applied before the app renders to prevent a flash of the wrong theme.
@@ -94,6 +94,8 @@ Migration 36 adds M12 delivery data. See [docs/M12_DELIVERY.md](docs/M12_DELIVER
 
 Migration 38 adds M14 offer/catalogue links and M15 OTP registration. See [docs/M14_MARKETPLACE.md](docs/M14_MARKETPLACE.md), [docs/M15_EMAIL_OTP_REGISTRATION.md](docs/M15_EMAIL_OTP_REGISTRATION.md) and [docs/M16_CART_ANIMATIONS.md](docs/M16_CART_ANIMATIONS.md).
 
+Migration 39 adds M17 push subscriptions. See [docs/M17_PWA_OFFLINE_NOTIFICATIONS.md](docs/M17_PWA_OFFLINE_NOTIFICATIONS.md) for the manifest, service worker, offline and push decisions, installation steps and limitations.
+
 ## Tests and checks
 
 ```powershell
@@ -123,6 +125,16 @@ docker compose up --build
 
 The backend binds to port 4000 and persists the development database through the backend bind mount. The frontend development server binds to port 5173.
 
+## PWA, offline browsing and push notifications
+
+The web client is installable. `frontend/public/manifest.webmanifest` defines the name, icons, start URL and standalone display. The service worker (`frontend/public/sw.js`) caches the application shell, versioned static assets and public catalogue reads. It never caches authenticated API responses or requests with an `Authorization` header. Old cache versions are deleted on activation.
+
+When the browser is offline, a banner states that saved information may be stale and offers a retry action. The cart is stored in local storage, merged to remove duplicate product IDs, and reconciled against the server when connectivity returns. Reconciliation updates prices, caps quantities to current stock and removes unavailable offers. An offline cart is not an order: checkout is disabled offline and the server still validates every price and stock unit.
+
+Push notifications are opt-in. Users enable or disable them from the Notifications page. The backend stores validated subscriptions in `push_subscriptions`. Set `PUSH_VAPID_PUBLIC_KEY`, `PUSH_VAPID_PRIVATE_KEY` and `PUSH_VAPID_SUBJECT` in the backend environment to expose a public key. Delivery remains disabled until a sender implementation and valid VAPID keys exist; the current release stores subscriptions only and does not send Web Push messages.
+
+Use a secure origin (HTTPS) or `localhost` to test installation and notifications. Service workers do not register on plain HTTP hosts other than localhost.
+
 ## Appearance and theme preferences
 
 Choose **Light**, **Dark** or **System** from the **Color theme** selector in the main navigation, sign-in or registration screen. The default is **System**, which follows the operating system's current light/dark setting and updates when that setting changes. Explicit Light and Dark selections are not overridden by system changes.
@@ -151,6 +163,7 @@ Theme controls are native, keyboard-operable selects with an accessible name and
 - M14: 11 fictional demo farmers and 120 offers linked to canonical M13 catalogue products, with farmer/location/delivery/rating metadata, sortable/filterable price comparison, `Bangalore`/`Bengaluru` administrative-area alias discovery, and cart revalidation of exact offer price/stock.
 - M15: email/password registration with hashed, expiring, one-time six-digit OTP (resend cooldown, attempt limits, account/IP rate limits, enumeration-safe responses), SMTP delivery support, and OTP entry UI with Google button preserved. Production requires `resend` or `smtp`, and signup fails closed with a generic service-unavailable response when delivery is not configured.
 - M16: add-to-cart fly animation, badge/button/card feedback, quantity/removal animations, loading/disabled states, and reduced-motion support; animation only after successful backend validation.
+- M17: installable PWA manifest and icons, versioned service worker with offline shell, cache cleanup, public catalogue caching, offline banner, persistent and reconciled cart, and opt-in push-subscription storage. Push delivery stays disabled until valid VAPID configuration exists.
 
 ## M8 marketplace experience
 

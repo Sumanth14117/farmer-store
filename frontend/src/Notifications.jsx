@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { getNotifications, markNotificationRead, updateNotificationPreferences } from "./api";
 import { formatOrderTimestamp } from "./orderTrackingModel";
+import PushSettings from "./components/PushSettings.jsx";
 
 export default function Notifications() {
   const [notifications, setNotifications] = useState([]);
@@ -71,6 +72,7 @@ export default function Notifications() {
       {!preferences.emailEnabled && <p className="muted">Enable email notifications only after verifying your email address.</p>}
       <button className="primary-button" type="submit" disabled={saving}>Save preferences</button>
     </form>
+    <PushSettings />
     <section className="tracking-section" aria-labelledby="notification-list-heading">
       <h2 id="notification-list-heading">Recent updates</h2>
       {loading ? <p className="page-state" role="status">Loading notifications…</p> :

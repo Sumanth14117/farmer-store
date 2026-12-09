@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { getGoogleStatus, signupUser, startGoogleLogin } from "./api";
 import { useAuth } from "./useAuth";
+import { googleStatusFromError, googleStatusFromResult, googleStatusHelp, googleStatusLabel } from "./googleStatusModel.js";
 import ThemeSelector from "./ThemeSelector";
 import OtpForm from "./components/OtpForm";
 import "./Signup.css";
@@ -19,8 +20,8 @@ export default function Signup() {
   const { login } = useAuth();
 
   useEffect(() => {
-    getGoogleStatus().then((result) => setGoogleStatus(result.enabled ? "enabled" : "disabled"))
-      .catch(() => setGoogleStatus("disabled"));
+    getGoogleStatus().then((result) => setGoogleStatus(googleStatusFromResult(result)))
+      .catch((error) => setGoogleStatus(googleStatusFromError(error)));
   }, []);
 
   async function submit(event) {
@@ -84,8 +85,9 @@ export default function Signup() {
           <h1>🌾 Farmer Store</h1>
           <p className="subtitle">Create your customer account</p>
           <button type="button" disabled={busy || googleStatus !== "enabled"} onClick={googleSignup}>
-            {googleStatus === "enabled" ? "Continue with Google" : googleStatus === "checking" ? "Checking Google sign-in…" : "Google sign-in unavailable"}
+            {googleStatusLabel(googleStatus)}
           </button>
+          {googleStatusHelp(googleStatus) && <p className="muted" role="status">{googleStatusHelp(googleStatus)}</p>}
           <label>Full name<input value={name} autoComplete="name" onChange={(event) => setName(event.target.value)} required minLength={2} maxLength={100} /></label>
           <label>Email<input type="email" value={email} autoComplete="email" onChange={(event) => setEmail(event.target.value)} required maxLength={254} /></label>
           <label>Password<input type="password" autoComplete="new-password" value={password} onChange={(event) => setPassword(event.target.value)} required minLength={8} maxLength={128} /></label>

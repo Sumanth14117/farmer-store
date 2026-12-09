@@ -21,7 +21,7 @@ function productIdOf(item) {
   return Number.isSafeInteger(productId) && productId > 0 ? productId : null;
 }
 
-export default function Cart({ cart, setCart }) {
+export default function Cart({ cart, setCart, notice = "" }) {
   const navigate = useNavigate();
   const [removing, setRemoving] = useState(null);
   const total = cart.reduce((sum, item) => sum + Number(item.price || 0) * Number(item.qty || 0), 0);
@@ -40,6 +40,7 @@ export default function Cart({ cart, setCart }) {
     }, 180);
   }
   return <section className="content-page"><h1>Your cart</h1>
+    {notice && <p className="state-warning" role="status">{notice}</p>}
     {cart.length === 0 ? <div className="empty-state">Your cart is empty. <Link to="/store">Browse products</Link></div> : <>
       <div className="cart-list">{cart.map((item) => {
         const productId = productIdOf(item);

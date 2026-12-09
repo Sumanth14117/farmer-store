@@ -82,6 +82,9 @@ async function resolveFile(pathname) {
 }
 
 function cacheControl(pathname, fallback) {
+  // Revalidate the service worker and manifest so clients can pick up updates
+  // instead of staying on a cached worker for the full asset lifetime.
+  if (pathname === "/sw.js" || pathname === "/manifest.webmanifest") return "no-cache";
   if (fallback || pathname === "/" || pathname === "/index.html") return "no-cache";
   if (pathname.startsWith("/assets/")) return "public, max-age=31536000, immutable";
   return "public, max-age=3600";

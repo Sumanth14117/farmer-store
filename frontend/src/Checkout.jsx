@@ -10,6 +10,7 @@ import {
   validateCoupon,
 } from "./api";
 import { clearCheckoutAttempt, getOrCreateCheckoutAttempt, isDefinitiveCheckoutFailure } from "./checkoutAttempt";
+import { offlineCheckoutError } from "./checkoutOnline.js";
 
 const emptyAddress = { name: "", phone: "", street: "", city: "", pincode: "", latitude: "", longitude: "" };
 export default function Checkout({ cart, setCart }) {
@@ -31,6 +32,14 @@ export default function Checkout({ cart, setCart }) {
   const [couponQuote, setCouponQuote] = useState(null);
   const [couponBusy, setCouponBusy] = useState(false);
   const [couponError, setCouponError] = useState("");
+  const [online, setOnline] = useState(() => typeof navigator === "undefined" || navigator.onLine);
+  useEffect(() => {
+    const goOnline = () => setOnline(true);
+    const goOffline = () => setOnline(false);
+    window.addEventListener("online", goOnline);
+    window.addEventListener("offline", goOffline);
+    return () => { window.removeEventListener("online", goOnline); window.removeEventListener("offline", goOffline); };
+  }, []);
   const estimate = cart.reduce((sum, item) => sum + Number(item.price || 0) * Number(item.qty || 0), 0);
   const items = useMemo(() => cart.map((item) => ({ productId: Number(item.productId ?? item.id), quantity: Number(item.qty) })), [cart]);
   const cartKey = JSON.stringify(items);
@@ -172,6 +181,8 @@ export default function Checkout({ cart, setCart }) {
   }
   async function submit(event) {
     event.preventDefault(); setError("");
+    const offlineError = offlineCheckoutError(online);
+    if (offlineError) { setError(offlineError); return; }
     if (!cart.length) { setError("Your cart is empty."); return; }
     if (items.some((item) => !Number.isSafeInteger(item.productId) || item.productId <= 0)) { setError("Remove outdated saved items and add them again from the catalogue."); return; }
     if (!deliveryGroups || !choicesReady) { setError("Check delivery options and choose a method for each farmer group."); return; }
@@ -252,7 +263,8 @@ export default function Checkout({ cart, setCart }) {
       </section>
       <div className="order-summary"><h2>Order summary</h2>{cart.map((item, index) => <div className="summary-line" key={`${item.productId ?? item.id ?? item.name}-${index}`}><span>{item.name} × {item.qty}</span><span>₹{(Number(item.price || 0) * Number(item.qty || 0)).toFixed(2)}</span></div>)}{couponQuote ? <><div className="summary-line"><span>Subtotal (server preview)</span><span>₹{(couponQuote.subtotalMinor / 100).toFixed(2)}</span></div><div className="summary-line"><span>Coupon discount</span><span>−₹{(couponQuote.discountMinor / 100).toFixed(2)}</span></div><div className="summary-line summary-total"><span>Estimated payable</span><strong>₹{(couponQuote.payableMinor / 100).toFixed(2)}</strong></div></> : <div className="summary-line summary-total"><span>Estimated total</span><strong>₹{estimate.toFixed(2)}</strong></div>}<p className="muted">Final prices and coupon eligibility are confirmed by the server when your order is placed.</p></div>
       {error && <p className="form-error" role="alert">{error}</p>}
-      <button className="primary-button" type="submit" disabled={busy}>{busy ? "Placing order…" : "Place order"}</button>
+      {!online && <p className="form-error" role="alert">You are offline. An order cannot be placed until the connection returns.</p>}
+      <button className="primary-button" type="submit" disabled={busy || !online}>{busy ? "Placing order…" : "Place order"}</button>
     </form>
   </section>;
 }

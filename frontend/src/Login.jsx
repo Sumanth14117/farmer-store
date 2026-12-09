@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { getGoogleStatus, loginUser, startGoogleLogin, verifyMfaLogin } from "./api";
 import { useAuth } from "./useAuth";
+import { googleStatusFromError, googleStatusFromResult, googleStatusHelp, googleStatusLabel } from "./googleStatusModel.js";
 import ThemeSelector from "./ThemeSelector";
 import OtpForm from "./components/OtpForm";
 import "./Login.css";
@@ -18,7 +19,7 @@ export default function Login() {
     navigate = useNavigate(),
     { login } = useAuth();
   useEffect(() => {
-    getGoogleStatus().then(x => setGoogleStatus(x.enabled ? "enabled" : "disabled")).catch(() => setGoogleStatus("disabled"));
+    getGoogleStatus().then(result => setGoogleStatus(googleStatusFromResult(result))).catch(error => setGoogleStatus(googleStatusFromError(error)));
   }, []);
   useEffect(() => {
     const match = window.location.hash.match(/(?:^#|&)mfa_challenge=([^&]+)/);
@@ -71,5 +72,5 @@ export default function Login() {
   if (unverified) {
     return <div className="auth-page"><ThemeSelector className="theme-control--auth" /><OtpForm email={unverified.email} expiresAt={unverified.expiresAt} resendAfterSeconds={unverified.resendAfterSeconds} onVerified={(d) => { if (d?.accessToken && d?.user) { login(d.accessToken, d.user); navigate("/store", { replace: true }); } else { setUnverified(null); setMessage("Email verified. Sign in to continue."); } }} onBack={() => { setUnverified(null); setMessage(""); }} /></div>;
   }
-  return <div className="auth-page"><ThemeSelector className="theme-control--auth" /><form className="auth-card" onSubmit={submit}><h1>🌾 Farmer Store</h1><p className="subtitle">Sign in to your account</p><button type="button" disabled={busy || googleStatus !== "enabled"} onClick={googleLogin}>{googleStatus === "enabled" ? "Continue with Google" : googleStatus === "checking" ? "Checking Google sign-in…" : "Google sign-in unavailable"}</button><label>Email<input type="email" autoComplete="email" value={email} onChange={e => setEmail(e.target.value)} required maxLength={254} /></label><label>Password<input type="password" autoComplete="current-password" value={password} onChange={e => setPassword(e.target.value)} required maxLength={128} /></label><button type="submit" disabled={busy}>{busy ? "Signing in…" : "Sign in"}</button>{message && <p className="form-error" role="alert">{message}</p>}<p className="switch">New to Farmer Store? <Link to="/signup">Create an account</Link></p><p className="switch"><Link to="/forgot-password">Forgot password?</Link></p></form></div>;
+  return <div className="auth-page"><ThemeSelector className="theme-control--auth" /><form className="auth-card" onSubmit={submit}><h1>🌾 Farmer Store</h1><p className="subtitle">Sign in to your account</p><button type="button" disabled={busy || googleStatus !== "enabled"} onClick={googleLogin}>{googleStatusLabel(googleStatus)}</button>{googleStatusHelp(googleStatus) && <p className="muted" role="status">{googleStatusHelp(googleStatus)}</p>}<label>Email<input type="email" autoComplete="email" value={email} onChange={e => setEmail(e.target.value)} required maxLength={254} /></label><label>Password<input type="password" autoComplete="current-password" value={password} onChange={e => setPassword(e.target.value)} required maxLength={128} /></label><button type="submit" disabled={busy}>{busy ? "Signing in…" : "Sign in"}</button>{message && <p className="form-error" role="alert">{message}</p>}<p className="switch">New to Farmer Store? <Link to="/signup">Create an account</Link></p><p className="switch"><Link to="/forgot-password">Forgot password?</Link></p></form></div>;
 }

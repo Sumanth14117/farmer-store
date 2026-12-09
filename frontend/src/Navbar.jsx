@@ -9,15 +9,15 @@ import {
 } from "./navigationMenu.js";
 
 export default function Navbar({
-  cart,
-  setCart
+  cart
 }) {
   const navigate = useNavigate();
   const location = useLocation();
   const [menu, dispatch] = useReducer(navigationMenuReducer, initialNavigationMenu);
   const {
     user,
-    logout
+    logout,
+    unverified
   } = useAuth();
   const cartCount = cart.reduce((sum, item) => sum + (Number(item.qty) || 0), 0);
   useEffect(() => {
@@ -34,7 +34,7 @@ export default function Navbar({
   function handleLogout() {
     dispatch({ type: "close" });
     logout();
-    setCart([]);
+    // The cart follows the new account or guest key after the user becomes null.
     navigate("/login", {
       replace: true
     });
@@ -56,8 +56,9 @@ export default function Navbar({
         <Link to="/store" onClick={closeOnNavigate}>Store</Link><Link to="/nearby" onClick={closeOnNavigate}>Nearby farmers</Link><Link to="/compare" onClick={closeOnNavigate}>Compare prices</Link>{user?.role === "customer" && <Link to="/orders" onClick={closeOnNavigate}>My orders</Link>}{user && <Link to="/notifications" onClick={closeOnNavigate}>Notifications</Link>}<Link to="/profile" onClick={closeOnNavigate}>Profile</Link>
         {user?.role === "customer" && <><Link to="/wishlist" onClick={closeOnNavigate}>Wishlist</Link><Link to="/recently-viewed" onClick={closeOnNavigate}>Recently viewed</Link></>}
         {user?.role === "customer" && <Link to="/farmer-application" onClick={closeOnNavigate}>Become a Farmer</Link>}
-        {user?.role === "farmer" && <><Link to="/farmer-application" onClick={closeOnNavigate}>Farmer status</Link><Link to="/farmer/products" onClick={closeOnNavigate}>My products</Link><Link to="/farmer/orders" onClick={closeOnNavigate}>Orders</Link><Link to="/farmer/analytics" onClick={closeOnNavigate}>Analytics</Link></>}
-        {user?.role === "admin" && <><Link to="/dashboard" onClick={closeOnNavigate}>Admin dashboard</Link><Link to="/admin/products" onClick={closeOnNavigate}>Products</Link><Link to="/admin/coupons" onClick={closeOnNavigate}>Coupons</Link><Link to="/admin/order-requests" onClick={closeOnNavigate}>Order requests</Link><Link to="/admin/users" onClick={closeOnNavigate}>Users</Link><Link to="/admin/farmer-applications" onClick={closeOnNavigate}>Farmer applications</Link></>}
+        {/* Privileged links stay hidden while the offline identity is unverified. */}
+        {!unverified && user?.role === "farmer" && <><Link to="/farmer-application" onClick={closeOnNavigate}>Farmer status</Link><Link to="/farmer/products" onClick={closeOnNavigate}>My products</Link><Link to="/farmer/orders" onClick={closeOnNavigate}>Orders</Link><Link to="/farmer/analytics" onClick={closeOnNavigate}>Analytics</Link></>}
+        {!unverified && user?.role === "admin" && <><Link to="/dashboard" onClick={closeOnNavigate}>Admin dashboard</Link><Link to="/admin/products" onClick={closeOnNavigate}>Products</Link><Link to="/admin/coupons" onClick={closeOnNavigate}>Coupons</Link><Link to="/admin/order-requests" onClick={closeOnNavigate}>Order requests</Link><Link to="/admin/users" onClick={closeOnNavigate}>Users</Link><Link to="/admin/farmer-applications" onClick={closeOnNavigate}>Farmer applications</Link></>}
         <Link to="/cart" onClick={closeOnNavigate} data-cart-target>Cart <span className="cart-count" aria-live="polite">{cartCount}</span></Link>
         <button type="button" className="nav-logout" onClick={handleLogout}>Sign out</button>
       </nav>

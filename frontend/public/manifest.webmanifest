@@ -1,0 +1,35 @@
+{
+  "name": "Farmer Store",
+  "short_name": "Farmer Store",
+  "description": "Browse and compare products from local farmers.",
+  "id": "/store",
+  "start_url": "/store",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "portrait-primary",
+  "theme_color": "#27643c",
+  "background_color": "#f4f7f0",
+  "lang": "en",
+  "dir": "ltr",
+  "categories": ["shopping", "food"],
+  "icons": [
+    {
+      "src": "/icons/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/icons/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/icons/maskable-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ]
+}

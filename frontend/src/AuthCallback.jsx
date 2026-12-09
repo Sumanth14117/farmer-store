@@ -23,7 +23,7 @@ export default function AuthCallback() {
     }
     initializeSession().then(data => {
       if (!active) return;
-      if (data) {
+      if (data && !data.unavailable) {
         login(data.accessToken, data.user);
         navigate("/store", {
           replace: true

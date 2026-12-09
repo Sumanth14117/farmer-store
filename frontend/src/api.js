@@ -1,4 +1,5 @@
 import { resolveApiBase } from "./apiConfig.js";
+import { clearAuthSignal, writeAuthSignal } from "./authSignal.js";
 
 // Production never falls back to a development URL: a missing VITE_API_BASE_URL means
 // same-origin "/api", and an invalid value throws while the bundle is evaluated.
@@ -12,14 +13,59 @@ export class ApiError extends Error {
     this.data = data;
   }
 }
+// An asynchronous operation finished after the session changed (sign-out,
+// expiry or a new sign-in). Its result is dropped: it belongs to a session
+// that no longer exists.
+export class StaleSessionError extends Error {
+  constructor() {
+    super("The session changed while the request was in flight.");
+    this.name = "StaleSessionError";
+  }
+}
+// A network failure, timeout or server error is not an authentication decision.
+// Only an explicit 401 clears the session. A 403 is an authorization or policy
+// decision (CSRF, origin, role, verification, ownership) and keeps the session.
+export function isAuthRejection(error) {
+  return error instanceof ApiError && error.status === 401;
+}
+// A 401 or 403 while refreshing means the stored session cannot be used. The
+// caller drops the local token, but a 403 must not tell other tabs to expire.
+export function isRefreshRejection(error) {
+  return error instanceof ApiError && (error.status === 401 || error.status === 403);
+}
+// A 403 means the server accepted the session but refused this request
+// (role, CSRF, origin, verification or ownership). The session stays valid.
+export function isForbiddenError(error) {
+  return error instanceof ApiError && error.status === 403;
+}
+export function isUnavailableError(error) {
+  if (error instanceof StaleSessionError) return false;
+  if (!(error instanceof ApiError)) return true;
+  return error.status === 408 || error.status >= 500 && error.status <= 599;
+}
+export const OFFLINE_SESSION_ERROR = "You are offline. This action needs a connection and a confirmed sign-in.";
+// "anonymous" | "verified" | "unverified". A restored offline identity is
+// "unverified" and must never authorize a protected API request.
+let sessionTrust = "anonymous";
+export const getSessionTrust = () => sessionTrust;
+export const setSessionTrust = state => {
+  sessionTrust = state === "verified" || state === "unverified" ? state : "anonymous";
+};
 let accessToken = null;
 let csrfToken = null;
 let refreshPromise = null;
+// Bumped on every explicit clear and every explicit sign-in. An operation that
+// started under an older generation must not write any authentication state.
+let sessionGeneration = 0;
+export const getSessionGeneration = () => sessionGeneration;
 const authChannel = typeof window !== "undefined" && typeof BroadcastChannel !== "undefined" ? new BroadcastChannel("farmer-store-auth") : null;
 authChannel?.addEventListener("message", event => {
   if (event.data?.type === "logout") {
     accessToken = null;
     csrfToken = null;
+    sessionTrust = "anonymous";
+    refreshPromise = null;
+    sessionGeneration += 1;
     window.dispatchEvent(new Event("auth:expired"));
   } else if (event.data?.type === "login") window.dispatchEvent(new Event("auth:renewed"));
 });
@@ -27,66 +73,118 @@ export const setAccessToken = (v, {
   broadcast = true
 } = {}) => {
   accessToken = v || null;
-  if (broadcast && v) authChannel?.postMessage({
-    type: "login"
-  });
+  if (accessToken) sessionTrust = "verified";
+  if (broadcast && v) {
+    // A real sign-in supersedes every operation that started before it.
+    sessionGeneration += 1;
+    authChannel?.postMessage({
+      type: "login"
+    });
+    // A new sign-in replaces the earlier sign-out marker for this browser.
+    clearAuthSignal();
+  }
 };
 export const clearAccessToken = ({
   broadcast = true
 } = {}) => {
   accessToken = null;
   csrfToken = null;
-  if (broadcast) authChannel?.postMessage({
-    type: "logout"
-  });
+  sessionTrust = "anonymous";
+  // The generation moves forward and any refresh in flight belongs to the
+  // session that just ended. A later refresh starts a new request.
+  sessionGeneration += 1;
+  refreshPromise = null;
+  if (broadcast) {
+    authChannel?.postMessage({
+      type: "logout"
+    });
+    // Storage fallback for browsers without BroadcastChannel.
+    writeAuthSignal();
+  }
 };
+// A session-auth request must not hang the restore gate. A timeout counts as
+// "server unavailable", never as a sign-out.
+const AUTH_TIMEOUT_MS = 10000;
 async function raw(path, options = {}) {
-  const { responseType, ...fetchOptions } = options;
+  const { responseType, timeoutMs = 0, ...fetchOptions } = options;
   const headers = new Headers(fetchOptions.headers || {});
   if (fetchOptions.body && !(fetchOptions.body instanceof FormData)) headers.set("Content-Type", "application/json");
   if (accessToken) headers.set("Authorization", `Bearer ${accessToken}`);
   if (csrfToken && ["POST", "PATCH", "DELETE", "PUT"].includes((fetchOptions.method || "GET").toUpperCase())) headers.set("X-CSRF-Token", csrfToken);
-  const response = await fetch(`${API_BASE}${path}`, {
-    ...fetchOptions,
-    headers,
-    credentials: "include"
-  });
-  let data = {};
-  if (responseType === "blob" && response.ok) data = await response.blob();
-  else try { data = await response.json(); } catch { data = {}; }
-  if (!response.ok) throw new ApiError(data.error || `Request failed (${response.status})`, response.status, data);
-  return data;
-}
-async function refresh() {
-  if (!refreshPromise) {
-    refreshPromise = (async () => {
-      const rotate = async () => {
-        const csrf = await raw("/auth/csrf", {
-          method: "GET"
-        });
-        csrfToken = csrf.csrfToken;
-        const data = await raw("/auth/refresh", {
-          method: "POST",
-          body: "{}"
-        });
-        csrfToken = data.csrfToken || csrfToken;
-        accessToken = data.accessToken;
-        return data;
-      };
-      return globalThis.navigator?.locks?.request ? globalThis.navigator.locks.request("farmer-store-session-refresh", rotate) : rotate();
-    })().catch(e => {
-      clearAccessToken();
-      throw e;
-    }).finally(() => {
-      refreshPromise = null;
+  const controller = timeoutMs > 0 && !fetchOptions.signal ? new AbortController() : null;
+  const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
+  try {
+    const response = await fetch(`${API_BASE}${path}`, {
+      ...fetchOptions,
+      headers,
+      credentials: "include",
+      ...(controller ? { signal: controller.signal } : {})
     });
+    let data = {};
+    if (responseType === "blob" && response.ok) data = await response.blob();
+    else try { data = await response.json(); } catch { data = {}; }
+    if (!response.ok) throw new ApiError(data.error || `Request failed (${response.status})`, response.status, data);
+    return data;
+  } finally {
+    if (timer) clearTimeout(timer);
   }
+}
+async function refresh({ timeoutMs = AUTH_TIMEOUT_MS } = {}) {
+  if (refreshPromise) return refreshPromise;
+  const generation = sessionGeneration;
+  const rotate = async () => {
+    const csrf = await raw("/auth/csrf", {
+      method: "GET",
+      timeoutMs
+    });
+    if (generation !== sessionGeneration) throw new StaleSessionError();
+    csrfToken = csrf.csrfToken;
+    const data = await raw("/auth/refresh", {
+      method: "POST",
+      body: "{}",
+      timeoutMs
+    });
+    if (generation !== sessionGeneration) throw new StaleSessionError();
+    csrfToken = data.csrfToken || csrfToken;
+    accessToken = data.accessToken;
+    return data;
+  };
+  // One refresh at a time per tab. The lock serializes tabs that share cookies.
+  const started = (async () => globalThis.navigator?.locks?.request ? globalThis.navigator.locks.request("farmer-store-session-refresh", rotate) : rotate())().then(data => {
+    if (generation !== sessionGeneration) throw new StaleSessionError();
+    sessionTrust = "verified";
+    return data;
+  }).catch(e => {
+    // A stale result is not a rejection: the session already changed.
+    if (e instanceof StaleSessionError) throw e;
+    // Keep the in-memory token when the server is unreachable. It is still
+    // valid until the server says otherwise.
+    if (isAuthRejection(e)) clearAccessToken();
+    // The session cannot be refreshed (for example a missing CSRF proof).
+    // Drop this tab's token only: the session is not confirmed expired, so
+    // other tabs must not be signed out.
+    else if (isRefreshRejection(e)) clearAccessToken({
+      broadcast: false
+    });
+    throw e;
+  });
+  // Only this refresh may clear the slot. A newer refresh that started after
+  // an explicit clear must not be dropped by this one.
+  const tracked = started.finally(() => {
+    if (refreshPromise === tracked) refreshPromise = null;
+  });
+  refreshPromise = tracked;
   return refreshPromise;
 }
-export async function initializeSession() {
+// Returns the session on success, null when the server rejected the session,
+// and { unavailable: true } when the server could not be reached.
+export async function initializeSession(options = {}) {
   try {
-    return await refresh();
-  } catch {
+    return await refresh(options);
+  } catch (error) {
+    // The session changed under the request. The caller decides what to keep.
+    if (error instanceof StaleSessionError) return null;
+    if (isUnavailableError(error)) return { unavailable: true };
     return null;
   }
 }
@@ -97,6 +195,12 @@ export async function apiRequest(path, options = {}) {
     responseType,
     ...requestOptions
   } = options;
+  // An identity restored from the offline summary is never allowed to call a
+  // protected endpoint. The backend would reject it anyway; fail fast instead.
+  if (auth && sessionTrust === "unverified") {
+    throw new ApiError(OFFLINE_SESSION_ERROR, 0, { offline: true, unverified: true });
+  }
+  const generation = sessionGeneration;
   try {
     return await raw(path, { ...requestOptions, responseType });
   } catch (e) {
@@ -107,11 +211,16 @@ export async function apiRequest(path, options = {}) {
           ...options,
           retry: false
         });
-      } catch {
-        clearAccessToken();
+      } catch (retryError) {
+        // The session changed while the retry ran. The old 401 must not clear
+        // the session that exists now.
+        if (retryError instanceof StaleSessionError) throw retryError;
+        // The original 401/403 below still decides whether the session ends.
       }
     }
-    if (e.status === 401 && auth && typeof window !== "undefined") {
+    if (isAuthRejection(e) && auth && typeof window !== "undefined") {
+      // A newer sign-in owns the session now: keep its token and its UI.
+      if (generation !== sessionGeneration && accessToken) throw e;
       clearAccessToken();
       window.dispatchEvent(new Event("auth:expired"));
     }
@@ -139,12 +248,17 @@ export const resendRegistrationOtp = b => apiRequest("/auth/register/otp/resend"
   auth: false,
   body: json(b)
 });
-export const getCurrentUser = () => apiRequest("/auth/me");
+export const getCurrentUser = () => apiRequest("/auth/me", { timeoutMs: AUTH_TIMEOUT_MS });
 export async function logoutUser() {
+  const generation = sessionGeneration;
+  // A sign-in that lands while this logout is in flight owns the session now.
+  const newerSignIn = () => generation !== sessionGeneration && Boolean(accessToken);
   try {
     const c = await apiRequest("/auth/csrf", {
       auth: false
     });
+    // Do not write a stale CSRF token or revoke the new session.
+    if (newerSignIn()) return;
     csrfToken = c.csrfToken;
     return await apiRequest("/auth/logout", {
       method: "POST",
@@ -152,7 +266,8 @@ export async function logoutUser() {
       body: "{}"
     });
   } finally {
-    clearAccessToken();
+    // The old logout must not clear the new session or write a logout marker.
+    if (!newerSignIn()) clearAccessToken();
   }
 }
 export const getGoogleStatus = () => apiRequest("/auth/google/status", {

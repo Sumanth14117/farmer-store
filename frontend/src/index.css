@@ -655,3 +655,43 @@ input, textarea, select { width: 100%; border: 1px solid var(--border-input); bo
   .tracking-items li, .notification-list li { align-items: flex-start; flex-direction: column; }
   .tracking-actions button, .tracking-request-form button { flex: 1 1 100%; }
 }
+
+/* M17: safe-area handling for installed (standalone) displays. */
+.navbar {
+  padding-left: max(16px, env(safe-area-inset-left));
+  padding-right: max(16px, env(safe-area-inset-right));
+}
+main {
+  padding-left: max(0px, env(safe-area-inset-left));
+  padding-right: max(0px, env(safe-area-inset-right));
+  padding-bottom: env(safe-area-inset-bottom);
+}
+
+/* M17: offline and install notices. */
+.offline-banner,
+.install-banner {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 10px 16px;
+  font-size: 0.95rem;
+}
+.offline-banner {
+  background: var(--color-warning-soft);
+  color: var(--color-warning);
+}
+.install-banner {
+  background: var(--surface-elevated);
+  color: var(--text-primary);
+  border-bottom: 1px solid var(--border-strong);
+}
+.offline-retry {
+  border: 1px solid currentColor;
+  background: transparent;
+  color: inherit;
+  border-radius: 6px;
+  padding: 4px 10px;
+  cursor: pointer;
+}
