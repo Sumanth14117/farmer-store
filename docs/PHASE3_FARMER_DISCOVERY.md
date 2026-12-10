@@ -153,18 +153,25 @@ The existing screens were reused without redesign:
 * `ComparePrices.jsx` copy now describes dimension-based comparison, and an offer whose stated
   unit differs from the group's comparison unit shows the derived per-kg/litre/item price next
   to the stated price. No layout, styling or navigation changed.
-* Discovery cards and listing headers carry `public_id`; the deferred farm-profile route can
-  link by it.
+* Discovery cards and listing headers carry `public_id`; the farm-profile route links by it.
 
-Deferred to the UI phase (backend is ready):
+### M18 — public farmer profiles and storefronts (implemented)
 
-1. A farmer profile route such as `/farmers/:publicId` rendering
-   `GET /api/marketplace/farmers/:publicId`, with the product grid from
-   `/farmers/:publicId/products`.
-2. Linking the farm name on nearby cards and on comparison offers to that route.
-3. An availability control on comparison (`available` / `all`) and a "sold out" row style for
-   `availability: "unavailable"` offers, which have no public detail link or image.
-4. Any distance presentation — blocked until the location requirements above are met.
+The deferred UI items are now implemented. See `docs/M18_FARMER_PROFILES_STOREFRONTS.md` for
+routes, contracts, privacy rules and tests.
+
+1. **Implemented.** Route `/farmers/:publicId` renders
+   `GET /api/marketplace/farmers/:publicId` and the storefront grid from
+   `GET /api/marketplace/farmers/:publicId/products`
+   (`frontend/src/FarmerProfile.jsx`).
+2. **Implemented.** Farm names on nearby cards and on comparison offers link to the profile
+   only when a valid `public_id` / `farmer_public_id` is present
+   (`frontend/src/NearbyFarmers.jsx`, `frontend/src/ComparePrices.jsx`).
+3. **Implemented.** Comparison has an availability control (`available` / `all`), a "sold out"
+   row style, no detail link and no add-to-cart action for an unavailable offer.
+4. **Still deferred.** Distance presentation remains blocked until the location requirements
+   above are met. Profiles and listings keep `distance: null` and
+   `distance_available: false`.
 
 ## Data notes
 
