@@ -2,6 +2,7 @@ import { useState } from "react";
 import { Link } from "react-router-dom";
 import { getNearbyFarmers } from "./api";
 import { locationSummary, marketplaceState, proximityExplanation, proximityLabel, validateDiscoveryInput } from "./marketplaceModel";
+import { farmerProfilePath } from "./farmerProfileModel";
 
 const PAGE_SIZE = 12;
 
@@ -56,12 +57,15 @@ export default function NearbyFarmers() {
     {state === "empty" && <p className="empty-state">{searched ? "No approved farmers match this location yet. Try a nearby city, district or another PIN code." : "Enter a city, locality or six-digit PIN code to see approved farms."}</p>}
 
     {state === "ready" && <>
-      <div className="nearby-grid">{farmers.map((farmer, index) => <article className="nearby-card" key={`${farmer.farm_name}-${farmer.pincode}-${index}`}>
-        <div className="nearby-card-heading"><div><h2>{farmer.farm_name}</h2><p className="product-location">{locationSummary(farmer)}{farmer.pincode ? ` · ${farmer.pincode}` : ""}</p></div><span className="proximity-badge">{proximityLabel(farmer)}</span></div>
+      <div className="nearby-grid">{farmers.map((farmer, index) => {
+        const profileHref = farmerProfilePath(farmer.public_id);
+        return <article className="nearby-card" key={`${farmer.farm_name}-${farmer.pincode}-${index}`}>
+        <div className="nearby-card-heading"><div><h2>{profileHref ? <Link className="farmer-name-link" to={profileHref}>{farmer.farm_name}</Link> : farmer.farm_name}</h2><p className="product-location">{locationSummary(farmer)}{farmer.pincode ? ` · ${farmer.pincode}` : ""}</p></div><span className="proximity-badge">{proximityLabel(farmer)}</span></div>
         <p className="muted">{proximityExplanation(farmer)}</p>
         <p>{farmer.product_count} available {farmer.product_count === 1 ? "product" : "products"}</p>
         {farmer.sample_products?.length > 0 && <ul className="nearby-products">{farmer.sample_products.map((product) => <li key={product.product_id}><Link to={`/products/${product.product_id}`}>{product.name}</Link><span>₹{Number(product.price).toFixed(2)} / {product.unit}</span></li>)}</ul>}
-      </article>)}</div>
+      </article>;
+      })}</div>
       <div className="farmer-pagination"><span>{total} approved {total === 1 ? "farmer" : "farmers"}</span><button className="secondary-button" disabled={page === 0} onClick={() => search({ pageIndex: page - 1 })}>Previous</button><button className="secondary-button" disabled={(page + 1) * PAGE_SIZE >= total} onClick={() => search({ pageIndex: page + 1 })}>Next</button></div>
     </>}
   </section>;

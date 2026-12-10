@@ -60,7 +60,9 @@ export default function Navbar({
         {!unverified && user?.role === "farmer" && <><Link to="/farmer-application" onClick={closeOnNavigate}>Farmer status</Link><Link to="/farmer/products" onClick={closeOnNavigate}>My products</Link><Link to="/farmer/orders" onClick={closeOnNavigate}>Orders</Link><Link to="/farmer/analytics" onClick={closeOnNavigate}>Analytics</Link></>}
         {!unverified && user?.role === "admin" && <><Link to="/dashboard" onClick={closeOnNavigate}>Admin dashboard</Link><Link to="/admin/products" onClick={closeOnNavigate}>Products</Link><Link to="/admin/coupons" onClick={closeOnNavigate}>Coupons</Link><Link to="/admin/order-requests" onClick={closeOnNavigate}>Order requests</Link><Link to="/admin/users" onClick={closeOnNavigate}>Users</Link><Link to="/admin/farmer-applications" onClick={closeOnNavigate}>Farmer applications</Link></>}
         <Link to="/cart" onClick={closeOnNavigate} data-cart-target>Cart <span className="cart-count" aria-live="polite">{cartCount}</span></Link>
-        <button type="button" className="nav-logout" onClick={handleLogout}>Sign out</button>
+        {user
+          ? <button type="button" className="nav-logout" onClick={handleLogout}>Sign out</button>
+          : <Link className="nav-logout" to="/login" onClick={closeOnNavigate}>Sign in</Link>}
       </nav>
     </div>
     <ThemeSelector className="theme-control--navbar" />
