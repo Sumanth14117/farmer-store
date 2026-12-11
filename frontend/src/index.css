@@ -740,6 +740,33 @@ main {
 .offer-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
 .offer-actions > button { min-height: 34px; padding: 6px 10px; font-size: .86rem; }
 
+/* M20 admin analytics and append-only audit activity. */
+.admin-analytics { max-width: 1320px; }
+.admin-analytics-filters { display: grid; grid-template-columns: repeat(2, minmax(150px, 220px)) auto minmax(220px, 1fr); align-items: end; gap: 12px; margin: 20px 0; padding: 16px; border: 1px solid var(--border-default); border-radius: 14px; background: var(--surface); }
+.admin-analytics-filters label, .admin-audit-heading label { display: grid; gap: 6px; color: var(--text-secondary); font-size: .86rem; font-weight: 650; }
+.admin-analytics-filters input, .admin-audit-heading select { min-height: 44px; padding: 8px 10px; border: 1px solid var(--border-default); border-radius: 8px; background: var(--surface); color: var(--text-primary); }
+.admin-analytics-range, .admin-analytics-definition { color: var(--text-muted); font-size: .86rem; line-height: 1.5; }
+.admin-stats-grid { grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); }
+.admin-stats-grid .stat-card { min-width: 0; }
+.admin-stats-grid .stat-card strong { overflow-wrap: anywhere; }
+.admin-stats-grid .stat-card small { display: block; margin-top: 6px; color: var(--text-muted); line-height: 1.45; }
+.admin-analytics-charts { margin: 20px 0; }
+.admin-analytics-tables { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 430px), 1fr)); gap: 18px; margin: 18px 0; }
+.admin-analytics-tables .chart-card, .admin-analytics-charts .chart-card, .admin-audit-section { min-width: 0; padding: 16px; border: 1px solid var(--border-default); border-radius: 14px; background: var(--surface); color: var(--text-primary); box-shadow: var(--shadow-card); }
+.admin-analytics .table-scroll { overflow-x: auto; max-width: 100%; }
+.admin-analytics table { width: 100%; border-collapse: collapse; font-size: .9rem; }
+.admin-analytics th, .admin-analytics td { padding: 9px 10px; border-bottom: 1px solid var(--border-subtle); text-align: left; vertical-align: top; overflow-wrap: anywhere; }
+.admin-analytics th { color: var(--text-secondary); font-size: .78rem; letter-spacing: .03em; }
+.admin-audit-heading, .admin-audit-pagination { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; }
+.admin-audit-heading h2 { margin-bottom: 4px; }
+.admin-audit-heading p { margin: 0; color: var(--text-muted); }
+.admin-audit-heading label { min-width: 190px; }
+.admin-audit-pagination { justify-content: flex-end; margin-top: 14px; }
+.admin-audit-pagination span { margin-right: auto; color: var(--text-muted); }
+.admin-export-status { margin: 10px 0; color: var(--text-secondary); }
+@media (max-width: 760px) { .admin-analytics-filters { grid-template-columns: 1fr 1fr; } .admin-analytics-filters button { grid-column: 1 / -1; min-height: 44px; } .admin-analytics-range { grid-column: 1 / -1; } }
+@media (max-width: 480px) { .admin-analytics-filters { grid-template-columns: 1fr; } .admin-analytics-filters button, .admin-analytics-range { grid-column: auto; } .admin-audit-heading { align-items: stretch; flex-direction: column; } .admin-audit-heading label { width: 100%; } }
+
 /* M19 advanced farmer comparison and offers. Every colour and surface comes from an existing
    theme token, so Light, Dark and System themes stay consistent. */
 .compare-filters { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); align-items: end; gap: 12px; margin: 20px 0 10px; padding: 16px; border: 1px solid var(--border-default); border-radius: 14px; background: var(--surface); }

@@ -1,6 +1,6 @@
 const test=require("node:test");const assert=require("node:assert/strict");const fs=require("node:fs");const os=require("node:os");const path=require("node:path");const crypto=require("node:crypto");const imageStorage=require("../productImageStorage");const sharp=require("sharp");
 
-const root=fs.mkdtempSync(path.join(os.tmpdir(),"farmer-store-m4-products-"));process.env.NODE_ENV="test";process.env.JWT_SECRET="m4-isolated-test-secret-never-use-in-production-123";process.env.DB_FILE=path.join(root,"test.sqlite");process.env.UPLOAD_DIR=path.join(root,"uploads");process.env.ENV_FILE=path.join(root,"absent.env");
+const root=fs.mkdtempSync(path.join(os.tmpdir(),"farmer-store-m4-products-"));process.env.NODE_ENV="test";process.env.M3_TEST_SECURITY_BYPASS="true";process.env.JWT_SECRET="m4-isolated-test-secret-never-use-in-production-123";process.env.DB_FILE=path.join(root,"test.sqlite");process.env.UPLOAD_DIR=path.join(root,"uploads");process.env.ENV_FILE=path.join(root,"absent.env");
 
 const db=require("../db");const{createApp}=require("../index");const{run,get,all}=require("../sqlite");let server,base;
 

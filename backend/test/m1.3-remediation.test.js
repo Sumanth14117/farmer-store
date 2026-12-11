@@ -4,6 +4,7 @@ const fs = require("node:fs/promises");
 const os = require("node:os");
 const path = require("node:path");
 // Keep the module-level handle in memory so this test cannot migrate a real database.
+process.env.NODE_ENV = "test";
 process.env.DB_FILE = ":memory:";
 process.env.ENV_FILE = path.join(os.tmpdir(), "farmer-store-m1.3-absent.env");
 const database = require("../db");

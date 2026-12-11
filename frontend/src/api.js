@@ -305,6 +305,10 @@ export const updatePassword = b => apiRequest("/auth/password", {
   body: json(b)
 });
 export const getAdminUsers = (limit = 25, offset = 0) => apiRequest(`/admin/users?limit=${limit}&offset=${offset}`);
+const adminAnalyticsQuery = params => { const query = new URLSearchParams(Object.entries(params || {}).filter(([, value]) => value !== undefined && value !== "")); return query.size ? `?${query}` : ""; };
+export const getAdminAnalytics = params => apiRequest(`/admin/analytics/summary${adminAnalyticsQuery(params)}`);
+export const getAdminAudit = params => apiRequest(`/admin/analytics/audit${adminAnalyticsQuery(params)}`);
+export const getAdminReport = (kind, params) => apiRequest(`/admin/analytics/reports/${encodeURIComponent(kind)}.csv${adminAnalyticsQuery(params)}`, { responseType: "blob" });
 export const updateAdminRole = (id, role) => apiRequest(`/admin/users/${id}/role`, {
   method: "PATCH",
   body: json({

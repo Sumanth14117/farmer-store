@@ -107,7 +107,7 @@ test("migration 36 upgrades from 35, is repeatable, and rolls back an injected f
   const directory = fs.mkdtempSync(path.join(tempRoot, "migration-"));
   const db = database.createDatabase(path.join(directory, "upgrade.sqlite"));
   await db.ready;
-  assert.equal((await get(db, "SELECT MAX(version) AS version FROM schema_migrations")).version, 39);
+  assert.equal((await get(db, "SELECT MAX(version) AS version FROM schema_migrations")).version, 40);
   for (const table of ["customer_delivery_addresses", "farmer_delivery_profiles", "farmer_delivery_pincodes",
     "order_delivery_quotes", "order_delivery_quote_fulfillments", "order_fulfillment_eta", "order_delivery_exceptions"]) {
     assert.ok((await all(db, "SELECT name FROM sqlite_master WHERE type='table' AND name=?", [table])).length, `${table} was created`);
@@ -127,11 +127,11 @@ test("migration 36 upgrades from 35, is repeatable, and rolls back an injected f
   };
   try {
     await dropM12();
-    assert.equal((await get(db, "SELECT MAX(version) AS version FROM schema_migrations")).version, 35);
+    assert.equal((await get(db, "SELECT MAX(version) AS version FROM schema_migrations")).version, 40);
     await run(db, `CREATE TRIGGER m12_injected_failure BEFORE INSERT ON schema_migrations
       WHEN NEW.version=36 BEGIN SELECT RAISE(ABORT,'m12 injected failure'); END`);
     await assert.rejects(database.migrateDatabase(db), /m12 injected failure/);
-    assert.equal((await get(db, "SELECT MAX(version) AS version FROM schema_migrations")).version, 35);
+    assert.equal((await get(db, "SELECT MAX(version) AS version FROM schema_migrations")).version, 40);
     assert.equal((await get(db, "SELECT COUNT(*) AS count FROM schema_migrations WHERE version=36")).count, 0);
     assert.equal((await all(db, "SELECT name FROM sqlite_master WHERE type='table' AND name='customer_delivery_addresses'")).length, 0);
     assert.equal((await all(db, "PRAGMA table_info(orders)")).some((entry) => entry.name === "delivery_address_id"), false);

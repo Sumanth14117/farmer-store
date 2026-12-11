@@ -3,6 +3,7 @@ const { all, get, run, transaction } = require("./sqlite");
 const { requireAdmin } = require("./middleware");
 const config = require("./config");
 const { createWriteLimiter } = require("./writeLimits");
+const { appendAdminAuditEvent } = require("./adminAudit");
 const {
   MAX_MINOR,
   normalizeCouponCode,
@@ -172,6 +173,7 @@ function createAdminCouponRouter({ db, auth }) {
         const row = await get(db, "SELECT * FROM coupons WHERE id=?", [inserted.lastID]);
         const detail = await couponWithDetails(db, row);
         detail.farmerName = input.farmerUserId === null ? null : (await get(db, "SELECT COALESCE(a.farm_name,u.name) AS name FROM users u LEFT JOIN farmer_applications a ON a.user_id=u.id WHERE u.id=?", [input.farmerUserId]))?.name || null;
+        await appendAdminAuditEvent(db, { actorUserId: req.user.id, action: "coupon.created", entityType: "coupon", entityId: inserted.lastID, metadata: { discountType: input.discountType, active: Boolean(input.active) }, requestId: req.id });
         return detail;
       });
       return res.status(201).json({ coupon: result });
@@ -214,6 +216,7 @@ function createAdminCouponRouter({ db, auth }) {
         await replaceRestrictions(db, id, input.productIds, input.categoryIds);
         const row = await get(db, `SELECT c.*,COALESCE(a.farm_name,u.name) AS farmer_name FROM coupons c
           LEFT JOIN users u ON u.id=c.farmer_user_id LEFT JOIN farmer_applications a ON a.user_id=u.id WHERE c.id=?`, [id]);
+        await appendAdminAuditEvent(db, { actorUserId: req.user.id, action: "coupon.updated", entityType: "coupon", entityId: id, metadata: { discountType: input.discountType, active: Boolean(input.active) }, requestId: req.id });
         return couponWithDetails(db, row);
       });
       if (!result) return res.status(404).json({ error: "Coupon not found" });
@@ -229,8 +232,13 @@ function createAdminCouponRouter({ db, auth }) {
     const id = Number(req.params.id);
     if (!Number.isSafeInteger(id) || id < 1) return res.status(400).json({ error: "Invalid coupon ID" });
     try {
-      const result = await run(db, "UPDATE coupons SET active=0,archived_at=CURRENT_TIMESTAMP,updated_at=CURRENT_TIMESTAMP WHERE id=? AND archived_at IS NULL", [id]);
-      if (result.changes !== 1) return res.status(404).json({ error: "Coupon not found" });
+      const result = await transaction(db, async () => {
+        const updated = await run(db, "UPDATE coupons SET active=0,archived_at=CURRENT_TIMESTAMP,updated_at=CURRENT_TIMESTAMP WHERE id=? AND archived_at IS NULL", [id]);
+        if (updated.changes !== 1) return false;
+        await appendAdminAuditEvent(db, { actorUserId: req.user.id, action: "coupon.archived", entityType: "coupon", entityId: id, metadata: {}, requestId: req.id });
+        return true;
+      });
+      if (!result) return res.status(404).json({ error: "Coupon not found" });
       return res.json({ archived: true });
     } catch {
       return res.status(500).json({ error: "Unable to archive coupon" });

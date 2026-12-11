@@ -2398,6 +2398,78 @@ async function migrateDatabase(db) {
       await run(db, "INSERT INTO schema_migrations(version,name) VALUES(39,'pwa-push-subscription-foundation')");
     }
 
+    if (!versions.has(40)) {
+      await run(db, `CREATE TABLE IF NOT EXISTS admin_activity_events (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        event_id TEXT NOT NULL UNIQUE,
+        actor_user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
+        actor_role TEXT NOT NULL CHECK(actor_role='admin'),
+        action TEXT NOT NULL CHECK(length(action) BETWEEN 2 AND 80),
+        entity_type TEXT NOT NULL CHECK(length(entity_type) BETWEEN 1 AND 40),
+        entity_id TEXT NOT NULL CHECK(length(entity_id) BETWEEN 1 AND 100),
+        request_id TEXT,
+        metadata_json TEXT NOT NULL DEFAULT '{}' CHECK(json_valid(metadata_json)),
+        created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+      )`);
+      await run(db, "CREATE INDEX IF NOT EXISTS idx_admin_activity_created ON admin_activity_events(created_at DESC,id DESC)");
+      await run(db, "CREATE INDEX IF NOT EXISTS idx_admin_activity_action_created ON admin_activity_events(action,created_at DESC,id DESC)");
+      await run(db, "CREATE INDEX IF NOT EXISTS idx_admin_activity_target ON admin_activity_events(entity_type,entity_id,created_at DESC,id DESC)");
+      await run(db, `CREATE TRIGGER IF NOT EXISTS admin_activity_events_no_update
+        BEFORE UPDATE ON admin_activity_events BEGIN SELECT RAISE(ABORT,'admin activity events are immutable'); END`);
+      await run(db, `CREATE TRIGGER IF NOT EXISTS admin_activity_events_no_delete
+        BEFORE DELETE ON admin_activity_events BEGIN SELECT RAISE(ABORT,'admin activity events are immutable'); END`);
+      await run(db, `CREATE TRIGGER IF NOT EXISTS admin_activity_from_user_audit
+        AFTER INSERT ON admin_audit_logs WHEN NEW.action IN ('role_change','status_change') BEGIN
+          INSERT INTO admin_activity_events(event_id,actor_user_id,actor_role,action,entity_type,entity_id,metadata_json)
+          VALUES(lower(hex(randomblob(16))),NEW.admin_user_id,'admin',
+            CASE NEW.action WHEN 'role_change' THEN 'user.role_changed' ELSE 'user.status_changed' END,
+            'user',CAST(NEW.target_user_id AS TEXT),json_object('from_value',NEW.old_value,'to_value',NEW.new_value));
+        END`);
+      await run(db, `CREATE TRIGGER IF NOT EXISTS admin_activity_from_product_moderation
+        AFTER INSERT ON product_moderation_history BEGIN
+          INSERT INTO admin_activity_events(event_id,actor_user_id,actor_role,action,entity_type,entity_id,metadata_json)
+          VALUES(lower(hex(randomblob(16))),NEW.admin_id,'admin',
+            CASE NEW.new_status WHEN 'approved' THEN 'product.approved' WHEN 'rejected' THEN 'product.rejected' ELSE 'product.moderation_changed' END,
+            'product',CAST(NEW.product_id AS TEXT),json_object('from_status',NEW.previous_status,'to_status',NEW.new_status));
+        END`);
+      await run(db, `CREATE TRIGGER IF NOT EXISTS admin_activity_from_farmer_review
+        AFTER INSERT ON admin_audit_logs WHEN NEW.action LIKE 'farmer_application_%' BEGIN
+          INSERT INTO admin_activity_events(event_id,actor_user_id,actor_role,action,entity_type,entity_id,metadata_json)
+          VALUES(lower(hex(randomblob(16))),NEW.admin_user_id,'admin',
+            'farmer.application_reviewed','user',CAST(NEW.target_user_id AS TEXT),json_object('action',NEW.action,'from_status',NEW.old_value,'to_status',NEW.new_value));
+        END`);
+      await run(db, `CREATE TRIGGER IF NOT EXISTS admin_activity_from_category
+        AFTER INSERT ON category_admin_events BEGIN
+          INSERT INTO admin_activity_events(event_id,actor_user_id,actor_role,action,entity_type,entity_id,metadata_json)
+          VALUES(lower(hex(randomblob(16))),NEW.admin_id,'admin','category.'||NEW.action,
+            'category',CAST(NEW.category_id AS TEXT),json_object('event_id',NEW.id));
+        END`);
+      await run(db, `CREATE TRIGGER IF NOT EXISTS admin_activity_from_inventory
+        AFTER INSERT ON legacy_inventory_events BEGIN
+          INSERT INTO admin_activity_events(event_id,actor_user_id,actor_role,action,entity_type,entity_id,metadata_json)
+          VALUES(lower(hex(randomblob(16))),NEW.admin_user_id,'admin','product.inventory_changed',
+            'product',CAST(NEW.product_id AS TEXT),json_object('from_quantity',NEW.previous_quantity,'to_quantity',NEW.new_quantity));
+        END`);
+      await run(db, `CREATE TRIGGER IF NOT EXISTS admin_activity_from_order_status
+        AFTER INSERT ON order_status_events WHEN NEW.actor_role='admin' AND NEW.actor_user_id IS NOT NULL BEGIN
+          INSERT INTO admin_activity_events(event_id,actor_user_id,actor_role,action,entity_type,entity_id,metadata_json)
+          VALUES(lower(hex(randomblob(16))),COALESCE(NEW.actor_user_id,0),'admin',
+            CASE WHEN NEW.fulfillment_id IS NULL THEN 'order.status_changed' ELSE 'order.fulfillment_status_changed' END,
+            CASE WHEN NEW.fulfillment_id IS NULL THEN 'order' ELSE 'fulfillment' END,
+            CAST(COALESCE(NEW.fulfillment_id,NEW.order_id) AS TEXT),
+            json_object('from_status',NEW.from_status,'to_status',NEW.to_status,'event_type',NEW.event_type,'order_id',NEW.order_id));
+        END`);
+      await run(db, `CREATE TRIGGER IF NOT EXISTS admin_activity_from_image_rights
+        AFTER INSERT ON image_rights_events WHEN NEW.action='admin_reviewed' BEGIN
+          INSERT INTO admin_activity_events(event_id,actor_user_id,actor_role,action,entity_type,entity_id,metadata_json)
+          SELECT lower(hex(randomblob(16))),NEW.actor_user_id,'admin','image.rights_decision','product_image',
+            CAST(NEW.product_image_id AS TEXT),json_object('from_status',json_extract(NEW.before_json,'$.rights_status'),
+              'to_status',json_extract(NEW.after_json,'$.rights_status'))
+          WHERE EXISTS(SELECT 1 FROM users WHERE id=NEW.actor_user_id AND role='admin');
+        END`);
+      await run(db, "INSERT INTO schema_migrations(version,name) VALUES(40,'admin-analytics-and-immutable-activity-events')");
+    }
+
     await run(db, "COMMIT");
   } catch (error) {
     await run(db, "ROLLBACK").catch(() => {});
@@ -2405,11 +2477,31 @@ async function migrateDatabase(db) {
   }
 }
 
+// Reinstalling IF NOT EXISTS triggers is safe after source-table rebuilds: it only
+// restores future mirroring and never replays historical source rows.
+async function installAdminActivityTriggers(db) {
+  const triggers = [
+    `CREATE TRIGGER IF NOT EXISTS admin_activity_from_user_audit AFTER INSERT ON admin_audit_logs WHEN NEW.action IN ('role_change','status_change') BEGIN INSERT INTO admin_activity_events(event_id,actor_user_id,actor_role,action,entity_type,entity_id,metadata_json) VALUES(lower(hex(randomblob(16))),NEW.admin_user_id,'admin',CASE NEW.action WHEN 'role_change' THEN 'user.role_changed' ELSE 'user.status_changed' END,'user',CAST(NEW.target_user_id AS TEXT),json_object('from_value',NEW.old_value,'to_value',NEW.new_value)); END`,
+    `CREATE TRIGGER IF NOT EXISTS admin_activity_from_product_moderation AFTER INSERT ON product_moderation_history BEGIN INSERT INTO admin_activity_events(event_id,actor_user_id,actor_role,action,entity_type,entity_id,metadata_json) VALUES(lower(hex(randomblob(16))),NEW.admin_id,'admin',CASE NEW.new_status WHEN 'approved' THEN 'product.approved' WHEN 'rejected' THEN 'product.rejected' ELSE 'product.moderation_changed' END,'product',CAST(NEW.product_id AS TEXT),json_object('from_status',NEW.previous_status,'to_status',NEW.new_status)); END`,
+    `CREATE TRIGGER IF NOT EXISTS admin_activity_from_farmer_review AFTER INSERT ON admin_audit_logs WHEN NEW.action LIKE 'farmer_application_%' BEGIN INSERT INTO admin_activity_events(event_id,actor_user_id,actor_role,action,entity_type,entity_id,metadata_json) VALUES(lower(hex(randomblob(16))),NEW.admin_user_id,'admin','farmer.application_reviewed','user',CAST(NEW.target_user_id AS TEXT),json_object('action',NEW.action,'from_status',NEW.old_value,'to_status',NEW.new_value)); END`,
+    `CREATE TRIGGER IF NOT EXISTS admin_activity_from_category AFTER INSERT ON category_admin_events BEGIN INSERT INTO admin_activity_events(event_id,actor_user_id,actor_role,action,entity_type,entity_id,metadata_json) VALUES(lower(hex(randomblob(16))),NEW.admin_id,'admin','category.'||NEW.action,'category',CAST(NEW.category_id AS TEXT),json_object('event_id',NEW.id)); END`,
+    `CREATE TRIGGER IF NOT EXISTS admin_activity_from_inventory AFTER INSERT ON legacy_inventory_events BEGIN INSERT INTO admin_activity_events(event_id,actor_user_id,actor_role,action,entity_type,entity_id,metadata_json) VALUES(lower(hex(randomblob(16))),NEW.admin_user_id,'admin','product.inventory_changed','product',CAST(NEW.product_id AS TEXT),json_object('from_quantity',NEW.previous_quantity,'to_quantity',NEW.new_quantity)); END`,
+    `CREATE TRIGGER IF NOT EXISTS admin_activity_from_order_status AFTER INSERT ON order_status_events WHEN NEW.actor_role='admin' AND NEW.actor_user_id IS NOT NULL BEGIN INSERT INTO admin_activity_events(event_id,actor_user_id,actor_role,action,entity_type,entity_id,metadata_json) VALUES(lower(hex(randomblob(16))),NEW.actor_user_id,'admin',CASE WHEN NEW.fulfillment_id IS NULL THEN 'order.status_changed' ELSE 'order.fulfillment_status_changed' END,CASE WHEN NEW.fulfillment_id IS NULL THEN 'order' ELSE 'fulfillment' END,CAST(COALESCE(NEW.fulfillment_id,NEW.order_id) AS TEXT),json_object('from_status',NEW.from_status,'to_status',NEW.to_status,'event_type',NEW.event_type,'order_id',NEW.order_id)); END`,
+    `CREATE TRIGGER IF NOT EXISTS admin_activity_from_image_rights AFTER INSERT ON image_rights_events WHEN NEW.action='admin_reviewed' BEGIN INSERT INTO admin_activity_events(event_id,actor_user_id,actor_role,action,entity_type,entity_id,metadata_json) SELECT lower(hex(randomblob(16))),NEW.actor_user_id,'admin','image.rights_decision','product_image',CAST(NEW.product_image_id AS TEXT),json_object('from_status',json_extract(NEW.before_json,'$.rights_status'),'to_status',json_extract(NEW.after_json,'$.rights_status')) WHERE EXISTS(SELECT 1 FROM users WHERE id=NEW.actor_user_id AND role='admin'); END`,
+  ];
+  for (const sql of triggers) await run(db, sql);
+}
+
 function createDatabase(filePath = process.env.DB_FILE || path.join(__dirname, "db.sqlite")) {
   const resolved = filePath === ":memory:" ? filePath : path.isAbsolute(filePath) ? filePath : path.resolve(__dirname, filePath);
   const db = new sqlite3.Database(resolved);
   db.configure("busyTimeout", 5000);
-  db.ready = migrateDatabase(db);
+  db.ready = run(db, "PRAGMA recursive_triggers = ON").then(async () => {
+    const setting = await get(db, "PRAGMA recursive_triggers");
+    if (Number(setting?.recursive_triggers) !== 1) throw new Error("Unable to enable SQLite recursive triggers");
+    await migrateDatabase(db);
+    await installAdminActivityTriggers(db);
+  });
   db.filePath = resolved;
   db.closeAsync = () => new Promise((resolve, reject) => db.close((error) => error ? reject(error) : resolve()));
   return db;
@@ -2419,4 +2511,5 @@ database.runAsync = run;
 database.allAsync = all;
 database.createDatabase = createDatabase;
 database.migrateDatabase = migrateDatabase;
+database.installAdminActivityTriggers = installAdminActivityTriggers;
 module.exports = database;

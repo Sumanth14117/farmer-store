@@ -328,7 +328,7 @@ function createApp(options = {}) {
       if (!req.user?.email_verified) return res.status(403).json({ error: "Email verification required" });
       return enforceAdminMfa(req, res, next);
     });
-  }, createAdminRouter({ db, auth }));
+  }, createAdminRouter({ db, auth, now: options.now }));
   app.use((_req, res) => res.status(404).json({
     error: "Route not found"
   }));
