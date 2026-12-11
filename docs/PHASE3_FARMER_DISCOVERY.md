@@ -173,6 +173,29 @@ routes, contracts, privacy rules and tests.
    above are met. Profiles and listings keep `distance: null` and
    `distance_available: false`.
 
+### M19 — advanced farmer comparison and offers (implemented)
+
+`frontend/src/ComparePrices.jsx` and `frontend/src/comparisonModel.js` implement the advanced
+comparison screen. Both existing comparison routes gained filters and sorting; no route, table
+or migration was added.
+
+1. **Sorting.** `stated_price_asc/desc`, `unit_price_asc/desc`, `rating_desc`, `newest` and the
+   existing `name`, `price_asc/desc` group sorts; `farmer` and `delivery_time` remain offer
+   sorts. `price_asc/desc` still ranks by the normalised per-base-unit price. `distance` is
+   refused with `400` and a message that states no coordinate is stored.
+2. **Filtering.** `category`, `min_price`, `max_price`, `min_rating` join the existing `q`,
+   `farmer`, `location` and `availability` filters. Rating filters use each listing's own
+   review average, so an unrated listing is excluded instead of treated as zero.
+3. **Trust.** `visibleOffers` now aggregates stored reviews, so offers and groups carry real
+   `rating_average` and `review_count` values. Reviews already require a paid, confirmed order.
+4. **Availability.** Offers expose `low_stock` (quantity at or below the documented threshold
+   of 5) and `listed_at`; a sold-out offer keeps no detail link and no add-to-cart action.
+5. **Still deferred.** Distance presentation and distance sorting stay blocked until the
+   location requirements above are met. Discounts, original prices and offer expiry dates are
+   absent from the data model and are never displayed.
+
+See `docs/M19_ADVANCED_FARMER_COMPARISON_OFFERS.md` for the full contract, rules and tests.
+
 ## Data notes
 
 The demo catalogue (36 products, 6 approved farms) contains no two products sharing a

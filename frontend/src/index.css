@@ -739,3 +739,26 @@ main {
 
 .offer-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
 .offer-actions > button { min-height: 34px; padding: 6px 10px; font-size: .86rem; }
+
+/* M19 advanced farmer comparison and offers. Every colour and surface comes from an existing
+   theme token, so Light, Dark and System themes stay consistent. */
+.compare-filters { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); align-items: end; gap: 12px; margin: 20px 0 10px; padding: 16px; border: 1px solid var(--border-default); border-radius: 14px; background: var(--surface); }
+.compare-filters label { display: grid; gap: 6px; min-width: 0; color: var(--text-secondary); font-size: .86rem; font-weight: 650; }
+.compare-filters input, .compare-filters select { min-height: 44px; }
+.compare-actions { display: flex; grid-column: 1 / -1; flex-wrap: wrap; gap: 10px; }
+.compare-actions .primary-button, .compare-actions .secondary-button { flex: 1 1 160px; min-height: 44px; }
+.compare-hints { display: grid; gap: 6px; margin: 10px 0 0; }
+.compare-hints p { margin: 0; font-size: .85rem; }
+.compare-status { margin: 14px 0 0; font-size: .88rem; color: var(--text-muted); }
+.compare-status:empty { display: none; }
+.compare-groups-skeleton .compare-skeleton { display: grid; gap: 10px; padding: 18px; }
+.compare-skeleton span { display: block; height: 16px; border-radius: 8px; background: linear-gradient(100deg, var(--surface-muted) 35%, var(--surface-hover) 50%, var(--surface-muted) 65%); background-size: 220% 100%; animation: experience-shimmer 1.2s ease-in-out infinite; }
+.compare-skeleton span:nth-child(2) { width: 70%; }
+.compare-skeleton span:nth-child(3) { width: 50%; }
+.compare-skeleton span:nth-child(4) { width: 35%; }
+.stock-pill { display: inline-block; margin-left: 8px; padding: 3px 8px; border-radius: 99px; background: var(--surface-muted); color: var(--text-secondary); font-size: .72rem; font-weight: 750; }
+.stock-pill-low { background: var(--color-warning-soft); color: var(--text-primary-action); }
+.offer-row-unavailable td { color: var(--text-muted); }
+.offer-table td:nth-child(4) { white-space: nowrap; }
+@media (max-width: 700px) { .compare-filters { grid-template-columns: 1fr; } .compare-actions { flex-direction: column; } .compare-actions .primary-button, .compare-actions .secondary-button { flex: 1 1 auto; } }
+@media (prefers-reduced-motion: reduce) { .compare-skeleton span { animation: none; } }
