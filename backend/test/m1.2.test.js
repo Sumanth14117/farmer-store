@@ -6,6 +6,7 @@ const path = require("node:path");
 // Requiring ../db opens the module's default database before the per-test isolated
 // databases exist. Keep that module-level handle entirely in memory so this test can
 // never migrate or write the developer/demo database.
+process.env.NODE_ENV = "test";
 process.env.DB_FILE = ":memory:";
 process.env.ENV_FILE = path.join(os.tmpdir(), "farmer-store-m1.2-absent.env");
 const database = require("../db");
@@ -55,7 +56,7 @@ async function bind(db, o, values = {}) {
 
 test("M1.2 migration 22 is additive, repeatable, integrity-safe and persistent after reopen", async (t) => {
   const db = await harness(t);
-  assert.equal((await get(db, "SELECT MAX(version) AS version FROM schema_migrations")).version, 39);
+  assert.equal((await get(db, "SELECT MAX(version) AS version FROM schema_migrations")).version, 40);
   for (const table of ["payment_providers", "payment_event_ingestions", "payment_event_processing_outcomes", "payment_provider_intents", "payment_refund_events", "payment_reconciliations", "inventory_reconciliation_events", "payment_evidence_guard"]) {
     assert.ok((await all(db, "SELECT name FROM sqlite_master WHERE type='table' AND name=?", [table])).length, `${table} exists`);
   }

@@ -10,6 +10,7 @@ const {
 } = require("./middleware");
 const { statusKey, EXCLUDED_ORDER_STATUSES } = require("./farmerAnalytics");
 const { currencyMinorUnits } = require("./orderLifecycle");
+const { createAdminAnalyticsRouter } = require("./adminAnalyticsRoutes");
 function publicUser(u) {
   return {
     id: u.id,
@@ -26,9 +27,11 @@ function publicUser(u) {
 }
 function createAdminRouter({
   db,
-  auth
+  auth,
+  now
 }) {
   const router = express.Router();
+  router.use("/analytics", createAdminAnalyticsRouter({ db, auth, now }));
   // Platform statistics. `totalOrders` and `totalItems` are placement counts for
   // every order ever created. `totalRevenue` (and `realizedRevenue`, its alias) is
   // realised revenue only: non-legacy orders whose payment is 'paid' and whose

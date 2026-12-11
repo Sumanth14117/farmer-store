@@ -30,6 +30,7 @@ const API_PORT = Number(process.env.E2E_API_PORT || 4310);
 const WEB_PORT = Number(process.env.E2E_WEB_PORT || 4311);
 const API = `http://127.0.0.1:${API_PORT}`;
 const WEB = `http://127.0.0.1:${WEB_PORT}`;
+const utcDateOffset = days => { const date = new Date(); date.setUTCDate(date.getUTCDate() + days); return date.toISOString().slice(0, 10); };
 const PASSWORD = "e2e-browser-password-123";
 const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), "farmer-store-e2e-"));
 const frontendDist = path.join(tempRoot, "frontend-dist");
@@ -355,6 +356,8 @@ async function main() {
   assert.equal(approvedSeed.status, 200, JSON.stringify(approvedSeed.data));
   const featuredSeed = await apiRequest(`/admin/products/${tomatoes.data.product.id}/featured`, { token: admin.accessToken, method: "POST", body: {} });
   assert.equal(featuredSeed.status, 201, JSON.stringify(featuredSeed.data));
+  const featuredAudit = await apiRequest(`/admin/analytics/audit?from=${utcDateOffset(-1)}&to=${utcDateOffset(0)}`, { token: admin.accessToken });
+  assert.ok(featuredAudit.data.events.some(event => event.action === "product.featured" && event.entity_id === String(tomatoes.data.product.id)));
   assert.deepEqual((await apiRequest("/marketplace/featured")).data.products.map(product => product.id), [tomatoes.data.product.id]);
   assert.deepEqual((await apiRequest("/marketplace/trending")).data.products, [], "trend listings stay empty without five distinct customer accounts");
 
@@ -396,6 +399,27 @@ async function main() {
       farmerPage: farmerSession.page,
       adminPage: adminSession.page
     });
+    log("M20 admin analytics, audit, authorization and CSV workflow");
+    const adminPage = adminSession.page;
+    assert.equal((await apiRequest("/admin/analytics/summary")).status, 401, "anonymous analytics access is rejected");
+    assert.equal((await apiRequest("/admin/analytics/audit", { token: customer.accessToken })).status, 403, "customer audit access is rejected");
+    assert.equal((await apiRequest("/admin/analytics/reports/audit.csv", { token: customer.accessToken })).status, 403, "customer CSV export is rejected");
+    await customerSession.page.goto(`${WEB}/dashboard`);
+    await customerSession.page.waitForURL(`${WEB}/store`, { timeout: 20000 });
+    await adminPage.goto(`${WEB}/dashboard`);
+    await adminPage.getByRole("heading", { name: "Admin analytics & audit" }).waitFor();
+    await adminPage.getByRole("heading", { name: "Admin activity" }).waitFor();
+    await adminPage.getByText("product.approved", { exact: true }).first().waitFor();
+    await adminPage.getByLabel("From (UTC)").fill(utcDateOffset(-7));
+    await adminPage.getByLabel("To (UTC)").fill(new Date().toISOString().slice(0, 10));
+    await adminPage.getByRole("button", { name: "Apply range" }).click();
+    await adminPage.getByRole("heading", { name: "Admin activity" }).waitFor();
+    const auditDownload = adminPage.waitForEvent("download");
+    await adminPage.getByLabel("Export report").selectOption("audit");
+    assert.match((await auditDownload).suggestedFilename(), /farmer-store-audit-.*\.csv/);
+    await adminPage.setViewportSize({ width: 390, height: 844 });
+    assert.equal(await adminPage.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth), true, "admin analytics must fit a mobile viewport");
+    await adminPage.setViewportSize({ width: 1280, height: 900 });
     log("M8 customer uses search suggestions, wishlist, account isolation and recently viewed");
     const customerPage = customerSession.page;
     await customerPage.setViewportSize({ width: 1280, height: 900 });
@@ -503,7 +527,6 @@ async function main() {
     assert.equal(metadata.exif, undefined, "uploaded metadata must be stripped");
 
     log("3/15 admin approves the newly created product");
-    const adminPage = adminSession.page;
     await adminPage.goto(`${WEB}/admin/products`);
     await adminPage.getByLabel("Search products or farmers").fill("E2E Cucumbers Fresh");
     await adminPage.getByLabel("Review status").selectOption("");
@@ -532,6 +555,8 @@ async function main() {
     assert.ok(featuredAfterUi.data.products.some(product => Number(product.id) === Number(createdProduct.id)), JSON.stringify({ expectedProductId: createdProduct.id, featuredProductIds: featuredAfterUi.data.products.map(product => product.id) }));
     await adminPage.getByRole("button", { name: "Remove from featured" }).click();
     await adminPage.getByRole("status").filter({ hasText: "removed from featured products" }).waitFor();
+    const unfeaturedAudit = await apiRequest(`/admin/analytics/audit?from=${utcDateOffset(-1)}&to=${utcDateOffset(0)}`, { token: admin.accessToken });
+    assert.ok(unfeaturedAudit.data.events.some(event => event.action === "product.unfeatured" && event.entity_id === String(createdProduct.id)));
 
     log("5/15 admin rejects another product with a reason");
     const reason = "Please add clearer harvest and storage details.";

@@ -20,9 +20,10 @@ test("migration 39 rolls back cleanly when execution is interrupted and reapplie
   const db = database.createDatabase(path.join(directory, "upgrade.sqlite"));
   try {
     await db.ready;
-    assert.equal((await get(db, "SELECT MAX(version) AS version FROM schema_migrations")).version, 39);
+    assert.equal((await get(db, "SELECT MAX(version) AS version FROM schema_migrations")).version, 40);
 
     await run(db, "DROP TABLE IF EXISTS push_subscriptions");
+    await run(db, "DELETE FROM schema_migrations WHERE version=40");
     await run(db, "DELETE FROM schema_migrations WHERE version=39");
     assert.equal((await get(db, "SELECT MAX(version) AS version FROM schema_migrations")).version, 38);
 
