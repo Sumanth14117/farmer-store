@@ -300,6 +300,9 @@ async function main() {
       // from one loopback client; keep the production default untouched and raise only this
       // disposable E2E server's authentication request budget.
       AUTH_RATE_LIMIT_MAX: "20",
+      // The M21 coupon pagination fixture creates and archives more than thirty coupons
+      // from one synthetic admin; raise only this disposable server's write budget.
+      ORDER_RATE_LIMIT_MAX: "1000",
       EMAIL_PROVIDER: "test",
       UPLOAD_MIN_FREE_BYTES: "0",
       HEALTH_TIMEOUT_MS: "2000",
@@ -909,6 +912,49 @@ async function main() {
     assert.equal(availableAgain.status, 200, JSON.stringify(availableAgain.data));
     await adminPage.getByRole("button", { name: "Search / refresh" }).click();
     assert.match(await couponRow.textContent(), /0 consumed · 0 reserved of 1/);
+
+    log("14b/15 M21 admin coupon pagination and scheduled filtering");
+    const m21CouponBody = (code, extra = {}) => ({
+      code, discountType: "percentage", value: 1000, minimumSubtotalMinor: 0,
+      maximumDiscountMinor: null, maxRedemptions: null, maxRedemptionsPerUser: 1,
+      farmerUserId: null, startsAt: null, expiresAt: null, active: true,
+      productIds: [], categoryIds: [], ...extra
+    });
+    const m21CouponIds = [];
+    for (let index = 1; index <= 25; index += 1) {
+      const code = `M21PAGE${String(index).padStart(2, "0")}`;
+      const created = await apiRequest("/admin/coupons", { token: admin.accessToken, method: "POST", body: m21CouponBody(code) });
+      assert.equal(created.status, 201, JSON.stringify(created.data));
+      m21CouponIds.push(created.data.coupon.id);
+    }
+    const scheduledCoupon = await apiRequest("/admin/coupons", {
+      token: admin.accessToken,
+      method: "POST",
+      body: m21CouponBody("M21FUTURE", { startsAt: new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString() })
+    });
+    assert.equal(scheduledCoupon.status, 201, JSON.stringify(scheduledCoupon.data));
+    m21CouponIds.push(scheduledCoupon.data.coupon.id);
+
+    // E2E10 plus the 26 M21 fixtures span two pages at the 25-row admin page size.
+    await adminPage.goto(`${WEB}/admin/coupons`);
+    await adminPage.getByRole("heading", { name: "Coupons and discounts" }).waitFor();
+    await adminPage.getByText(/Showing 1.25 of 27/).waitFor();
+    await adminPage.getByRole("button", { name: "Next" }).click();
+    await adminPage.getByText(/Showing 26.27 of 27/).waitFor();
+    assert.equal(await adminPage.getByRole("button", { name: "Previous" }).isEnabled(), true);
+    await adminPage.getByRole("button", { name: "Previous" }).click();
+    await adminPage.getByText(/Showing 1.25 of 27/).waitFor();
+
+    await adminPage.getByLabel("Status").selectOption("scheduled");
+    await adminPage.getByText("M21FUTURE", { exact: true }).waitFor();
+    assert.equal(await adminPage.getByText("M21PAGE25", { exact: true }).count(), 0, "active coupons must not appear in the scheduled filter");
+    await adminPage.getByLabel("Status").selectOption("active");
+    await adminPage.getByText("M21PAGE25", { exact: true }).waitFor();
+    assert.equal(await adminPage.getByText("M21FUTURE", { exact: true }).count(), 0, "a scheduled coupon must not appear in the active filter");
+    for (const id of m21CouponIds) {
+      const archived = await apiRequest(`/admin/coupons/${id}/archive`, { token: admin.accessToken, method: "POST", body: {} });
+      assert.equal(archived.status, 200, JSON.stringify(archived.data));
+    }
 
     log("15/15 customer tracks an order, farmer completes fulfillment and customer receives in-app updates");
     await customerPage.goto(`${WEB}/orders/${orderId}`);

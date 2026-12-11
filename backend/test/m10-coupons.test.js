@@ -110,7 +110,7 @@ async function harness(t) {
   return api;
 }
 
-async function createCoupon(api, admin, overrides = {}) {
+async function createCoupon(api, admin, overrides = {}, headers = {}) {
   const data = {
     code: "M10SAVE",
     discountType: "percentage",
@@ -127,7 +127,7 @@ async function createCoupon(api, admin, overrides = {}) {
     categoryIds: [],
     ...overrides,
   };
-  return api.request("/admin/coupons", { token: admin.accessToken, method: "POST", body: data });
+  return api.request("/admin/coupons", { token: admin.accessToken, method: "POST", headers, body: data });
 }
 
 async function checkout(api, customer, items, couponCode, idempotencyKey) {
@@ -429,6 +429,59 @@ test("cancellation, expiry, failed payment, successful payment, duplicate callba
   assert.equal(refund.outcome, "applied");
   assert.equal((await get(api.db, "SELECT status FROM coupon_redemptions WHERE order_id=?", [payment.orderId])).status, "consumed");
   assert.deepEqual(await get(api.db, "SELECT coupon_snapshot_json,discount_minor FROM orders WHERE id=?", [payment.orderId]), beforeRefund);
+});
+
+test("coupon administration paginates safely and records create, activation and archive in the M20 audit stream", async (t) => {
+  const api = await harness(t);
+  const admin = await makeAdmin(api);
+  const created = [];
+  for (const code of ["PAGEA", "PAGEB", "PAGEC"]) {
+    const startsAt = code === "PAGEC" ? `${(await get(api.db, "SELECT datetime('now','+1 day') AS future")).future.replace(" ", "T")}Z` : null;
+    // A client-supplied request ID must never be trusted as the audit correlation ID.
+    const headers = code === "PAGEC" ? { "X-Request-Id": "client-chosen-request-id" } : {};
+    const result = await createCoupon(api, admin, { code, startsAt }, headers);
+    assert.equal(result.status, 201, JSON.stringify(result.data));
+    created.push(result.data.coupon.id);
+  }
+
+  const first = await api.request("/admin/coupons?limit=2&offset=0", { token: admin.accessToken });
+  assert.equal(first.status, 200);
+  assert.equal(first.data.coupons.length, 2);
+  assert.deepEqual(first.data.pagination, { limit: 2, offset: 0, total: 3, hasMore: true });
+  const second = await api.request("/admin/coupons?limit=2&offset=2", { token: admin.accessToken });
+  assert.equal(second.data.coupons.length, 1);
+  assert.deepEqual(second.data.pagination, { limit: 2, offset: 2, total: 3, hasMore: false });
+  assert.deepEqual([...first.data.coupons, ...second.data.coupons].map((coupon) => coupon.id), created.reverse());
+  assert.equal((await api.request("/admin/coupons?limit=0", { token: admin.accessToken })).status, 400);
+  assert.equal((await api.request("/admin/coupons?offset=-1", { token: admin.accessToken })).status, 400);
+  const scheduled = await api.request("/admin/coupons?status=scheduled", { token: admin.accessToken });
+  assert.deepEqual(scheduled.data.coupons.map((coupon) => coupon.code), ["PAGEC"]);
+  assert.equal(scheduled.data.pagination.total, 1);
+  const active = await api.request("/admin/coupons?status=active", { token: admin.accessToken });
+  assert.equal(active.data.pagination.total, 2, "scheduled coupons are not reported as currently active");
+
+  const couponId = created[0];
+  for (const active of [false, true]) {
+    const updated = await api.request(`/admin/coupons/${couponId}`, {
+      token: admin.accessToken, method: "PATCH", body: { active },
+    });
+    assert.equal(updated.status, 200, JSON.stringify(updated.data));
+    assert.equal(updated.data.coupon.active, active);
+  }
+  assert.equal((await api.request(`/admin/coupons/${couponId}/archive`, {
+    token: admin.accessToken, method: "POST", body: {},
+  })).status, 200);
+
+  const events = await all(api.db, "SELECT action,request_id,metadata_json FROM admin_activity_events WHERE entity_type='coupon' AND entity_id=? ORDER BY rowid", [String(couponId)]);
+  assert.deepEqual(events.map((event) => event.action), ["coupon.created", "coupon.updated", "coupon.updated", "coupon.archived"]);
+  assert.ok(events.every((event) => {
+    const metadata = JSON.parse(event.metadata_json);
+    return !Object.hasOwn(metadata, "email") && !Object.hasOwn(metadata, "token") && !Object.hasOwn(metadata, "password");
+  }));
+  const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+  assert.ok(events.every((event) => uuid.test(event.request_id)), "coupon audit events record the server-generated request ID");
+  assert.ok(events.every((event) => event.request_id !== "client-chosen-request-id"), "client-supplied request IDs are ignored");
+  assert.equal(new Set(events.map((event) => event.request_id)).size, events.length, "each coupon mutation keeps its own request ID");
 });
 
 test.after(async () => {

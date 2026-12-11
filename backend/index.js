@@ -1,3 +1,4 @@
+const crypto = require("node:crypto");
 const express = require("express");
 const cors = require("cors");
 let config;
@@ -152,6 +153,14 @@ function createApp(options = {}) {
   // Only the explicitly configured number of proxy hops is trusted; the default 0 ignores
   // X-Forwarded-For so clients cannot spoof their address for rate limiting.
   app.set("trust proxy", options.trustProxy === undefined ? config.trustProxy : options.trustProxy);
+  // Server-generated correlation ID for audit and operational tracing. Client-supplied
+  // values are never trusted: every request gets a fresh cryptographically random ID so an
+  // actor cannot choose or forge the ID recorded against an admin activity event.
+  app.use((req, res, next) => {
+    req.id = crypto.randomUUID();
+    res.set("X-Request-Id", req.id);
+    next();
+  });
   // Global security headers and conservative cache policy. Installed before CORS, body
   // parsing, cookie parsing and routing so every response (including CORS rejections,
   // authentication failures, rate-limit responses, 404s and centralized errors) carries

@@ -205,10 +205,12 @@ input, textarea, select { width: 100%; border: 1px solid var(--border-input); bo
 .coupon-editor small, .farmer-table td small { display: block; margin-top: 4px; color: var(--text-muted); }
 .admin-coupons .section-heading { align-items: center; }
 .admin-coupons .action-cell { min-width: 150px; }
+.coupon-pagination { display: flex; justify-content: space-between; align-items: center; gap: 12px; margin-top: 14px; }
 @media (max-width: 600px) {
   .coupon-entry-row { align-items: stretch; }
   .coupon-entry-row input, .coupon-entry-row button { flex-basis: 100%; }
   .coupon-editor .farmer-form-actions { flex-wrap: wrap; }
+  .coupon-pagination { align-items: flex-start; flex-direction: column; }
 }
 .address-form { display: grid; grid-template-columns: repeat(2, minmax(0,1fr)); gap: 15px; border: 1px solid var(--border-default); border-radius: 12px; padding: 20px; }
 .address-form legend { padding: 0 8px; font-weight: 750; }
