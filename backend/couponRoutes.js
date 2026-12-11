@@ -139,19 +139,34 @@ function createAdminCouponRouter({ db, auth }) {
   router.get("/", async (req, res) => {
     const query = typeof req.query.q === "string" ? req.query.q.trim().slice(0, 40) : "";
     const status = typeof req.query.status === "string" ? req.query.status : "";
-    if (status && !["active", "inactive", "expired", "archived"].includes(status)) return res.status(400).json({ error: "Invalid coupon status filter" });
+    if (status && !["active", "scheduled", "inactive", "expired", "archived"].includes(status)) return res.status(400).json({ error: "Invalid coupon status filter" });
+    const parsePageValue = (value, fallback, maximum) => {
+      if (value === undefined) return fallback;
+      if (typeof value !== "string" || !/^\d+$/.test(value)) return null;
+      const parsed = Number(value);
+      return Number.isSafeInteger(parsed) && parsed <= maximum ? parsed : null;
+    };
+    const limit = parsePageValue(req.query.limit, 200, 200);
+    const offset = parsePageValue(req.query.offset, 0, 1000000);
+    if (!limit || limit < 1 || offset === null) return res.status(400).json({ error: "Invalid coupon pagination" });
     const where = [], params = [];
     if (query) { where.push("c.code LIKE ? ESCAPE '\\'"); params.push(`%${query.replace(/[\\%_]/g, "\\$&")}%`); }
-    if (status === "active") where.push("c.active=1 AND c.archived_at IS NULL AND (c.expires_at IS NULL OR c.expires_at>CURRENT_TIMESTAMP)");
+    if (status === "active") where.push("c.active=1 AND c.archived_at IS NULL AND (c.starts_at IS NULL OR c.starts_at<=CURRENT_TIMESTAMP) AND (c.expires_at IS NULL OR c.expires_at>CURRENT_TIMESTAMP)");
+    if (status === "scheduled") where.push("c.active=1 AND c.archived_at IS NULL AND c.starts_at>CURRENT_TIMESTAMP");
     if (status === "inactive") where.push("c.active=0 AND c.archived_at IS NULL");
     if (status === "expired") where.push("c.archived_at IS NULL AND c.expires_at<=CURRENT_TIMESTAMP");
     if (status === "archived") where.push("c.archived_at IS NOT NULL");
     try {
-      const rows = await all(db, `SELECT c.*,COALESCE(a.farm_name,u.name) AS farmer_name FROM coupons c
+      const whereSql = where.length ? `WHERE ${where.join(" AND ")}` : "";
+      const [rows, count] = await Promise.all([all(db, `SELECT c.*,COALESCE(a.farm_name,u.name) AS farmer_name FROM coupons c
         LEFT JOIN users u ON u.id=c.farmer_user_id LEFT JOIN farmer_applications a ON a.user_id=u.id
-        ${where.length ? `WHERE ${where.join(" AND ")}` : ""}
-        ORDER BY c.created_at DESC,c.id DESC LIMIT 200`, params);
-      return res.json({ coupons: await Promise.all(rows.map((row) => couponWithDetails(db, row))) });
+        ${whereSql}
+        ORDER BY c.created_at DESC,c.id DESC LIMIT ? OFFSET ?`, [...params, limit, offset]),
+      get(db, `SELECT COUNT(*) AS total FROM coupons c ${whereSql}`, params)]);
+      return res.json({
+        coupons: await Promise.all(rows.map((row) => couponWithDetails(db, row))),
+        pagination: { limit, offset, total: Number(count.total), hasMore: offset + rows.length < Number(count.total) },
+      });
     } catch {
       return res.status(500).json({ error: "Unable to load coupons" });
     }

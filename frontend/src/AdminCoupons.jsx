@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   archiveAdminCoupon,
   createAdminCoupon,
@@ -21,19 +21,31 @@ export default function AdminCoupons() {
   const [editingId, setEditingId] = useState(null);
   const [query, setQuery] = useState("");
   const [status, setStatus] = useState("");
+  const [offset, setOffset] = useState(0);
+  const [pagination, setPagination] = useState({ limit: 25, total: 0, hasMore: false });
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
+  const requestId = useRef(0);
 
   const load = useCallback(async () => {
+    const request = ++requestId.current;
     setLoading(true); setError("");
     try {
-      const result = await getAdminCoupons({ q: query, status });
-      setCoupons(Array.isArray(result.coupons) ? result.coupons : []);
-    } catch (err) { setError(err.message || "Unable to load coupons."); }
-    finally { setLoading(false); }
-  }, [query, status]);
+      const result = await getAdminCoupons({ q: query, status, limit: pagination.limit, offset });
+      if (request !== requestId.current) return;
+      const rows = Array.isArray(result.coupons) ? result.coupons : [];
+      const page = result.pagination || {};
+      if (!rows.length && offset > 0 && offset >= Number(page.total || 0)) {
+        const lastOffset = Math.max(0, Math.floor(Math.max(0, Number(page.total || 0) - 1) / pagination.limit) * pagination.limit);
+        if (lastOffset !== offset) { setOffset(lastOffset); return; }
+      }
+      setCoupons(rows);
+      setPagination(current => ({ ...current, ...page }));
+    } catch (err) { if (request === requestId.current) setError(err.message || "Unable to load coupons."); }
+    finally { if (request === requestId.current) setLoading(false); }
+  }, [query, status, pagination.limit, offset]);
 
   useEffect(() => {
     let active = true;
@@ -72,8 +84,8 @@ export default function AdminCoupons() {
     {error && <p className="state-error" role="alert">{error}</p>}
     {notice && <p className="farmer-notice" role="status">{notice}</p>}
     <div className="farmer-admin-filters">
-      <label>Search coupon code<input value={query} onChange={(event) => setQuery(event.target.value)} maxLength={40} onKeyDown={(event) => event.key === "Enter" && load()} /></label>
-      <label>Status<select value={status} onChange={(event) => setStatus(event.target.value)}><option value="">All coupons</option><option value="active">Active</option><option value="inactive">Inactive</option><option value="expired">Expired</option><option value="archived">Archived</option></select></label>
+      <label>Search coupon code<input value={query} onChange={(event) => { setOffset(0); setQuery(event.target.value); }} maxLength={40} onKeyDown={(event) => event.key === "Enter" && load()} /></label>
+      <label>Status<select value={status} onChange={(event) => { setOffset(0); setStatus(event.target.value); }}><option value="">All coupons</option><option value="active">Active</option><option value="scheduled">Scheduled</option><option value="inactive">Inactive</option><option value="expired">Expired</option><option value="archived">Archived</option></select></label>
       <button className="secondary-button" onClick={load} disabled={loading}>Search / refresh</button>
     </div>
     {draft && <form className="coupon-editor farmer-form-section" onSubmit={save}>
@@ -106,5 +118,12 @@ export default function AdminCoupons() {
           <td><div className="action-cell"><button className="secondary-button" onClick={() => startEdit(coupon)} disabled={Boolean(coupon.archivedAt)}>Edit</button>{!coupon.archivedAt && <button className="danger-button" onClick={() => archive(coupon)}>Archive</button>}</div></td>
         </tr>)}
       </tbody></table></div>}
+    {!loading && pagination.total > 0 && <div className="coupon-pagination" aria-label="Coupon list pagination">
+      <span>Showing {offset + 1}–{offset + coupons.length} of {pagination.total}</span>
+      <div className="action-cell">
+        <button type="button" className="secondary-button" onClick={() => setOffset((current) => Math.max(0, current - pagination.limit))} disabled={offset === 0}>Previous</button>
+        <button type="button" className="secondary-button" onClick={() => setOffset((current) => current + pagination.limit)} disabled={!pagination.hasMore}>Next</button>
+      </div>
+    </div>}
   </section>;
 }
