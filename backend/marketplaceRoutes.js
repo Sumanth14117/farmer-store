@@ -15,6 +15,16 @@ const MAX_VISIBLE_OFFERS = 5000;
 const MAX_OFFERS_PER_GROUP = 25;
 const PRICE_EPSILON = 1e-9;
 const DISCOVERY_SORTS = new Set(["proximity", "name", "newest"]);
+// M19 comparison constants. The group and offer sort vocabularies are explicit so an unknown
+// or impossible sort is rejected instead of silently changed.
+const GROUP_SORTS = new Set(["name", "price_asc", "price_desc", "stated_price_asc", "stated_price_desc", "unit_price_asc", "unit_price_desc", "rating_desc", "newest"]);
+const OFFER_SORTS = new Set(["price_asc", "price_desc", "stated_price_asc", "stated_price_desc", "unit_price_asc", "unit_price_desc", "rating_desc", "newest", "farmer", "delivery_time"]);
+// "Low stock" is a display rule over the real stock figure, not stored data. Every label is
+// derived from the server's current quantity and never stored as a product property.
+const LOW_STOCK_THRESHOLD = 5;
+const MAX_PRICE_FILTER = 10000000;
+const DISTANCE_UNSUPPORTED = "Distance sorting is not available: no farm coordinate is stored, returned or inferred.";
+const DISTANCE_NOTE = "No farm coordinates are stored for public discovery, so no distance is calculated, estimated or returned and distance sorting is not available.";
 const COORDINATE_PARAMETERS = new Set(["latitude", "longitude", "maxDistanceBand", "maxDistanceKm", "distance"]);
 const DISCOVERY_PARAMETERS = new Set(["location", "sort", "limit", "offset"]);
 // Public farmer identifiers are opaque, server-generated v4 UUIDs. They are lookup keys only:
@@ -225,6 +235,10 @@ function makeOffer(row) {
     // Opaque public farm identifier so an offer can link to the farm profile without exposing
     // the owner's account id.
     farmer_public_id: row.farmer_public_id || null,
+    // A product-linked offer can stay visible when directory consent is off, while its public
+    // profile route answers 404. The flag uses the exact profile predicate, so a client never
+    // links to a profile the server will refuse.
+    farmer_profile_available: Number(row.farmer_profile_available) === 1,
     // A listing that is not purchasable has no public detail page or image, so no URL that
     // would answer 404 is handed to a client.
     image: purchasable
@@ -238,8 +252,11 @@ function makeOffer(row) {
     pickup_available: Number(row.pickup_enabled) === 1,
     preparation_min_minutes: row.preparation_min_minutes == null ? null : Number(row.preparation_min_minutes),
     preparation_max_minutes: row.preparation_max_minutes == null ? null : Number(row.preparation_max_minutes),
-    // A delivery window depends on the customer's address; comparison never
-    // invents one. Checkout supplies the addressed ETA where configured.
+    // Low stock is a display rule over the real stock figure, never stored product data.
+    low_stock: purchasable && Number(row.quantity) > 0 && Number(row.quantity) <= LOW_STOCK_THRESHOLD,
+    listed_at: row.listing_updated_at || null,
+    // A delivery window depends on the customer's address; comparison never infers one.
+    // Checkout supplies the addressed ETA where configured.
     eta_available: false,
   };
   // Keep the exact normalised price for ordering without exposing a second, more precise
@@ -278,9 +295,138 @@ function markCheapest(offers) {
   return byPrice[0];
 }
 
+// Catalogue-linked offers share the canonical catalogue record and therefore its stored unit:
+// only the demo seeder writes catalogue_product_id, and it copies the catalogue unit. The key
+// does not repeat the unit dimension for that reason; a future writer that links offers with a
+// different unit would need the dimension added here.
 function offerIdentity(row) {
   if (row.catalogue_product_id !== null && row.catalogue_product_id !== undefined) return `catalogue\u0000${row.catalogue_product_id}`;
   return `${normalizeProductName(row.name)}\u0000${row.category_id ?? ""}\u0000${comparisonUnitKey(row.unit)}`;
+}
+
+// Exact per-base-unit price for ordering. Offers are grouped by physical dimension or exact
+// unit, so an offer without a reliable conversion is only compared with offers that share its
+// exact unit. Within that compatible group, sorting falls back to the stated price; this rank
+// does not claim that an unconvertible offer sorts last against a convertible one.
+function unitPriceRank(offer) {
+  const value = Number(offer.price_per_base_unit);
+  return Number.isFinite(value) ? value : Infinity;
+}
+
+// A rating counts only when at least one review exists. No review is not 0 stars.
+function ratingRank(offer) {
+  const count = Number(offer.review_count) || 0;
+  const value = Number(offer.rating_average);
+  return count > 0 && Number.isFinite(value) ? value : -Infinity;
+}
+
+function listingTimestamp(offer) {
+  return typeof offer.listed_at === "string" ? offer.listed_at : "";
+}
+
+function sortableGroupPrice(group) {
+  const value = Number(group.cheapest_price);
+  return Number.isFinite(value) ? value : Infinity;
+}
+
+function sortableGroupStatedPrice(group) {
+  const value = Number(group.cheapest_stated_price);
+  return Number.isFinite(value) ? value : Infinity;
+}
+
+function sortableGroupRating(group) {
+  const value = Number(group.rating_average);
+  return Number(group.review_count) > 0 && Number.isFinite(value) ? value : -Infinity;
+}
+
+// Group ordering mirrors the offer ordering. A group with no available offer has no price and
+// always sorts last; a group with no review has no rating and never outranks a rated group.
+function compareGroups(mode) {
+  const tie = (a, b) => a.name.localeCompare(b.name, "en") || (a.category_id ?? 0) - (b.category_id ?? 0)
+    || a.unit.localeCompare(b.unit, "en") || a.key.localeCompare(b.key, "en");
+  return (a, b) => {
+    if (mode === "stated_price_asc") {
+      const left = sortableGroupStatedPrice(a);
+      const right = sortableGroupStatedPrice(b);
+      if (left !== right) return left - right;
+      return tie(a, b);
+    }
+    if (mode === "stated_price_desc") {
+      const left = sortableGroupStatedPrice(b);
+      const right = sortableGroupStatedPrice(a);
+      if (left === Infinity || right === Infinity) {
+        if (left === right) return tie(a, b);
+        return left === Infinity ? 1 : -1;
+      }
+      if (left !== right) return left - right;
+      return tie(a, b);
+    }
+    if (mode === "price_asc" || mode === "unit_price_asc") {
+      const left = sortableGroupPrice(a);
+      const right = sortableGroupPrice(b);
+      if (left !== right) return left - right;
+      return tie(a, b);
+    }
+    if (mode === "price_desc" || mode === "unit_price_desc") {
+      const left = sortableGroupPrice(b);
+      const right = sortableGroupPrice(a);
+      if (left === Infinity || right === Infinity) {
+        if (left === right) return tie(a, b);
+        return left === Infinity ? 1 : -1;
+      }
+      if (left !== right) return left - right;
+      return tie(a, b);
+    }
+    if (mode === "rating_desc") {
+      const left = sortableGroupRating(b);
+      const right = sortableGroupRating(a);
+      if (left !== right) return left - right;
+      return tie(a, b);
+    }
+    if (mode === "newest") {
+      const left = a.newest_listing || "";
+      const right = b.newest_listing || "";
+      if (left !== right) return right.localeCompare(left);
+      return tie(a, b);
+    }
+    return tie(a, b);
+  };
+}
+
+// A stated-price filter is a readable, bounded amount in major currency units. It is compared
+// with the stored integer price, so the client never supplies the price that is charged.
+function parseAmountParam(value, label) {
+  if (value === undefined || value === "") return { value: null };
+  const raw = typeof value === "string" ? value.trim() : "";
+  if (!/^\d{1,8}(?:\.\d{1,2})?$/.test(raw)) return { error: label + " must be an amount with up to two decimal places" };
+  const amount = Number(raw);
+  if (!Number.isFinite(amount) || amount < 0 || amount > MAX_PRICE_FILTER) return { error: label + " must be between 0 and " + MAX_PRICE_FILTER };
+  return { value: amount };
+}
+
+function parsePriceRange(query) {
+  const min = parseAmountParam(query.min_price, "min_price");
+  if (min.error) return min;
+  const max = parseAmountParam(query.max_price, "max_price");
+  if (max.error) return max;
+  if (min.value !== null && max.value !== null && min.value > max.value) {
+    return { error: "min_price must not be greater than max_price" };
+  }
+  return {
+    min: min.value,
+    max: max.value,
+    minMinor: min.value === null ? null : Math.round(min.value * 100),
+    maxMinor: max.value === null ? null : Math.round(max.value * 100),
+  };
+}
+
+// Whole stars only. A product rating is an average of 1-5 star reviews, so "4" means at least
+// 4.0. A listing without reviews is excluded, because it has no rating to compare.
+function parseRatingFilter(value) {
+  if (value === undefined || value === "") return { value: null };
+  const raw = String(value);
+  if (!/^[1-5]$/.test(raw)) return { error: "min_rating must be a whole number from 1 to 5" };
+  return { value: Number(raw) };
 }
 
 function sortOffers(offers, mode = "price_asc") {
@@ -288,6 +434,34 @@ function sortOffers(offers, mode = "price_asc") {
     const availability = Number(b.available) - Number(a.available);
     if (availability) return availability;
     if (mode === "price_desc") return offerPrice(b) - offerPrice(a) || a.product_id - b.product_id;
+    if (mode === "stated_price_asc") return a.price - b.price || a.product_id - b.product_id;
+    if (mode === "stated_price_desc") return b.price - a.price || a.product_id - b.product_id;
+    if (mode === "unit_price_asc") {
+      const left = unitPriceRank(a);
+      const right = unitPriceRank(b);
+      if (left === right) return offerPrice(a) - offerPrice(b) || a.product_id - b.product_id;
+      return left - right;
+    }
+    if (mode === "unit_price_desc") {
+      const left = unitPriceRank(b);
+      const right = unitPriceRank(a);
+      // Equal ranks include two offers whose unit has no reliable conversion, so the stated
+      // price is the only honest comparison and must still run highest first.
+      if (left === right) return offerPrice(b) - offerPrice(a) || a.product_id - b.product_id;
+      return left - right;
+    }
+    if (mode === "rating_desc") {
+      const left = ratingRank(b);
+      const right = ratingRank(a);
+      if (left !== right) return left - right;
+      return offerPrice(a) - offerPrice(b) || a.product_id - b.product_id;
+    }
+    if (mode === "newest") {
+      const left = listingTimestamp(a);
+      const right = listingTimestamp(b);
+      if (left !== right) return right.localeCompare(left);
+      return offerPrice(a) - offerPrice(b) || a.product_id - b.product_id;
+    }
     if (mode === "farmer") return String(a.farmer_name || "").localeCompare(String(b.farmer_name || ""), "en") || offerPrice(a) - offerPrice(b) || a.product_id - b.product_id;
     if (mode === "delivery_time") {
       const left = Number.isFinite(a.preparation_max_minutes) ? a.preparation_max_minutes : Infinity;
@@ -481,13 +655,19 @@ function createMarketplaceRouter({ db }) {
   });
 
   async function visibleOffers({ filterSql = "", filterParams = [], availability = "available" } = {}) {
+    // Review eligibility is enforced when a review is written (reviewRoutes.js requires the
+    // reviewer's own paid, confirmed or fulfilled order). This read path only counts stored
+    // reviews: it adds no second eligibility check, and it keeps a review after a later refund.
+    // Each aggregate is selected once; rounding stays a display rule in the UI.
     const rows = await all(db, `SELECT p.id,p.name,p.price_minor,p.price,p.unit,p.quantity,p.available,p.category_id,p.catalogue_product_id,c.name AS category_name,
       p.owner_user_id,a.public_id AS farmer_public_id,a.city_village AS farmer_city,a.district AS farmer_district,a.state AS farmer_state,
       u.is_demo AS farmer_is_demo,COALESCE(NULLIF(a.farm_name,''),u.name) AS farmer_name,im.storage_key AS primary_storage_key,
+      CASE WHEN a.public_id IS NOT NULL AND ${PUBLIC_FARMER_WHERE} THEN 1 ELSE 0 END AS farmer_profile_available,
       dp.delivery_enabled,dp.pickup_enabled,dp.preparation_min_minutes,dp.preparation_max_minutes,
-      (SELECT ROUND(AVG(r.rating),1) FROM reviews r WHERE r.product_id=p.id) AS rating_average,
       (SELECT COUNT(*) FROM reviews r WHERE r.product_id=p.id) AS review_count,
-      pi.image_url AS primary_external_image_url
+      (SELECT AVG(r.rating) FROM reviews r WHERE r.product_id=p.id) AS rating_average,
+      pi.image_url AS primary_external_image_url,
+      COALESCE(NULLIF(p.updated_at,''),p.created_at) AS listing_updated_at
       FROM ${OFFER_FROM}
       WHERE ${availability === "available" ? OFFER_WHERE : LISTED_OFFER_WHERE}${availabilityClause(availability)}${filterSql}
       ORDER BY p.price_minor ASC,p.id ASC
@@ -603,6 +783,9 @@ function createMarketplaceRouter({ db }) {
     } catch { return res.status(500).json({ error: "Unable to load farmer profile" }); }
   });
 
+  // Advanced comparison (M19). The M5.2 grouping, visibility and unit rules are unchanged;
+  // this route adds category, stated-price and rating filters, plus rating, unit-price and
+  // newest sorting. Prices, stock and ratings are always read from the database.
   router.get("/price-comparison", async (req, res) => {
     const pagination = parsePagination(req.query, 12);
     if (pagination.error) return res.status(400).json({ error: pagination.error });
@@ -610,7 +793,6 @@ function createMarketplaceRouter({ db }) {
     if (availability.error) return res.status(400).json({ error: availability.error });
     // Unrelated extra parameters stay ignored, exactly as before, so an existing client that
     // sends a tracking or price hint keeps working while the server-priced result is unchanged.
-    // Coordinate parameters are rejected: comparison never accepts a geometric origin.
     if (Object.keys(req.query).some((key) => COORDINATE_PARAMETERS.has(key))) {
       return res.status(400).json({ error: "Coordinate and distance parameters are not supported" });
     }
@@ -619,12 +801,22 @@ function createMarketplaceRouter({ db }) {
     const q = normalizeProductName(rawQuery);
     if (q.length > 100) return res.status(400).json({ error: "Search must be 100 characters or fewer" });
     const sort = req.query.sort === undefined ? "name" : String(req.query.sort);
-    if (!["name", "price_asc"].includes(sort)) return res.status(400).json({ error: "Invalid sort option" });
+    if (sort === "distance") return res.status(400).json({ error: DISTANCE_UNSUPPORTED });
+    if (!GROUP_SORTS.has(sort)) return res.status(400).json({ error: "Invalid sort option" });
     const offerSort = req.query.offerSort === undefined ? "price_asc" : String(req.query.offerSort);
-    if (!["price_asc", "price_desc", "farmer", "delivery_time"].includes(offerSort)) return res.status(400).json({ error: "Invalid offer sort option" });
+    if (offerSort === "distance") return res.status(400).json({ error: DISTANCE_UNSUPPORTED });
+    if (!OFFER_SORTS.has(offerSort)) return res.status(400).json({ error: "Invalid offer sort option" });
     const location = typeof req.query.location === "string" ? req.query.location.trim() : "";
     const farmer = typeof req.query.farmer === "string" ? req.query.farmer.trim() : "";
-    if (location.length > 100 || farmer.length > 100 || hasControlCharacters(location) || hasControlCharacters(farmer)) return res.status(400).json({ error: "Invalid comparison filter" });
+    const category = typeof req.query.category === "string" ? req.query.category.trim() : "";
+    if (location.length > 100 || farmer.length > 100 || category.length > 100
+      || hasControlCharacters(location) || hasControlCharacters(farmer) || hasControlCharacters(category)) {
+      return res.status(400).json({ error: "Invalid comparison filter" });
+    }
+    const priceRange = parsePriceRange(req.query);
+    if (priceRange.error) return res.status(400).json({ error: priceRange.error });
+    const minRating = parseRatingFilter(req.query.min_rating);
+    if (minRating.error) return res.status(400).json({ error: minRating.error });
 
     try {
       let filterSql = "";
@@ -643,6 +835,27 @@ function createMarketplaceRouter({ db }) {
         filterSql += " AND COALESCE(NULLIF(a.farm_name,''),u.name) LIKE ? ESCAPE '!'";
         filterParams.push(likeContains(farmer));
       }
+      if (category) {
+        // Categories already store the shared NFKC, whitespace-collapsed, lower-cased key, so
+        // this match is Unicode-aware rather than ASCII-only and needs
+        // no migration. The same normalisation backs the `q` category match above.
+        filterSql += " AND c.normalized_name = ?";
+        filterParams.push(normalizeProductSearchText(category));
+      }
+      if (priceRange.minMinor !== null) {
+        filterSql += " AND p.price_minor >= ?";
+        filterParams.push(priceRange.minMinor);
+      }
+      if (priceRange.maxMinor !== null) {
+        filterSql += " AND p.price_minor <= ?";
+        filterParams.push(priceRange.maxMinor);
+      }
+      if (minRating.value !== null) {
+        // The filter uses the listing's own reviews. A listing with no review is not "rated
+        // zero": it has no reliable rating, so a rating filter excludes it.
+        filterSql += " AND (SELECT AVG(r.rating) FROM reviews r WHERE r.product_id=p.id) >= ?";
+        filterParams.push(minRating.value);
+      }
       const scan = await visibleOffers({ filterSql, filterParams, availability: availability.value });
       const groups = new Map();
       for (const row of scan.rows) {
@@ -659,11 +872,25 @@ function createMarketplaceRouter({ db }) {
           category_id: row.category_id ?? null,
           offers: [],
           farmerIds: new Set(),
+          ratingWeight: 0,
+          ratingSum: 0,
+          newest_listing: null,
         };
         const statedUnit = row.unit || "kg";
         if (!group.units.includes(statedUnit)) group.units.push(statedUnit);
-        group.offers.push(makeOffer(row));
+        const offer = makeOffer(row);
+        group.offers.push(offer);
         group.farmerIds.add(row.owner_user_id);
+        // A group rating is a review-count weighted mean of the ratings its listings carry. It
+        // is null when no listing in the group has a review, never 0 or an estimate.
+        const reviews = Number(offer.review_count) || 0;
+        if (reviews > 0 && Number.isFinite(offer.rating_average)) {
+          group.ratingWeight += reviews;
+          group.ratingSum += offer.rating_average * reviews;
+        }
+        if (offer.listed_at && (!group.newest_listing || offer.listed_at > group.newest_listing)) {
+          group.newest_listing = offer.listed_at;
+        }
         groups.set(key, group);
       }
       const result = [...groups.values()].map((group) => {
@@ -679,7 +906,11 @@ function createMarketplaceRouter({ db }) {
           category_id: group.category_id,
           offer_count: group.offers.length,
           available_offer_count: group.offers.filter((offer) => offer.available).length,
+          low_stock_offer_count: group.offers.filter((offer) => offer.low_stock).length,
           farmer_count: group.farmerIds.size,
+          rating_average: group.ratingWeight > 0 ? Math.round((group.ratingSum / group.ratingWeight) * 10) / 10 : null,
+          review_count: group.ratingWeight,
+          newest_listing: group.newest_listing,
           // cheapest_price is the per-comparison-unit price (per kg / litre / each), so a
           // ₹/250 g offer and a ₹/kg offer are ranked on the same footing. The stated price
           // of the winning offer is returned alongside it.
@@ -691,9 +922,7 @@ function createMarketplaceRouter({ db }) {
           offers_truncated: scan.truncated || group.offers.length > MAX_OFFERS_PER_GROUP,
           offers: returnedOffers,
         };
-      }).sort(sort === "price_asc"
-        ? (a, b) => (a.cheapest_price ?? Infinity) - (b.cheapest_price ?? Infinity) || a.name.localeCompare(b.name, "en") || (a.category_id ?? 0) - (b.category_id ?? 0) || a.unit.localeCompare(b.unit, "en") || a.key.localeCompare(b.key, "en")
-        : (a, b) => a.name.localeCompare(b.name, "en") || b.farmer_count - a.farmer_count || (a.category_id ?? 0) - (b.category_id ?? 0) || a.unit.localeCompare(b.unit, "en") || a.key.localeCompare(b.key, "en"));
+      }).sort(compareGroups(sort));
 
       const total = result.length;
       return res.json({
@@ -704,10 +933,23 @@ function createMarketplaceRouter({ db }) {
         offset: pagination.value.offset,
         sort,
         offer_sort: offerSort,
-        filters: { location: location || null, farmer: farmer || null },
+        sorts: [...GROUP_SORTS],
+        offer_sorts: [...OFFER_SORTS],
+        filters: {
+          category: category || null,
+          location: location || null,
+          farmer: farmer || null,
+          min_price: priceRange.min,
+          max_price: priceRange.max,
+          min_rating: minRating.value,
+        },
         availability: availability.value,
         query: q || null,
         normalization: "Product names and search text use NFKC normalization, whitespace collapsing and JavaScript locale lowercasing. Original names are preserved; this is not full Unicode caseless matching. Unit prices are normalised only within a physical dimension (mass, volume or count).",
+        distance_available: false,
+        distance_note: DISTANCE_NOTE,
+        low_stock_threshold: LOW_STOCK_THRESHOLD,
+        rating_source: "A rating comes from reviews of the listing. The review route accepts a review only from the buyer's own paid, confirmed or fulfilled order; a later refund does not remove a review that was already submitted. Counts and averages come from stored reviews, never estimated.",
         offers_truncated: scan.truncated,
         offer_scan_limit: MAX_VISIBLE_OFFERS,
         matching: "Offers are grouped only when the normalized product name and category are identical and the stated units share a physical dimension: mass (g/kg), volume (ml/litre) or count (each/dozen). Prices are compared per base unit (kg, litre or each) while the stated price and unit remain unchanged. Unrecognised units are compared only with the identical unit, and different dimensions are never mixed. Each group returns at most 25 offers; the cheapest available offer is calculated before truncation.",
@@ -722,15 +964,18 @@ function createMarketplaceRouter({ db }) {
     if (!Number.isSafeInteger(productId) || productId < 1) return res.status(400).json({ error: "Invalid product ID" });
     const pagination = parsePagination(req.query, 25);
     if (pagination.error) return res.status(400).json({ error: pagination.error });
-    const keys = Object.keys(req.query).filter((key) => !["limit", "offset", "availability", "sort", "location", "farmer"].includes(key));
+    const keys = Object.keys(req.query).filter((key) => !["limit", "offset", "availability", "sort", "location", "farmer", "min_rating"].includes(key));
     if (keys.length) return res.status(400).json({ error: "Unsupported comparison parameter" });
     const availability = parseAvailabilityParam(req.query.availability);
     if (availability.error) return res.status(400).json({ error: availability.error });
     const offerSort = req.query.sort === undefined ? "price_asc" : String(req.query.sort);
-    if (!["price_asc", "price_desc", "farmer", "delivery_time"].includes(offerSort)) return res.status(400).json({ error: "Invalid sort option" });
+    if (offerSort === "distance") return res.status(400).json({ error: DISTANCE_UNSUPPORTED });
+    if (!OFFER_SORTS.has(offerSort)) return res.status(400).json({ error: "Invalid sort option" });
     const location = typeof req.query.location === "string" ? req.query.location.trim() : "";
     const farmer = typeof req.query.farmer === "string" ? req.query.farmer.trim() : "";
     if (location.length > 100 || farmer.length > 100 || hasControlCharacters(location) || hasControlCharacters(farmer)) return res.status(400).json({ error: "Invalid comparison filter" });
+    const minRating = parseRatingFilter(req.query.min_rating);
+    if (minRating.error) return res.status(400).json({ error: minRating.error });
 
     try {
       // The requested product must itself be a discloseable listing: pending, rejected and
@@ -755,6 +1000,10 @@ function createMarketplaceRouter({ db }) {
         filterSql += " AND COALESCE(NULLIF(a.farm_name,''),u.name) LIKE ? ESCAPE '!'";
         filterParams.push(likeContains(farmer));
       }
+      if (minRating.value !== null) {
+        filterSql += " AND (SELECT AVG(r.rating) FROM reviews r WHERE r.product_id=p.id) >= ?";
+        filterParams.push(minRating.value);
+      }
       const scan = await visibleOffers({ filterSql, filterParams, availability: availability.value });
       const baseIdentity = offerIdentity(base);
       const matchingRows = scan.rows.filter((row) => offerIdentity(row) === baseIdentity);
@@ -762,6 +1011,9 @@ function createMarketplaceRouter({ db }) {
       const cheapest = markCheapest(offers);
       const farmerCount = new Set(matchingRows.map((row) => row.owner_user_id)).size;
       const total = matchingRows.length;
+      const ratingWeight = offers.reduce((sum, offer) => sum + (Number(offer.review_count) || 0), 0);
+      const ratingSum = offers.reduce((sum, offer) => sum + (Number(offer.review_count) || 0) * (Number.isFinite(offer.rating_average) ? offer.rating_average : 0), 0);
+      const newestListing = offers.reduce((newest, offer) => (offer.listed_at && offer.listed_at > (newest || "") ? offer.listed_at : newest), null);
 
       return res.json({
         comparison: {
@@ -772,9 +1024,13 @@ function createMarketplaceRouter({ db }) {
           category: base.category_name || null,
           offer_count: total,
           available_offer_count: offers.filter((offer) => offer.available).length,
+          low_stock_offer_count: offers.filter((offer) => offer.low_stock).length,
           offers_returned_total: offers.length,
           farmer_count: farmerCount,
           farmer_count_is_lower_bound: scan.truncated,
+          rating_average: ratingWeight > 0 ? Math.round((ratingSum / ratingWeight) * 10) / 10 : null,
+          review_count: ratingWeight,
+          newest_listing: newestListing,
           cheapest_product_id: cheapest?.product_id ?? null,
           cheapest_price: cheapest?.price_per_base_unit ?? cheapest?.price ?? null,
           cheapest_stated_price: cheapest?.price ?? null,
@@ -787,7 +1043,12 @@ function createMarketplaceRouter({ db }) {
         offset: pagination.value.offset,
         availability: availability.value,
         sort: offerSort,
-        filters: { location: location || null, farmer: farmer || null },
+        offer_sorts: [...OFFER_SORTS],
+        filters: { location: location || null, farmer: farmer || null, min_rating: minRating.value },
+        distance_available: false,
+        distance_note: DISTANCE_NOTE,
+        low_stock_threshold: LOW_STOCK_THRESHOLD,
+        rating_source: "A rating comes from reviews of the listing. The review route accepts a review only from the buyer's own paid, confirmed or fulfilled order; a later refund does not remove a review that was already submitted. Counts and averages come from stored reviews, never estimated.",
         offers_truncated: scan.truncated,
         offer_scan_limit: MAX_VISIBLE_OFFERS,
         matching: "Only identical normalized product names and categories are compared, and only within one physical dimension (mass, volume or count). Stated prices and units are preserved; price_per_base_unit expresses the same offer per kg, litre or each. Unrecognised units are compared only when the unit is identical. Prices, stock and availability come from the database, not the request.",
@@ -796,7 +1057,6 @@ function createMarketplaceRouter({ db }) {
       return res.status(500).json({ error: "Unable to compare product prices" });
     }
   });
-
   return router;
 }
 

@@ -423,12 +423,15 @@ test("farm names link from discovery and comparison only through a public identi
   const compare = source("ComparePrices.jsx");
   assert.match(compare, /farmerProfilePath\(offer\.farmer_public_id\)/);
   assert.doesNotMatch(compare, /offer\.owner_user_id|offer\.user_id/, "internal identifiers are never linked");
-  assert.match(compare, /availability: nextAvailability/);
+  // M19 renamed the local values but kept the same guarantees: the availability filter reaches
+  // the API, a sold-out offer has no working action, and only an available cheapest offer is marked.
+  assert.match(compare, /comparisonQuery\(\{ \.\.\.next, page: pageIndex \}\)/, "every filter reaches the API through the shared query builder");
+  assert.match(compare, /update\("availability", event\.target\.value, \{ immediate: true \}\)/, "the availability filter applies at once");
   assert.match(compare, /offer-row-unavailable/);
   assert.match(compare, /Sold out/);
   assert.match(compare, /No public listing page/);
-  assert.match(compare, /disabled=\{!offer\.available \|\| addingId === offer\.product_id\}/);
-  assert.match(compare, /offer\.is_cheapest && offer\.available/);
+  assert.match(compare, /disabled=\{!purchasable \|\| addingId === offer\.product_id\}/);
+  assert.match(compare, /offer\.is_cheapest && purchasable/);
   assert.match(compare, /cheapest_price == null/);
   assert.match(compare, /offer-actions/);
 

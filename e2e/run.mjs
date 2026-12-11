@@ -657,13 +657,35 @@ async function main() {
     await customerPage.getByRole("button", { name: "Compare" }).click();
     const compareGroup = customerPage.locator(".compare-card").filter({ hasText: "E2E Compare Spinach" });
     await compareGroup.waitFor();
+    await customerPage.getByText(/A rating filter hides listings that have no rating yet/).waitFor();
     const offerRows = compareGroup.locator(".offer-table tbody tr");
     assert.equal(await offerRows.count(), 2, "both farmers' offers must be compared");
     assert.match(await offerRows.first().textContent(), /₹35\.00/);
     assert.match(await offerRows.first().textContent(), /Cheapest/);
     assert.match(await compareGroup.textContent(), /E2E Farm/);
     assert.match(await compareGroup.textContent(), /Second Farm/);
-    assert.equal(await customerPage.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth), true, "price comparison must not overflow horizontally at 390px");
+
+    // M19: offer sorting and filters work in the browser, and an unrated offer is never
+    // described with a rating it does not have.
+    await customerPage.getByLabel("Sort offers").selectOption("stated_price_desc");
+    await customerPage.locator(".offer-table tbody tr", { hasText: "₹40.00" }).first().waitFor();
+    assert.match(await offerRows.first().textContent(), /₹40\.00/, "the highest stated price sorts first");
+    await customerPage.getByLabel("Highest price (₹)").fill("36");
+    await customerPage.getByRole("button", { name: "Compare" }).click();
+    await customerPage.locator(".offer-table tbody tr", { hasText: "₹35.00" }).first().waitFor();
+    assert.equal(await offerRows.count(), 1, "the price filter keeps only the offer inside the range");
+    const ratingFilter = customerPage.getByRole("combobox", { name: /^Rating/ });
+    await ratingFilter.selectOption("4");
+    await customerPage.getByText(/No offer matches these filters/).waitFor();
+    await ratingFilter.selectOption("");
+    await customerPage.locator(".offer-table tbody tr", { hasText: "₹35.00" }).first().waitFor();
+    // The offer table scrolls inside .offer-table-wrap. A 375px client width matches a
+    // classic desktop scrollbar, as used by the CI browser; the page must not widen there.
+    for (const width of [390, 375]) {
+      await customerPage.setViewportSize({ width, height: 844 });
+      assert.equal(await customerPage.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth), true, `price comparison must not overflow horizontally at ${width}px`);
+    }
+    await customerPage.setViewportSize({ width: 390, height: 844 });
 
     log("12/15 farmer reviews analytics calculated from real orders and filters by period");
     const basilListing = await apiRequest("/products/farmer", { token: farmer.accessToken, method: "POST", body: { name: "E2E Basil", description: "Analytics fixture grown for the browser workflow test.", price: 25, unit: "kg", quantity: 20, available: true, location: "E2E Farm", category_id: defaultCategoryId } });
