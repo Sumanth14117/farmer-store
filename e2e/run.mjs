@@ -679,7 +679,13 @@ async function main() {
     await customerPage.getByText(/No offer matches these filters/).waitFor();
     await ratingFilter.selectOption("");
     await customerPage.locator(".offer-table tbody tr", { hasText: "₹35.00" }).first().waitFor();
-    assert.equal(await customerPage.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth), true, "price comparison must not overflow horizontally at 390px");
+    // The offer table scrolls inside .offer-table-wrap. A 375px client width matches a
+    // classic desktop scrollbar, as used by the CI browser; the page must not widen there.
+    for (const width of [390, 375]) {
+      await customerPage.setViewportSize({ width, height: 844 });
+      assert.equal(await customerPage.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth), true, `price comparison must not overflow horizontally at ${width}px`);
+    }
+    await customerPage.setViewportSize({ width: 390, height: 844 });
 
     log("12/15 farmer reviews analytics calculated from real orders and filters by period");
     const basilListing = await apiRequest("/products/farmer", { token: farmer.accessToken, method: "POST", body: { name: "E2E Basil", description: "Analytics fixture grown for the browser workflow test.", price: 25, unit: "kg", quantity: 20, available: true, location: "E2E Farm", category_id: defaultCategoryId } });

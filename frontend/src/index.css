@@ -479,7 +479,7 @@ input, textarea, select { width: 100%; border: 1px solid var(--border-input); bo
 .compare-card-heading h2 { margin-bottom:4px; font-size:1.15rem; overflow-wrap:anywhere; }
 .compare-summary { display:flex; align-items:center; gap:10px; flex-wrap:wrap; color:var(--text-muted); font-size:.85rem; }
 .cheapest-label { padding:5px 9px; border-radius:99px; background:var(--color-success-soft); color:var(--text-primary-action); font-weight:750; }
-.offer-table-wrap { width:100%; max-width:100%; margin-top:14px; overflow-x:auto; }
+.offer-table-wrap { position:relative; width:100%; max-width:100%; margin-top:14px; overflow-x:auto; }
 .offer-table { width:100%; border-collapse:collapse; font-size:.9rem; }
 .offer-table th, .offer-table td { padding:10px 9px; border-bottom:1px solid var(--border-subtle); text-align:left; vertical-align:top; }
 .offer-table th { color:var(--text-muted); font-size:.76rem; text-transform:uppercase; letter-spacing:.04em; }
