@@ -791,3 +791,31 @@ main {
 .offer-table td:nth-child(4) { white-space: nowrap; }
 @media (max-width: 700px) { .compare-filters { grid-template-columns: 1fr; } .compare-actions { flex-direction: column; } .compare-actions .primary-button, .compare-actions .secondary-button { flex: 1 1 auto; } }
 @media (prefers-reduced-motion: reduce) { .compare-skeleton span { animation: none; } }
+
+/* M22 order tracking and notification delivery. Reuses existing theme tokens so
+   Light, Dark and System themes stay consistent. */
+.fulfillment-progress { display: grid; gap: 6px; margin: 14px 0; padding: 0; list-style: none; grid-template-columns: repeat(auto-fit, minmax(128px, 1fr)); }
+.fulfillment-progress li { display: flex; align-items: center; gap: 8px; min-width: 0; padding: 8px 10px; border: 1px solid var(--border-subtle); border-radius: 8px; background: var(--surface-muted); color: var(--text-muted); font-size: .82rem; }
+.fulfillment-progress li.step-complete { border-color: var(--border-default); color: var(--text-secondary); }
+.fulfillment-progress li.step-current { border-color: var(--action-primary); background: var(--surface-selected); color: var(--text-primary); font-weight: 700; }
+.fulfillment-progress li.step-skipped { opacity: .55; }
+.fulfillment-progress .step-dot { flex: 0 0 auto; width: 10px; height: 10px; border-radius: 50%; background: var(--border-default); }
+.fulfillment-progress li.step-complete .step-dot { background: var(--action-primary); }
+.fulfillment-progress li.step-current .step-dot { background: var(--action-primary); box-shadow: 0 0 0 3px var(--surface-selected); }
+.fulfillment-history { margin-top: 12px; }
+.fulfillment-history summary { cursor: pointer; color: var(--text-secondary); font-weight: 650; }
+.order-timeline-compact li { min-height: 44px; }
+.order-timeline-compact p { margin: 4px 0 10px; }
+.timeline-explanation { margin: 6px 0 14px; color: var(--text-muted); font-size: .88rem; }
+.fulfillment-progress-summary { margin: 0 0 12px; color: var(--text-secondary); }
+.notification-unread-summary { margin: 8px 0 0; color: var(--text-secondary); }
+.admin-oversight { max-width: 1320px; }
+.admin-oversight .table-scroll { overflow-x: auto; max-width: 100%; }
+.admin-oversight table { width: 100%; border-collapse: collapse; font-size: .9rem; }
+.admin-oversight th, .admin-oversight td { padding: 9px 10px; border-bottom: 1px solid var(--border-subtle); text-align: left; vertical-align: top; overflow-wrap: anywhere; }
+.admin-oversight thead th { color: var(--text-secondary); font-size: .78rem; letter-spacing: .03em; }
+.admin-oversight h3 { margin-top: 20px; }
+.oversight-summary p { margin: 4px 0; overflow-wrap: anywhere; }
+.oversight-fulfillments { display: grid; gap: 8px; margin: 10px 0 0; padding-left: 18px; }
+.oversight-confirm { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+@media (max-width: 700px) { .fulfillment-progress { grid-template-columns: 1fr 1fr; } .admin-oversight td, .admin-oversight th { padding: 8px 6px; } }

@@ -58,6 +58,10 @@ const {
   createNotificationRouter,
 } = require("./orderTrackingRoutes");
 const { createPushRouter } = require("./pushRoutes");
+const pushService = require("./pushService");
+const { registerAdminOrderOversightRouter } = require("./adminOrderOversightRoutes");
+const notificationQueue = require("./notificationQueue");
+const { createWebPushTransport } = require("./pushTransport");
 const { startReservationExpiryWorker, startPaymentApplicationRetryWorker } = require("./orderLifecycle");
 const { startWorker: startEmailOutboxWorker } = require("./emailOutbox");
 const { publicProductImagePredicate } = require("./imageRights");
@@ -279,6 +283,13 @@ function createApp(options = {}) {
       return enforceAdminMfa(req, res, next);
     });
   }, createAdminOrderWorkflowRouter({ db, auth }));
+  app.use("/api/admin/order-oversight", (req, res, next) => {
+    auth(req, res, (e) => {
+      if (e) return;
+      if (!req.user?.email_verified) return res.status(403).json({ error: "Email verification required" });
+      return enforceAdminMfa(req, res, next);
+    });
+  }, registerAdminOrderOversightRouter({ db, auth }));
   app.use("/api/notifications/push", createPushRouter({ db, auth }));
   app.use("/api/notifications", createNotificationRouter({ db, auth }));
   app.use("/api/customer-experience", createCustomerExperienceRouter({
@@ -351,6 +362,7 @@ const SHUTDOWN_TIMEOUT_MS = Math.max(1000, Number(process.env.SHUTDOWN_TIMEOUT_M
 let expiryWorkerHandle = null;
 let retryWorkerHandle = null;
 let reauthCleanupWorkerHandle = null;
+let pushWorkerHandle = null;
 let serverHandle = null;
 async function startServer() {
   SRL.validateConfig();
@@ -421,6 +433,40 @@ async function startServer() {
   if (!global.__emailOutboxWorker) {
     try { global.__emailOutboxWorker = startEmailOutboxWorker(database, { intervalMs: 5000, timeoutMs: config.emailProviderTimeoutMs }); } catch (e) { console.error("Email outbox worker not started:", e.message); }
   }
+  // Durable push notification worker. It starts even without VAPID configuration:
+  // jobs written while a configuration existed must reach a truthful terminal
+  // state (expired/not configured) instead of staying pending forever. Push is
+  // only reported as operational when VAPID is valid AND this worker started.
+  if (config.pushNotificationWorkerEnabled && !pushWorkerHandle) {
+    try {
+      const transport = createWebPushTransport({ timeoutMs: config.pushNotificationTimeoutMs });
+      if (!transport.configured) {
+        console.error(`Push delivery is unavailable (${transport.reason || "not_configured"}); the queue will expire old jobs truthfully.`);
+      }
+      pushWorkerHandle = notificationQueue.startWorker(database, {
+        transport,
+        intervalMs: config.pushNotificationWorkerIntervalMs,
+        batchSize: config.pushNotificationWorkerBatchSize,
+        concurrency: config.pushNotificationWorkerConcurrency,
+        leaseMs: config.pushNotificationLeaseMs,
+        timeoutMs: config.pushNotificationTimeoutMs,
+        onError: () => console.error("Push notification worker failed; retrying on the next interval."),
+      });
+      await pushWorkerHandle.ready;
+      // The worker reports itself available only when its transport accepted the
+      // configured keys. A structurally valid VAPID value that `web-push` rejects
+      // keeps `deliveryOperational` false instead of claiming readiness.
+      pushService.reportWorkerStarted({ transport });
+    } catch {
+      // Log a fixed message: a library error can echo key material.
+      console.error("Push notification worker did not start; push delivery is reported as unavailable.");
+      pushService.setWorkerState({ available: false, reason: "worker_start_failed" });
+      pushService.setTransportState({ configured: false, reason: "worker_start_failed" });
+      pushWorkerHandle = null;
+    }
+  } else if (!config.pushNotificationWorkerEnabled) {
+    pushService.setWorkerState({ available: false, reason: "worker_disabled" });
+  }
   // No await occurs between this check and listen(), so a lock-loss callback cannot
   // interleave and leave a listener running after shutdown was requested.
   if (shuttingDown) return null;
@@ -466,6 +512,8 @@ async function shutdown(signal) {
     try { if (expiryWorkerHandle) { const p = expiryWorkerHandle.stop(); if (p && typeof p.then === "function") await p; } } catch {}
     try { if (retryWorkerHandle) { const p = retryWorkerHandle.stop(); if (p && typeof p.then === "function") await p; } } catch {}
     try { if (reauthCleanupWorkerHandle) await reauthCleanupWorkerHandle.stop(); } catch {}
+    try { if (pushWorkerHandle) { await pushWorkerHandle.stop(); pushWorkerHandle = null; } } catch {}
+    pushService.setWorkerState({ available: false, reason: "shutting_down" });
     expiryWorkerHandle = null;
     retryWorkerHandle = null;
     reauthCleanupWorkerHandle = null;

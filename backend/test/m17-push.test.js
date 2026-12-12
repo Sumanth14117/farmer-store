@@ -19,12 +19,13 @@ const jwt = require("jsonwebtoken");
 const db = require("../db");
 const { run, all } = require("../sqlite");
 const push = require("../pushService");
+const pushEndpoint = require("../pushEndpoint");
 const { createPushRouter } = require("../pushRoutes");
 const { createAuthMiddleware } = require("../middleware");
 const config = require("../config");
 
 const VALID_SUBSCRIPTION = {
-  endpoint: "https://push.example.test/send/abc123def456",
+  endpoint: "https://fcm.googleapis.com/fcm/send/abc123def456",
   keys: { p256dh: "B".repeat(87), auth: "A".repeat(22) },
 };
 
@@ -36,6 +37,9 @@ function fakeAuth(req, res, next) {
 
 let server, base;
 test.before(async () => {
+  // No test contacts a real push service. Registration resolves the allow-listed
+  // host through this injected public answer.
+  pushEndpoint.setPushEndpointResolver(async () => [{ address: "142.250.72.14", family: 4 }]);
   await db.ready;
   await run(db, `INSERT OR IGNORE INTO users(id,name,email,password,password_hash,role,status,email_verified)
     VALUES(1,'Push User','push@example.test','x','x','customer','active',1)`);
@@ -46,7 +50,10 @@ test.before(async () => {
   await new Promise((resolve) => server.once("listening", resolve));
   base = `http://127.0.0.1:${server.address().port}/api/notifications/push`;
 });
-test.after(() => new Promise((resolve) => server.close(resolve)));
+test.after(() => {
+  pushEndpoint.resetPushEndpointResolver();
+  return new Promise((resolve) => server.close(resolve));
+});
 
 async function request(method, suffix, body, { auth = true } = {}) {
   const response = await fetch(base + suffix, {
@@ -63,6 +70,8 @@ test("M17 push routes: config is public and disabled without VAPID keys", async 
   assert.equal(config.status, 200);
   assert.equal(config.data.enabled, false);
   assert.equal(config.data.publicKey, "");
+  assert.equal(config.data.status, "absent", "an absent configuration is distinct from an invalid one");
+  assert.equal(config.data.reason, "not_configured");
 });
 
 test("M17 push routes: subscribe requires authentication", async () => {
@@ -92,12 +101,17 @@ test("M17 push routes: subscription is validated, stored once and removable", as
   assert.equal((await all(db, "SELECT id FROM push_subscriptions")).length, 0);
 });
 
-test("M17 push service: notifyPush stays disabled and does not claim delivery", async () => {
+test("M17 push service: notifyPush reports the unconfigured state and claims no delivery", async () => {
   await run(db, `INSERT OR IGNORE INTO users(id,name,email,password,password_hash,role,status,email_verified)
     VALUES(2,'Push Two','push2@example.test','x','x','customer','active',1)`);
-  const result = await push.notifyPush(db, { userId: 2, eventType: "order_placed", title: "Order placed", body: "Order #1" });
-  assert.equal(result.skipped, true);
-  assert.equal(result.reason, "not_configured");
+  // M22 replaces the placeholder with a durable queue. Without VAPID configuration the
+  // queue must stay empty and the caller must receive a truthful, non-delivery result.
+  const result = await push.notifyPush(db, {
+    userId: 2, eventKey: "order:1:placed", eventType: "order_placed", title: "Order placed", body: "Order #1", orderId: 1,
+  });
+  assert.deepEqual(result, { queued: 0, reason: "not_configured" });
+  assert.equal(result.delivered, undefined, "a skipped push is never reported as delivered");
+  assert.equal((await all(db, "SELECT COUNT(*) AS n FROM notification_delivery_jobs"))[0].n, 0);
 });
 
 test("M17 push routes: real session authentication and ownership", async (t) => {
@@ -130,11 +144,40 @@ test("M17 push routes: real session authentication and ownership", async (t) => 
   assert.ok(rows.every((row) => row.user_id === 1), "subscription belongs to the authenticated user");
 });
 
+test("M22.2 the public config endpoint reflects transport readiness", async () => {
+  const keys = require("web-push").generateVAPIDKeys();
+  process.env.PUSH_VAPID_PUBLIC_KEY = keys.publicKey;
+  process.env.PUSH_VAPID_PRIVATE_KEY = keys.privateKey;
+  process.env.PUSH_VAPID_SUBJECT = "mailto:ops@example.test";
+  try {
+    // Structurally valid keys that the transport rejected are not advertised.
+    push.setTransportState({ configured: false, reason: "invalid_vapid_configuration" });
+    const rejected = await request("GET", "/config", undefined, { auth: false });
+    assert.equal(rejected.status, 200);
+    assert.equal(rejected.data.enabled, false, "a key that web-push rejected is not advertised as enabled");
+    assert.equal(rejected.data.publicKey, "", "no public key is served while the transport is unavailable");
+    assert.equal(rejected.data.status, "unavailable");
+    assert.equal(rejected.data.reason, "invalid_vapid_configuration");
+
+    push.reportWorkerStarted({ transport: { configured: true } });
+    const ready = await request("GET", "/config", undefined, { auth: false });
+    assert.equal(ready.data.enabled, true);
+    assert.equal(ready.data.publicKey, keys.publicKey);
+    assert.equal(ready.data.status, "ready");
+  } finally {
+    delete process.env.PUSH_VAPID_PUBLIC_KEY;
+    delete process.env.PUSH_VAPID_PRIVATE_KEY;
+    delete process.env.PUSH_VAPID_SUBJECT;
+    push.setWorkerState({ available: null });
+    push.setTransportState({ configured: null });
+  }
+});
+
 test("M17 push routes: repeated writes are rate limited", async () => {
   let limited = false;
   for (let attempt = 0; attempt < config.productWriteRateLimitMax + 10; attempt += 1) {
     const response = await request("POST", "/subscribe", {
-      endpoint: `https://push.example.test/send/rate-limit-${attempt}`,
+      endpoint: `https://fcm.googleapis.com/fcm/send/rate-limit-${attempt}`,
       keys: VALID_SUBSCRIPTION.keys,
     });
     if (response.status === 429) { limited = true; break; }

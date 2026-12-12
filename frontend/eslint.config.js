@@ -34,4 +34,18 @@ export default defineConfig([
       'no-unused-vars': ['error', { varsIgnorePattern: '^[A-Z_]' }],
     },
   },
+  {
+    // Classic service-worker scripts. They are not modules and run in a worker
+    // global scope, so worker globals are declared explicitly. The destination
+    // validator intentionally rejects control characters.
+    files: ['public/sw.js', 'public/pushTargets.js'],
+    languageOptions: {
+      ecmaVersion: 2020,
+      sourceType: 'script',
+      globals: { ...globals.serviceworker, module: 'writable' },
+    },
+    rules: {
+      'no-control-regex': 'off',
+    },
+  },
 ])

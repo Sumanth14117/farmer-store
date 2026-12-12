@@ -74,7 +74,7 @@ export default function FarmerOrders() {
     {error && <p role="alert" className="state-error">{error}</p>}
     {loading ? <p className="page-state" role="status">Loading orders…</p> :
       orders.length === 0 ? <p className="empty-state">No orders match these filters.</p> :
-        <div className="order-list">{orders.map(({ fulfillment, order, items, cancellationRequests = [], refundRequests = [] }) => {
+        <div className="order-list">{orders.map(({ fulfillment, order, items, cancellationRequests = [], refundRequests = [], statusEvents = [] }) => {
           const canAccept = order.paymentStatus === "paid" && fulfillment.status === "confirmed" && !fulfillment.acceptedAt;
           const actions = FULFILLMENT_NEXT_STATUSES[fulfillment.status] || [];
           return <article className="farmer-order-card" key={fulfillment.id}>
@@ -107,6 +107,16 @@ export default function FarmerOrders() {
               </div>}
             </div>}
             <p className="muted">Farmer fulfillment updated {formatOrderTimestamp(fulfillment.updatedAt)}</p>
+            {order.paymentStatus === "paid" && actions.length > 0 && <p className="muted">Allowed next step: {actions.map(trackingStatusLabel).join(" or ")}. A duplicate or out-of-order update is rejected by the server.</p>}
+            {statusEvents.length > 0 && <details className="fulfillment-history">
+              <summary>Status history ({statusEvents.length})</summary>
+              <ol className="order-timeline order-timeline-compact">{statusEvents.map(event => <li key={event.id}>
+                <span className="timeline-marker" aria-hidden="true" />
+                <div><strong>{trackingStatusLabel(event.toStatus || event.eventType)}</strong>
+                  <time>{formatOrderTimestamp(event.createdAt)}</time>
+                  {event.details?.reason && <p>{event.details.reason}</p>}</div>
+              </li>)}</ol>
+            </details>}
             {order.paymentStatus !== "paid" && <p className="state-warning">Fulfillment actions are unavailable until payment is verified.</p>}
             <div className="tracking-actions">
               {canAccept && <button type="button" disabled={savingId === fulfillment.id}

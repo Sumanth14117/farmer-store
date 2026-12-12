@@ -100,7 +100,7 @@ async function recordOrderEvent(db, {
   const recipientIds = [...new Set(recipients.filter((id) => Number.isSafeInteger(Number(id)) && Number(id) > 0).map(Number))];
   if (!recipientIds.length) return { eventId: inserted.lastID, notified: 0 };
   const marks = recipientIds.map(() => "?").join(",");
-  const users = await all(db, `SELECT u.id,u.email,u.email_verified,p.in_app_enabled,p.email_enabled
+  const users = await all(db, `SELECT u.id,u.email,u.email_verified,u.role,p.in_app_enabled,p.email_enabled
     FROM users u LEFT JOIN user_notification_preferences p ON p.user_id=u.id
     WHERE u.id IN (${marks}) AND u.status='active'`, recipientIds);
   let notified = 0;
@@ -120,9 +120,17 @@ async function recordOrderEvent(db, {
       await run(db, `INSERT INTO user_notifications(user_id,order_id,event_key,event_type,title,body,created_at)
         VALUES(?,?,?,?,?,?,?)`,
       [user.id, orderId, eventKey, eventType, copy.title, copy.body, safeTimestamp(now)]);
-      // Push delivery is a foundation hook. It is skipped unless a full VAPID
-      // configuration and sender exist, so no false delivery claim is made.
-      await push.notifyPush(db, { userId: user.id, eventType, title: copy.title, body: copy.body }).catch(() => {});
+      // The push job joins this transaction, so a rolled-back order update cannot
+      // leave an orphan job behind. A missing VAPID configuration queues nothing and
+      // is reported truthfully; the in-app notification above still succeeds.
+      // The destination is derived from the trusted server-side role, never from
+      // the request. Customers open the order, farmers their order queue and
+      // administrators the oversight view.
+      const role = user.role === "farmer" ? "farmer" : user.role === "admin" ? "admin" : "customer";
+      await push.notifyPush(db, {
+        userId: user.id, eventKey, eventType, title: copy.title, body: copy.body,
+        orderId, audience: role, linkPath: require("./pushPolicy").linkPathFor(role, orderId), now,
+      }).catch(() => {});
       notified += 1;
     }
   }
