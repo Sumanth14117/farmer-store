@@ -987,6 +987,46 @@ async function main() {
     assert.equal(customerNotifications.status, 200);
     assert.ok(customerNotifications.data.notifications.some(item => item.order_id === orderId && item.event_type === "delivered"));
 
+    // M22: the customer timeline is derived from the same order events that the farmer
+    // transitions produced, and each fulfillment keeps its own timestamped history.
+    await customerPage.goto(`${WEB}/orders/${orderId}`);
+    await customerPage.getByRole("heading", { name: "Order timeline" }).waitFor();
+    await customerPage.getByText(/You placed this order/).waitFor();
+    await customerPage.locator(".fulfillment-progress").first().waitFor();
+    const fulfillmentHistory = customerPage.locator(".fulfillment-history").first();
+    await fulfillmentHistory.locator("summary").click();
+    assert.ok((await fulfillmentHistory.locator(".order-timeline-compact li").count()) >= 2, "per-fulfillment history lists real events");
+    await customerPage.setViewportSize({ width: 390, height: 844 });
+    assert.equal(await customerPage.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth), true, "M22 tracking must not overflow at 390px");
+    await customerPage.setViewportSize({ width: 1280, height: 900 });
+
+    log("15b/15 M22 admin order oversight and truthful push delivery state");
+    assert.equal((await apiRequest("/admin/order-oversight/orders")).status, 401, "anonymous oversight access is rejected");
+    assert.equal((await apiRequest("/admin/order-oversight/orders", { token: customer.accessToken })).status, 403, "customer oversight access is rejected");
+    const oversightSearch = await apiRequest(`/admin/order-oversight/orders?q=${orderId}`, { token: admin.accessToken });
+    assert.equal(oversightSearch.status, 200, JSON.stringify(oversightSearch.data));
+    assert.equal(oversightSearch.data.orders.length, 1, "the order is searchable by its identifier");
+    const oversightDetail = await apiRequest(`/admin/order-oversight/orders/${orderId}`, { token: admin.accessToken });
+    assert.equal(oversightDetail.status, 200, JSON.stringify(oversightDetail.data));
+    assert.equal(oversightDetail.data.pushConfigured, false, "the unconfigured push state is reported truthfully");
+    assert.ok(oversightDetail.data.events.some(event => event.actorRole === "farmer"), "farmer lifecycle events are visible to an administrator");
+    assert.equal(JSON.stringify(oversightDetail.data).includes("push.example"), false, "no push endpoint is disclosed");
+    await adminPage.setViewportSize({ width: 1280, height: 900 });
+    await adminPage.goto(`${WEB}/admin/orders`);
+    await adminPage.getByRole("heading", { name: "Order oversight" }).waitFor();
+    await adminPage.getByLabel("Order, customer name or email").fill(String(orderId));
+    await adminPage.getByRole("button", { name: "Search orders" }).click();
+    const oversightRow = adminPage.getByRole("rowheader", { name: `#${orderId}` });
+    await oversightRow.waitFor();
+    await oversightRow.locator("xpath=ancestor::tr").getByRole("button", { name: "Open" }).click();
+    await adminPage.getByRole("heading", { name: `Order #${orderId}` }).waitFor();
+    await adminPage.getByRole("heading", { name: "Lifecycle and tracking history" }).waitFor();
+    await adminPage.getByText(/Push delivery is not configured on this server/).first().waitFor();
+    await adminPage.getByText(/No failed push delivery is recorded/).waitFor();
+    await adminPage.setViewportSize({ width: 390, height: 844 });
+    assert.equal(await adminPage.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth), true, "admin order oversight must fit a mobile viewport");
+    await adminPage.setViewportSize({ width: 1280, height: 900 });
+
     console.log("\n[e2e] PASS — all 15 browser workflows completed");
   } catch (error) {
     for (const [name, session] of Object.entries({ customer: customerSession, farmer: farmerSession, admin: adminSession })) {

@@ -2470,6 +2470,46 @@ async function migrateDatabase(db) {
       await run(db, "INSERT INTO schema_migrations(version,name) VALUES(40,'admin-analytics-and-immutable-activity-events')");
     }
 
+    if (!versions.has(41)) {
+      // M22 durable push delivery queue. One row per device and event, so a retried
+      // request, a replayed lifecycle event or a worker restart cannot send the same
+      // push twice. The job stores no endpoint and no subscription key: those stay in
+      // push_subscriptions and are read at send time. A revoked subscription removes
+      // the device row but keeps the job history for audit (subscription_id becomes NULL).
+      await run(db, `CREATE TABLE IF NOT EXISTS notification_delivery_jobs (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        order_id INTEGER REFERENCES orders(id) ON DELETE CASCADE,
+        subscription_id INTEGER REFERENCES push_subscriptions(id) ON DELETE SET NULL,
+        event_key TEXT NOT NULL CHECK(length(event_key) BETWEEN 1 AND 200),
+        event_type TEXT NOT NULL CHECK(length(event_type) BETWEEN 1 AND 80),
+        audience TEXT NOT NULL CHECK(audience IN ('customer','farmer','admin')),
+        title TEXT NOT NULL CHECK(length(title) BETWEEN 1 AND 120),
+        body TEXT NOT NULL CHECK(length(body) BETWEEN 1 AND 300),
+        link_path TEXT,
+        status TEXT NOT NULL DEFAULT 'pending'
+          CHECK(status IN ('pending','processing','delivered','retrying','failed','expired')),
+        attempts INTEGER NOT NULL DEFAULT 0 CHECK(attempts >= 0),
+        max_attempts INTEGER NOT NULL DEFAULT 6 CHECK(max_attempts BETWEEN 1 AND 50),
+        next_attempt_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        last_attempt_at TEXT,
+        delivered_at TEXT,
+        expires_at TEXT NOT NULL,
+        last_error TEXT CHECK(last_error IS NULL OR length(last_error) <= 500),
+        error_class TEXT CHECK(error_class IS NULL OR length(error_class) <= 40),
+        processing_worker TEXT,
+        processing_lease_until TEXT,
+        created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        UNIQUE(subscription_id,event_key)
+      )`);
+      await run(db, "CREATE INDEX IF NOT EXISTS idx_notification_jobs_due ON notification_delivery_jobs(status,next_attempt_at)");
+      await run(db, "CREATE INDEX IF NOT EXISTS idx_notification_jobs_lease ON notification_delivery_jobs(status,processing_lease_until)");
+      await run(db, "CREATE INDEX IF NOT EXISTS idx_notification_jobs_user_created ON notification_delivery_jobs(user_id,created_at DESC,id DESC)");
+      await run(db, "CREATE INDEX IF NOT EXISTS idx_notification_jobs_order ON notification_delivery_jobs(order_id,created_at,id)");
+      await run(db, "INSERT INTO schema_migrations(version,name) VALUES(41,'durable-push-notification-delivery')");
+    }
+
     await run(db, "COMMIT");
   } catch (error) {
     await run(db, "ROLLBACK").catch(() => {});

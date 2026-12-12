@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
+import { Link } from "react-router-dom";
 import { getNotifications, markNotificationRead, updateNotificationPreferences } from "./api";
 import { formatOrderTimestamp } from "./orderTrackingModel";
 import PushSettings from "./components/PushSettings.jsx";
@@ -60,9 +61,12 @@ export default function Notifications() {
     }
   }
 
+  const unreadCount = notifications.filter(item => !item.read_at).length;
+
   return <section className="content-page notification-page">
     <h1>Notifications</h1>
     <p>Order updates are kept here. Email delivery depends on verified email and configured delivery infrastructure.</p>
+    {!loading && <p className="notification-unread-summary" role="status">{unreadCount === 0 ? "All notifications are read." : `${unreadCount} unread notification${unreadCount === 1 ? "" : "s"}.`}</p>}
     {notice && <p className="state-success" role="status">{notice}</p>}
     {error && <p className="state-error" role="alert">{error}</p>}
     <form className="notification-preferences" onSubmit={savePreferences}>
@@ -79,7 +83,7 @@ export default function Notifications() {
         notifications.length === 0 ? <p className="empty-state">There are no notifications yet.</p> :
           <ul className="notification-list">{notifications.map(item => <li className={item.read_at ? "is-read" : "is-unread"} key={item.id}>
             <div><h3>{item.title}</h3><p>{item.body}</p><time>{formatOrderTimestamp(item.created_at)}</time>
-              {item.order_id && <p>Order #{item.order_id}</p>}</div>
+              {item.order_id && <p><Link to={`/orders/${encodeURIComponent(item.order_id)}`}>Open order #{item.order_id}</Link></p>}</div>
             {!item.read_at && <button type="button" onClick={() => markRead(item.id)}>Mark as read</button>}
             {item.read_at && <span className="status-pill">Read</span>}
           </li>)}</ul>}

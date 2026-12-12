@@ -10,6 +10,8 @@
  * A new worker waits until the page sends SKIP_WAITING, so users are not moved
  * to a partially updated application in the middle of an action.
  */
+importScripts("/pushTargets.js");
+
 const VERSION = "v1";
 const SHELL_CACHE = `farmer-store-shell-${VERSION}`;
 const ASSET_CACHE = `farmer-store-assets-${VERSION}`;
@@ -83,6 +85,58 @@ self.addEventListener("activate", (event) => {
 
 self.addEventListener("message", (event) => {
   if (event.data?.type === "SKIP_WAITING") self.skipWaiting();
+});
+
+// M22 push delivery. The payload is intentionally small: a title, a short body,
+// a role-derived destination and the audience that produced it. Unknown or
+// malformed payloads fall back to a generic order update instead of showing an
+// empty notification. The target is validated again here so a payload cannot
+// navigate the browser to an external or protocol-relative URL.
+function pushTargets() {
+  return self.FarmerStorePushTargets;
+}
+
+function readPushPayload(event) {
+  try {
+    const data = event.data ? event.data.json() : null;
+    if (!data || typeof data !== "object") return null;
+    const audience = pushTargets().audienceOf(data.audience);
+    const orderId = Number.isSafeInteger(Number(data.orderId)) && Number(data.orderId) > 0 ? Number(data.orderId) : null;
+    const title = typeof data.title === "string" && data.title ? data.title.slice(0, 120) : "Farmer Store update";
+    const body = typeof data.body === "string" && data.body ? data.body.slice(0, 300) : "Open Farmer Store to review your order.";
+    const url = pushTargets().normalizeTarget(data.url, audience, orderId);
+    return { title, body, url, audience, tag: typeof data.tag === "string" ? data.tag.slice(0, 120) : "farmer-store-order" };
+  } catch {
+    return null;
+  }
+}
+
+self.addEventListener("push", (event) => {
+  const data = readPushPayload(event) || { title: "Farmer Store update", body: "Open Farmer Store to review your order.",     url: "/notifications", audience: "customer", orderId: null, tag: "farmer-store-order" };
+  event.waitUntil(self.registration.showNotification(data.title, {
+    body: data.body,
+    tag: data.tag,
+    icon: "/icons/icon-192.png",
+    badge: "/icons/icon-192.png",
+    data: { url: data.url, audience: data.audience, orderId: data.orderId },
+  }));
+});
+
+self.addEventListener("notificationclick", (event) => {
+  const stored = event.notification?.data;
+  // Re-derive the destination from the role, never from the stored string alone.
+  const target = pushTargets().normalizeTarget(stored?.url, stored?.audience, stored?.orderId);
+  event.notification.close();
+  event.waitUntil((async () => {
+    const clientList = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
+    for (const client of clientList) {
+      if (new URL(client.url).origin !== self.location.origin) continue;
+      const focused = await client.focus();
+      if (typeof focused?.navigate === "function") await focused.navigate(target);
+      return;
+    }
+    await self.clients.openWindow(target);
+  })());
 });
 
 async function networkFirst(request, cacheName, fallbackToShell) {

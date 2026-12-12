@@ -5,12 +5,15 @@ import { fileURLToPath } from "node:url";
 import vm from "node:vm";
 
 const SOURCE = readFileSync(fileURLToPath(new URL("../public/sw.js", import.meta.url)), "utf8");
+const PUSH_TARGETS = readFileSync(fileURLToPath(new URL("../public/pushTargets.js", import.meta.url)), "utf8");
 const ORIGIN = "https://app.test";
 
 function buildHarness(fetchImpl) {
   const stores = new Map();
   const listeners = {};
   const posted = [];
+  const notifications = [];
+  const navigated = [];
   let skipWaitingCalls = 0;
 
   const cacheFor = (map) => ({
@@ -32,13 +35,28 @@ function buildHarness(fetchImpl) {
     location: { origin: ORIGIN },
     addEventListener(type, fn) { listeners[type] = fn; },
     skipWaiting() { skipWaitingCalls += 1; },
+    registration: {
+      async showNotification(title, options) { notifications.push({ title, options }); },
+    },
     clients: {
       async claim() {},
-      async matchAll() { return [{ postMessage: (message) => posted.push(message) }]; },
+      async matchAll() {
+        return [{
+          url: `${ORIGIN}/store`,
+          postMessage: (message) => posted.push(message),
+          async focus() { return { async navigate(target) { navigated.push(target); } }; },
+        }];
+      },
+      async openWindow(target) { navigated.push(target); },
     },
   };
 
-  const context = vm.createContext({ self, caches, fetch: fetchImpl, Headers, Response, URL, console });
+  const context = vm.createContext({
+    self, caches, fetch: fetchImpl, Headers, Response, URL, console,
+    // The real shared destination rules are loaded into the same worker scope.
+    importScripts: () => {},
+  });
+  vm.runInContext(PUSH_TARGETS, context, { filename: "pushTargets.js" });
   vm.runInContext(SOURCE, context, { filename: "sw.js" });
 
   let installPromise;
@@ -48,6 +66,18 @@ function buildHarness(fetchImpl) {
     listeners,
     stores,
     posted,
+    notifications,
+    navigated,
+    async push(payload) {
+      let promise;
+      listeners.push({ data: { json: () => payload }, waitUntil(p) { promise = p; } });
+      await promise;
+    },
+    async click(data) {
+      let promise;
+      listeners.notificationclick({ notification: { data, close() {} }, waitUntil(p) { promise = p; } });
+      await promise;
+    },
     get skipWaitingCalls() { return skipWaitingCalls; },
     async install() { await installPromise; },
     async activate() {
@@ -139,6 +169,29 @@ test("ordinary public static assets are cached and used offline", async () => {
   const cached = await harness.fetch(request("/assets/index-abc.js"));
   assert.ok(cached, "cached static asset returned while offline");
   assert.equal(await cached.text(), "body");
+});
+
+test("push payloads open only role-approved application paths", async () => {
+  const harness = buildHarness(async () => json({ ok: true }));
+  await harness.install();
+  await harness.push({ title: "Order update", body: "Body", url: "https://evil.test/orders/7", audience: "customer", orderId: 7 });
+  assert.equal(harness.notifications.at(-1).options.data.url, "/orders/7", "an external destination is replaced by the order path");
+
+  await harness.push({ title: "New order", body: "Body", url: "/admin/orders", audience: "farmer", orderId: 9 });
+  assert.equal(harness.notifications.at(-1).options.data.url, "/farmer/orders", "a role mismatch cannot send a farmer to the admin view");
+
+  await harness.push({ title: "Admin notice", body: "Body", url: "//evil.test/admin", audience: "admin", orderId: null });
+  assert.equal(harness.notifications.at(-1).options.data.url, "/admin/orders");
+});
+
+test("notification clicks navigate only to approved same-origin paths", async () => {
+  const harness = buildHarness(async () => json({ ok: true }));
+  await harness.install();
+  await harness.click({ url: "/farmer/orders", audience: "farmer" });
+  assert.deepEqual(harness.navigated, ["/farmer/orders"]);
+  harness.navigated.length = 0;
+  await harness.click({ url: "https://evil.test/orders/1", audience: "customer" });
+  assert.deepEqual(harness.navigated, ["/notifications"], "an unapproved stored URL falls back to the safe page");
 });
 
 test("navigation falls back to the cached shell when the network fails", async () => {

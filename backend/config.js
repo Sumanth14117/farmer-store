@@ -99,6 +99,31 @@ const marketplaceReadGlobalRateLimitMax = boundedInteger("MARKETPLACE_READ_RATE_
 // client-IP traffic. When full, new clients are rejected until expired buckets are pruned.
 const rateLimitMaxBuckets = boundedInteger("RATE_LIMIT_MAX_BUCKETS", 10000, 100, 1000000);
 const emailProviderTimeoutMs = boundedInteger("EMAIL_PROVIDER_TIMEOUT_MS", 10000, 100, 120000);
+// M22 durable push delivery worker. The queue is always written when VAPID is
+// configured; the worker is what actually delivers. The lease must outlive the
+// network timeout so a live sender is never reclaimed by a second worker.
+const pushNotificationWorkerEnabled = process.env.PUSH_NOTIFICATION_WORKER_ENABLED === undefined || process.env.PUSH_NOTIFICATION_WORKER_ENABLED === ""
+  ? true
+  : process.env.PUSH_NOTIFICATION_WORKER_ENABLED === "true";
+const pushNotificationWorkerIntervalMs = boundedInteger("PUSH_NOTIFICATION_WORKER_INTERVAL_MS", 5000, 1000, 24 * 60 * 60 * 1000);
+const pushNotificationWorkerBatchSize = boundedInteger("PUSH_NOTIFICATION_WORKER_BATCH_SIZE", 20, 1, 500);
+// Bounded push resource policy (subscription cap, queue quotas, attempts, TTL,
+// inactivity cleanup and worker concurrency). Invalid values fail startup here;
+// the same reader falls back to documented defaults at runtime.
+const pushPolicy = require("./pushPolicy").readPushPolicy();
+if (pushPolicy.invalid.length) {
+  throw new Error(`Invalid push notification settings: ${pushPolicy.invalid.join(", ")}. Check the documented bounds in docs/M22_ORDER_TRACKING_REAL_NOTIFICATIONS.md.`);
+}
+const pushNotificationMaxAttempts = pushPolicy.maxAttempts;
+const pushNotificationJobTtlHours = pushPolicy.jobTtlHours;
+const pushNotificationWorkerConcurrency = pushPolicy.workerConcurrency;
+const pushMaxSubscriptionsPerUser = pushPolicy.maxSubscriptionsPerUser;
+const pushMaxOutstandingJobsPerUser = pushPolicy.maxOutstandingJobsPerUser;
+const pushMaxQueueSize = pushPolicy.maxQueueSize;
+const pushSubscriptionInactiveDays = pushPolicy.inactiveDays;
+const pushNotificationLeaseMs = boundedInteger("PUSH_NOTIFICATION_LEASE_MS", 60000, 1000, 10 * 60 * 1000);
+const pushNotificationTimeoutMs = boundedInteger("PUSH_NOTIFICATION_TIMEOUT_MS", 10000, 100, 120000);
+if (pushNotificationLeaseMs < pushNotificationTimeoutMs) throw new Error("PUSH_NOTIFICATION_LEASE_MS must be at least PUSH_NOTIFICATION_TIMEOUT_MS.");
 // M15 registration OTP controls. Defaults are deliberately short-lived and
 // conservative; every value is environment-configurable and validated at startup.
 const otpExpiryMinutes = boundedInteger("OTP_EXPIRY_MINUTES", 10, 1, 30);
@@ -173,6 +198,18 @@ module.exports = Object.freeze({
   marketplaceReadGlobalRateLimitMax,
   rateLimitMaxBuckets,
   emailProviderTimeoutMs,
+  pushNotificationWorkerEnabled,
+  pushNotificationWorkerIntervalMs,
+  pushNotificationWorkerBatchSize,
+  pushNotificationWorkerConcurrency,
+  pushNotificationMaxAttempts,
+  pushNotificationLeaseMs,
+  pushNotificationTimeoutMs,
+  pushNotificationJobTtlHours,
+  pushMaxSubscriptionsPerUser,
+  pushMaxOutstandingJobsPerUser,
+  pushMaxQueueSize,
+  pushSubscriptionInactiveDays,
   otpExpiryMinutes,
   otpMaxAttempts,
   otpResendCooldownSeconds,

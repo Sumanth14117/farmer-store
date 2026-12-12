@@ -1,6 +1,13 @@
+const { AsyncLocalStorage } = require("node:async_hooks");
 const transactionQueues = new WeakMap();
+// SQLite transactions belong to an async caller, not merely to a connection.
+// AsyncLocalStorage lets nested helpers join their actual caller while an
+// unrelated operation on the same connection waits for the active transaction.
+const transactionContext = new AsyncLocalStorage();
+const openTransactions = new WeakMap();
 const testObserverEnabled = process.env.NODE_ENV === "test";
 let transactionQueueObserver = null;
+let nextSavepointId = 0;
 
 function observeTransactionEnqueues(db, observer) {
   if (typeof observer !== "function") throw new TypeError("observer must be a function");
@@ -26,16 +33,28 @@ function all(db, sql, params = []) {
   return new Promise((resolve, reject) => db.all(sql, params, (error, rows) => error ? reject(error) : resolve(rows)));
 }
 function transaction(db, callback) {
+  const parent = transactionContext.getStore();
+  if (parent?.db === db && parent.active && openTransactions.get(db) === parent) {
+    // Reuse the caller's transaction. A nested helper never owns its commit or
+    // rollback; errors propagate to the outer transaction owner.
+    return Promise.resolve().then(callback);
+  }
   const previous = transactionQueues.get(db) || Promise.resolve();
   const current = previous.catch(() => {}).then(async () => {
     await run(db, "BEGIN IMMEDIATE");
+    const context = { db, active: true };
+    openTransactions.set(db, context);
     try {
-      const value = await callback();
+      const value = await transactionContext.run(context, callback);
+      context.active = false;
       await run(db, "COMMIT");
       return value;
     } catch (error) {
+      context.active = false;
       await run(db, "ROLLBACK").catch(() => {});
       throw error;
+    } finally {
+      if (openTransactions.get(db) === context) openTransactions.delete(db);
     }
   });
   transactionQueues.set(db, current.catch(() => {}));
@@ -44,6 +63,32 @@ function transaction(db, callback) {
   }
   return current;
 }
-const transactionTools = { run, get, all, transaction };
+function savepoint(db, callback) {
+  const context = transactionContext.getStore();
+  if (!context || context.db !== db || !context.active || openTransactions.get(db) !== context) {
+    throw new Error("A savepoint requires the current caller's active transaction");
+  }
+  const previous = context.savepointQueue || Promise.resolve();
+  const current = previous.catch(() => {}).then(async () => {
+    const name = `farmer_store_sp_${++nextSavepointId}`;
+    await run(db, `SAVEPOINT ${name}`);
+    try {
+      const value = await callback();
+      await run(db, `RELEASE SAVEPOINT ${name}`);
+      return value;
+    } catch (error) {
+      await run(db, `ROLLBACK TO SAVEPOINT ${name}`).catch(() => {});
+      await run(db, `RELEASE SAVEPOINT ${name}`).catch(() => {});
+      throw error;
+    }
+  });
+  context.savepointQueue = current.catch(() => {});
+  return current;
+}
+function inTransaction(db) {
+  const context = transactionContext.getStore();
+  return Boolean(context?.db === db && context.active && openTransactions.get(db) === context);
+}
+const transactionTools = { run, get, all, transaction, savepoint, inTransaction };
 if (testObserverEnabled) transactionTools.observeTransactionEnqueues = observeTransactionEnqueues;
 module.exports = transactionTools;

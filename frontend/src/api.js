@@ -394,6 +394,10 @@ export const getAdminDeliveryExceptions = (status = "open") => apiRequest(`/admi
 export const createAdminDeliveryException = (fulfillmentId, reason) => apiRequest(`/admin/order-requests/fulfillments/${encodeURIComponent(fulfillmentId)}/delivery-exceptions`, { method: "POST", body: json({ reason }) });
 export const resolveAdminDeliveryException = (id, resolution) => apiRequest(`/admin/order-requests/delivery-exceptions/${encodeURIComponent(id)}/resolve`, { method: "PATCH", body: json({ resolution }) });
 export const updateAdminDeliveryEta = (id, body) => apiRequest(`/admin/order-requests/fulfillments/${encodeURIComponent(id)}/delivery-eta`, { method: "PATCH", body: json(body) });
+export const getAdminOversightOrders = (params = {}) => { const query = new URLSearchParams(Object.entries(params).filter(([, value]) => value !== undefined && value !== "")); return apiRequest(`/admin/order-oversight/orders${query.size ? `?${query}` : ""}`); };
+export const getAdminOversightOrder = id => apiRequest(`/admin/order-oversight/orders/${encodeURIComponent(id)}`);
+export const getAdminNotificationDeliveries = (params = {}) => { const query = new URLSearchParams(Object.entries(params).filter(([, value]) => value !== undefined && value !== "")); return apiRequest(`/admin/order-oversight/notifications${query.size ? `?${query}` : ""}`); };
+export const retryAdminNotificationDelivery = id => apiRequest(`/admin/order-oversight/notifications/${encodeURIComponent(id)}/retry`, { method: "POST", body: "{}" });
 export const getNotifications = () => apiRequest("/notifications");
 export const markNotificationRead = id => apiRequest(`/notifications/${encodeURIComponent(id)}/read`, { method: "PATCH", body: "{}" });
 export const updateNotificationPreferences = body => apiRequest("/notifications/preferences", { method: "PUT", body: json(body) });

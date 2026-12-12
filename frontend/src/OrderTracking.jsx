@@ -12,6 +12,13 @@ import {
   orderTimeline,
   trackingStatusLabel,
 } from "./orderTrackingModel";
+import {
+  FULFILLMENT_SEQUENCE,
+  fulfillmentEvents,
+  fulfillmentStepState,
+  multiFarmerProgress,
+  trackingEventExplanation,
+} from "./m22TrackingModel";
 
 function money(value) {
   return `₹${Number(value || 0).toFixed(2)}`;
@@ -108,6 +115,7 @@ export default function OrderTracking() {
 
   const { order, trackingStatus, events = [], fulfillments = [], deliveryQuotes = [], cancellationRequests = [], refundRequests = [] } = data;
   const timeline = orderTimeline(events);
+  const progress = multiFarmerProgress(fulfillments);
 
   return <main className="content-page tracking-page">
     <p className="eyebrow"><Link to="/orders">My orders</Link> / Order #{order.id}</p>
@@ -124,6 +132,7 @@ export default function OrderTracking() {
         {timeline.map(event => <li key={event.id}>
           <span className="timeline-marker" aria-hidden="true" />
           <div><strong>{eventLabel(event)}</strong><time dateTime={event.created_at?.includes("T") ? event.created_at : `${String(event.created_at || "").replace(" ", "T")}Z`}>{formatOrderTimestamp(event.created_at)}</time>
+            <p className="timeline-explanation">{trackingEventExplanation(event.event_type)}</p>
             {event.details?.note && <p>{event.details.note}</p>}</div>
         </li>)}
       </ol> : <p className="empty-state">No tracking events have been recorded yet.</p>}
@@ -131,15 +140,36 @@ export default function OrderTracking() {
 
     <section className="tracking-section" aria-labelledby="tracking-items-heading">
       <h2 id="tracking-items-heading">Items and fulfillment</h2>
+      {fulfillments.length > 1 && <p className="fulfillment-progress-summary">
+        {progress.farmerCount} farmer fulfillments · {progress.delivered} delivered · {progress.active} in progress
+        {progress.cancelled > 0 ? ` · ${progress.cancelled} cancelled or rejected` : ""}
+      </p>}
       {fulfillments.map(fulfillment => <article className="fulfillment-card" key={fulfillment.id}>
         <div className="order-heading">
           <div><h3>Farmer fulfillment</h3>
             <p>Updated {formatOrderTimestamp(fulfillment.updatedAt)}</p></div>
           <span className="status-pill">{trackingStatusLabel(fulfillment.status)}</span>
         </div>
+        <ol className="fulfillment-progress" aria-label={`Progress for fulfillment ${fulfillment.id}`}>
+          {FULFILLMENT_SEQUENCE.map(step => {
+            const stepState = fulfillmentStepState(fulfillment.status, step);
+            return <li key={step} className={`step-${stepState}`} aria-current={stepState === "current" ? "step" : undefined}>
+              <span className="step-dot" aria-hidden="true" />
+              <span>{trackingStatusLabel(step)}</span>
+              <span className="sr-only">{stepState === "complete" ? " (complete)" : stepState === "current" ? " (current)" : " (not reached)"}</span>
+            </li>;
+          })}
+        </ol>
         <ul className="tracking-items">{fulfillment.items.map((item, index) => <li key={`${item.productId ?? item.name}-${index}`}>
           <span>{item.name} × {item.qty}</span><strong>{money(Number(item.price) * Number(item.qty))}</strong>
         </li>)}</ul>
+        {fulfillmentEvents(events, fulfillment.id).length > 0 && <details className="fulfillment-history">
+          <summary>Status history for this fulfillment</summary>
+          <ol className="order-timeline order-timeline-compact">{fulfillmentEvents(events, fulfillment.id).map(event => <li key={event.id}>
+            <span className="timeline-marker" aria-hidden="true" />
+            <div><strong>{eventLabel(event)}</strong><time>{formatOrderTimestamp(event.created_at)}</time></div>
+          </li>)}</ol>
+        </details>}
         {fulfillment.delivery && <section className="delivery-summary" aria-label="Delivery details">
           <h4>{fulfillment.delivery.method === "pickup" ? "Pickup" : "Delivery"}</h4>
           {fulfillment.delivery.method === "delivery" && fulfillment.delivery.distanceMeters !== null

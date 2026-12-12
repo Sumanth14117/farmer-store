@@ -61,6 +61,23 @@ function fulfillmentItems(fulfillment) {
   return orderLines(fulfillment.items_snapshot_json).map(customerItem);
 }
 
+// Farmer-visible history uses the same authoritative events as customer tracking.
+// Only order-relevant detail keys are passed through; internal audit metadata is
+// never returned to a farmer.
+const FARMER_EVENT_DETAIL_KEYS = new Set(["note", "reason", "earliestAt", "latestAt", "approximate", "modelVersion"]);
+function farmerEventDetails(value) {
+  const parsed = parseJson(value, {});
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {};
+  const output = {};
+  for (const key of Object.keys(parsed)) {
+    if (!FARMER_EVENT_DETAIL_KEYS.has(key)) continue;
+    const entry = parsed[key];
+    if (typeof entry === "string") output[key] = entry.slice(0, 300);
+    else if (typeof entry === "number" || typeof entry === "boolean" || entry === null) output[key] = entry;
+  }
+  return output;
+}
+
 function aggregateFulfillmentStatus(order, fulfillments) {
   if (!fulfillments.length) return order.status;
   const statuses = fulfillments.map((entry) => entry.status);
@@ -101,7 +118,7 @@ async function loadCustomerTracking(db, order) {
     WHERE q.order_id=? ORDER BY q.id`, [order.id]);
   const deliveryByFulfillment = new Map(deliveryRows.filter((row) => row.fulfillment_id)
     .map((row) => [Number(row.fulfillment_id), row]));
-  const events = await all(db, `SELECT id,event_key,event_type,from_status,to_status,details_json,created_at
+  const events = await all(db, `SELECT id,event_key,fulfillment_id,event_type,from_status,to_status,details_json,created_at
     FROM order_status_events WHERE order_id=? ORDER BY created_at,id`, [order.id]);
   const cancellations = await all(db, `SELECT c.id,c.fulfillment_id,c.reason,c.status,c.decision_reason,
       c.decided_by_role,c.created_at,c.updated_at,c.decided_at
@@ -554,13 +571,27 @@ function createFarmerOrderRouter({ db, auth }) {
       const orders = [];
       for (const row of rows) {
         const payload = farmerFulfillmentPayload(row);
-        const [cancellations, refunds] = await Promise.all([
+        const [cancellations, refunds, events] = await Promise.all([
           all(db, `SELECT id,reason,status,decision_reason,created_at,decided_at
             FROM order_cancellation_requests WHERE fulfillment_id=? ORDER BY created_at,id`, [row.fulfillment_id]),
           all(db, `SELECT id,amount_minor,currency,status,reason,decision_reason,created_at,completed_at
             FROM order_refund_requests WHERE fulfillment_id=? ORDER BY created_at,id`, [row.fulfillment_id]),
+          all(db, `SELECT id,event_type,from_status,to_status,details_json,created_at
+            FROM order_status_events WHERE fulfillment_id=? ORDER BY created_at,id LIMIT 100`, [row.fulfillment_id]),
         ]);
-        orders.push({ ...payload, cancellationRequests: cancellations, refundRequests: refunds });
+        orders.push({
+          ...payload,
+          cancellationRequests: cancellations,
+          refundRequests: refunds,
+          statusEvents: events.map((event) => ({
+            id: Number(event.id),
+            eventType: event.event_type,
+            fromStatus: event.from_status,
+            toStatus: event.to_status,
+            details: farmerEventDetails(event.details_json),
+            createdAt: event.created_at,
+          })),
+        });
       }
       return res.json({ orders });
     } catch {
