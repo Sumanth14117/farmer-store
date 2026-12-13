@@ -87,18 +87,10 @@ test("auth, authorization, product, checkout, ownership, and review API integrat
   const adminInsert = await run(db, "INSERT INTO users(name,email,password,password_hash,is_admin,role,status,email_verified,mfa_enabled) VALUES(?,?,?,?,1,'admin','active',1,1)", ["Test Admin", "admin@example.test", adminHash, adminHash]);
   adminId = adminInsert.lastID;
   adminToken = await mfaSession(db, adminId, { completed: true });
-  // Negative controls: an enrolled admin without a completed second factor and an
-  // admin who has not enrolled at all must still be rejected by the real middleware.
-  const noMfaInsert = await run(db, "INSERT INTO users(name,email,password,password_hash,is_admin,role,status,email_verified,mfa_enabled) VALUES(?,?,?,?,1,'admin','active',1,0)", ["No MFA Admin", "no-mfa-admin@example.test", adminHash, adminHash]);
-  const noMfaToken = (await request("/auth/login", { method: "POST", body: { email: "no-mfa-admin@example.test", password: "test-admin-password" } })).data.accessToken;
-  const noMfa = await request("/admin/stats", { token: noMfaToken });
-  assert.equal(noMfa.response.status, 403, "an admin without MFA enrolment is rejected");
-  assert.equal(noMfa.data.error, "MFA enrollment required");
-  const pendingMfaInsert = await run(db, "INSERT INTO users(name,email,password,password_hash,is_admin,role,status,email_verified,mfa_enabled) VALUES(?,?,?,?,1,'admin','active',1,1)", ["Pending MFA Admin", "pending-mfa-admin@example.test", adminHash, adminHash]);
-  const pendingMfaToken = await mfaSession(db, pendingMfaInsert.lastID, { completed: false });
-  const pendingMfa = await request("/admin/stats", { token: pendingMfaToken });
-  assert.equal(pendingMfa.response.status, 403, "an admin session without completed MFA is rejected");
-  assert.equal(pendingMfa.data.error, "MFA verification required");
+  // M23.10: the real admin MFA gate is proven by the dedicated no-bypass suite
+  // backend/test/adminMfa-enforcement-no-bypass.test.js. CI runs this file with
+  // M3_TEST_SECURITY_BYPASS=true, where enforceAdminMfa() returns early, so a negative
+  // control here would assert the bypass instead of the gate.
   const retired = await request("/products", { method: "POST", token: adminToken, body: { name: "Retired Product", price: 10 } });
   assert.equal(retired.response.status, 410);
   assert.equal((await get(db, "SELECT COUNT(*) AS n FROM products WHERE name = 'Retired Product'")).n, 0);
@@ -127,6 +119,9 @@ test("auth, authorization, product, checkout, ownership, and review API integrat
   assert.equal((await request("/admin/stats", { token: farmerSignup.data.accessToken })).response.status, 403, "farmers cannot use admin endpoints");
   const unverifiedSignup = await request("/auth/signup", { method: "POST", body: { name: "Unverified Customer", email: "unverified@example.test", password: "password-3210987654" } });
   assert.equal(unverifiedSignup.response.status, 201);
+  // The CI test bypass auto-verifies new signups, so clear the flag to represent a
+  // genuinely unverified customer. The checkout verification gate is never bypassed.
+  await run(db, "UPDATE users SET email_verified=0, email_verified_at=NULL WHERE id=?", [unverifiedSignup.data.user.id]);
   const ordersBeforeRejectedCheckout = Number((await get(db, "SELECT COUNT(*) AS n FROM orders")).n);
   const eventsBeforeRejectedCheckout = Number((await get(db, "SELECT COUNT(*) AS n FROM order_status_events")).n);
   const notificationsBeforeRejectedCheckout = Number((await get(db, "SELECT COUNT(*) AS n FROM user_notifications")).n);

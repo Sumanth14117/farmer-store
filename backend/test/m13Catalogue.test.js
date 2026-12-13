@@ -167,7 +167,9 @@ test("M13 demo database creation requires explicit apply and refuses to overwrit
 
   const applied = spawnSync(process.execPath, [script, "--database", database, "--apply"], { cwd: repoRoot, encoding: "utf8", timeout: 120000 });
   assert.equal(applied.status, 0, applied.stderr);
-  assert.match(applied.stdout, /"migrationVersion": 43/);
+  // M23 adds migrations 42-45; a freshly initialized demo database must report the
+  // current schema version. Update this value when a migration is added to backend/db.js.
+  assert.match(applied.stdout, /"migrationVersion": 45/);
   const overwrite = spawnSync(process.execPath, [script, "--database", database, "--apply"], { cwd: repoRoot, encoding: "utf8", timeout: 120000 });
   assert.notEqual(overwrite.status, 0);
   assert.match(overwrite.stderr, /Refusing to overwrite an existing M13 database/);
