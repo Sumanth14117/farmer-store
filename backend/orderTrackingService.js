@@ -43,6 +43,8 @@ const NOTIFICATION_COPY = Object.freeze({
   delivery_eta_updated: ["Delivery estimate updated", "The approximate delivery window for order #{id} has changed."],
   delivery_exception_opened: ["Delivery exception", "A delivery exception was recorded for order #{id}."],
   delivery_exception_resolved: ["Delivery exception resolved", "A delivery exception for order #{id} was resolved."],
+  delivery_exception_reopened: ["Delivery exception reopened", "A resolved delivery exception for order #{id} was reopened."],
+  fulfillment_reassigned: ["Fulfillment responsibility updated", "The delivery fulfillment for order #{id} has a new responsible farmer."],
 });
 
 function parseJson(value, fallback) {
@@ -92,10 +94,34 @@ async function recordOrderEvent(db, {
   now = new Date(),
 } = {}) {
   if (typeof eventKey !== "string" || !eventKey || eventKey.length > 200) throw new Error("A bounded idempotency key is required for order events");
+  const payload = JSON.stringify(details);
+  // M23.7/M23.6.1: only an identical, already-processed event is a safe no-op.
+  // An existing key with different content is a real conflict and must fail, and
+  // a constraint violation must surface instead of being silently ignored.
+  const existing = await get(db, `SELECT id,order_id,fulfillment_id,actor_user_id,actor_role,event_type,
+      from_status,to_status,details_json FROM order_status_events WHERE event_key=?`, [eventKey]);
+  if (existing) {
+    const sameEvent = Number(existing.order_id) === Number(orderId)
+      && (existing.fulfillment_id === null ? null : Number(existing.fulfillment_id))
+        === (fulfillmentId === null || fulfillmentId === undefined ? null : Number(fulfillmentId))
+      && (existing.actor_user_id === null ? null : Number(existing.actor_user_id))
+        === (actorUserId === null || actorUserId === undefined ? null : Number(actorUserId))
+      && existing.actor_role === actorRole
+      && existing.event_type === eventType
+      && (existing.from_status || null) === (fromStatus || null)
+      && (existing.to_status || null) === (toStatus || null)
+      && existing.details_json === payload;
+    if (!sameEvent) {
+      throw Object.assign(new Error("This order event key was already used with different content"), {
+        code: "ORDER_EVENT_KEY_CONFLICT",
+      });
+    }
+    return { eventId: Number(existing.id), notified: 0, duplicate: true };
+  }
   const inserted = await run(db, `INSERT INTO order_status_events
     (event_key,order_id,fulfillment_id,actor_user_id,actor_role,event_type,from_status,to_status,details_json,created_at)
     VALUES(?,?,?,?,?,?,?,?,?,?)`,
-  [eventKey, orderId, fulfillmentId, actorUserId, actorRole, eventType, fromStatus, toStatus, JSON.stringify(details), safeTimestamp(now)]);
+  [eventKey, orderId, fulfillmentId, actorUserId, actorRole, eventType, fromStatus, toStatus, payload, safeTimestamp(now)]);
   const copy = eventText(eventType, orderId);
   const recipientIds = [...new Set(recipients.filter((id) => Number.isSafeInteger(Number(id)) && Number(id) > 0).map(Number))];
   if (!recipientIds.length) return { eventId: inserted.lastID, notified: 0 };
@@ -188,7 +214,7 @@ async function createPaidOrderFulfillments(db, order, { now = new Date() } = {})
           actorRole: "system",
           eventType: "delivery_eta_published",
           details: { earliestAt, latestAt, approximate: true, modelVersion: quote.model_version },
-          recipients: [Number(order.user_id), group.farmerUserId],
+      recipients: [Number(order.user_id), fulfillment.responsible_farmer_user_id],
           now,
         });
       }
@@ -200,7 +226,7 @@ async function createPaidOrderFulfillments(db, order, { now = new Date() } = {})
       actorRole: "system",
       eventType: "fulfillment_confirmed",
       toStatus: "confirmed",
-      recipients: group.farmerUserId ? [group.farmerUserId] : [],
+      recipients: fulfillment.responsible_farmer_user_id ? [fulfillment.responsible_farmer_user_id] : [],
       now,
     });
   }
@@ -314,7 +340,7 @@ async function createRefundRequest(db, {
     actorRole: actorRole || (source === "customer" ? "customer" : "system"),
     eventType: "refund_requested",
     toStatus: "requested",
-    recipients: [order.user_id, fulfillment.farmer_user_id, ...admins.map((row) => row.id)],
+    recipients: [order.user_id, fulfillment.responsible_farmer_user_id, ...admins.map((row) => row.id)],
     now,
   });
   const request = await get(db, "SELECT * FROM order_refund_requests WHERE id=?", [inserted.lastID]);

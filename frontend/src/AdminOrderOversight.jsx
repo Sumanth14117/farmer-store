@@ -13,7 +13,7 @@ import {
   orderSearchSummary,
   trackingEventExplanation,
 } from "./m22TrackingModel";
-import { formatOrderTimestamp, trackingStatusLabel } from "./orderTrackingModel";
+import { etaSourceLabel, etaStateLabel, etaStaleReasonLabel, formatOrderTimestamp, trackingStatusLabel } from "./orderTrackingModel";
 
 const EMPTY_FILTERS = { query: "", status: "all", paymentStatus: "all", from: "", to: "" };
 const ORDER_STATUS_OPTIONS = ["all", "pending_payment", "confirmed", "fulfilled", "cancelled", "expired"];
@@ -122,7 +122,7 @@ export default function AdminOrderOversight() {
 
   return <section className="content-page admin-oversight">
     <h1>Order oversight</h1>
-    <p>Order state, fulfillment progress and notification delivery come from server records. A queued push is not a delivered notification.</p>
+    <p>Order state and delivery progress come from server records. Delivery progress is manually reported, not carrier-confirmed or proof of physical receipt. A queued push is not a delivered notification.</p>
     {notice && <p className="state-success" role="status">{notice}</p>}
     {error && <p className="state-error" role="alert">{error}</p>}
 
@@ -189,11 +189,27 @@ export default function AdminOrderOversight() {
                 : (detail.pushStatus?.vapidStatus === "invalid" ? "Configuration is invalid on this server. Only in-app notifications are available." : "Not configured on this server. Only in-app notifications are available.")}</p>
             </div>
             <h3>Fulfillment progress</h3>
+            {detail.order.address?.pincode && <p><strong>Destination PIN:</strong> {detail.order.address.pincode}</p>}
             {detail.fulfillments.length === 0 ? <p className="empty-state">No fulfillment record exists for this order.</p> :
-              <ul className="oversight-fulfillments">{detail.fulfillments.map((fulfillment) => <li key={fulfillment.id}>
-                <strong>Fulfillment #{fulfillment.id}</strong> · {trackingStatusLabel(fulfillment.status)} · Owner: {fulfillment.farmName || (fulfillment.farmerUserId ? `farmer #${fulfillment.farmerUserId}` : "platform")} · Ownership: {fulfillment.ownershipStatus || "unknown"}
-                <span className="muted"> · Updated {formatOrderTimestamp(fulfillment.updatedAt)}</span>
-              </li>)}</ul>}
+              <ul className="oversight-fulfillments">{detail.fulfillments.map((fulfillment) => {
+                const eta = fulfillment.delivery?.eta;
+                return <li key={fulfillment.id}>
+                  <strong>Fulfillment #{fulfillment.id}</strong> · {trackingStatusLabel(fulfillment.status)}
+                  <div>Original seller: {fulfillment.farmName || (fulfillment.farmerUserId ? "farmer #" + fulfillment.farmerUserId : "platform")}</div>
+                  <div>Current responsible farmer: {fulfillment.responsibleFarmName || (fulfillment.responsibleFarmerUserId ? "farmer #" + fulfillment.responsibleFarmerUserId : "unassigned")}</div>
+                  <div>Ownership: {fulfillment.ownershipStatus || "unknown"} · Updated {formatOrderTimestamp(fulfillment.updatedAt)}</div>
+                  {fulfillment.delivery && <div className="request-review-row">
+                    <strong>{fulfillment.delivery.method === "delivery" ? "Delivery estimate" : "Pickup"} · {etaStateLabel(eta?.state)}</strong>
+                    {fulfillment.delivery.method === "delivery" && <p>{etaSourceLabel(eta?.source)}
+                      {["current", "stale", "completed"].includes(eta?.state) && eta?.earliestAt
+                        ? <> · {eta.state === "stale" ? "last recorded window" : eta.state === "completed" ? "historical window" : "approximate, not guaranteed"}: {formatOrderTimestamp(eta.earliestAt)} – {formatOrderTimestamp(eta.latestAt)}</>
+                        : " · no reliable current window"}</p>}
+                    {eta?.lastUpdatedAt && <p>Last updated {formatOrderTimestamp(eta.lastUpdatedAt)}</p>}
+                    {eta?.state === "stale" && <p>{etaStaleReasonLabel(eta.staleReason)}</p>}
+                    {fulfillment.delivery.openExceptionCount > 0 && <p>{fulfillment.delivery.openExceptionCount} open delivery exception(s)</p>}
+                  </div>}
+                </li>;
+              })}</ul>}
             <h3>Lifecycle and tracking history</h3>
             {detail.events.length === 0 ? <p className="empty-state">No lifecycle events were recorded.</p> :
               <ol className="order-timeline order-timeline-compact">{detail.events.map((event) => <li key={event.id}>

@@ -1,7 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { webcrypto } from "node:crypto";
-import { clearRefundIdempotencyKey, formatOrderTimestamp, getRefundIdempotencyKey, orderTimeline, trackingStatusLabel } from "../src/orderTrackingModel.js";
+import { clearRefundIdempotencyKey, deliveryStatusExplanation, etaSourceLabel, etaStateLabel,
+  etaStaleReasonLabel, formatOrderTimestamp, getRefundIdempotencyKey, orderTimeline, trackingStatusLabel } from "../src/orderTrackingModel.js";
 
 function createStorage() {
   const values = new Map();
@@ -64,4 +65,15 @@ test("refund submission refuses to proceed when secure retry storage is unavaila
     { orderId: 17, fulfillmentId: 31, amountMinor: 1250, reason: "Damaged produce" },
     { storage: null, cryptoProvider: null },
   ), /cannot be retried safely/);
+});
+
+
+test("ETA presentation labels distinguish freshness, source, and self-reported delivery status", () => {
+  assert.equal(etaStateLabel("current"), "Current approximate estimate");
+  assert.equal(etaStateLabel("invalid"), "Estimate unavailable");
+  assert.equal(etaSourceLabel("farmer_reported"), "Reported by the responsible farmer");
+  assert.match(etaStaleReasonLabel("responsibility_changed"), /Responsibility changed/);
+  assert.match(etaStaleReasonLabel("delivery_exception"), /delivery exception/i);
+  assert.match(deliveryStatusExplanation("delivered"), /not independent proof of physical receipt/);
+  assert.match(deliveryStatusExplanation("in_transit"), /not confirmed by a carrier/);
 });

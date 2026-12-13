@@ -47,6 +47,52 @@ export const FULFILLMENT_NEXT_STATUSES = Object.freeze({
   out_for_delivery: ["delivered"],
 });
 
+
+const ETA_STATE_LABELS = Object.freeze({
+  current: "Current approximate estimate",
+  stale: "Estimate needs an update",
+  unavailable: "Estimate unavailable",
+  invalid: "Estimate unavailable",
+  completed: "Historical estimate",
+  not_applicable: "No delivery estimate",
+});
+const ETA_SOURCE_LABELS = Object.freeze({
+  configured_approximation: "Configured preparation and distance model",
+  farmer_reported: "Reported by the responsible farmer",
+  admin_reported: "Recorded by an administrator",
+  none: "Not available",
+  unknown: "Not verified",
+});
+const ETA_STALE_REASON_LABELS = Object.freeze({
+  window_elapsed: "The latest time in this window has passed.",
+  progress_changed: "Fulfillment progress changed after this window was recorded.",
+  responsibility_changed: "Responsibility changed after this window was recorded.",
+  model_changed: "The active estimate settings changed or are unavailable.",
+  delivery_exception: "A delivery exception affects this window; check the latest status.",
+});
+
+export function etaStateLabel(state) {
+  return ETA_STATE_LABELS[state] || "Estimate unavailable";
+}
+
+export function etaSourceLabel(source) {
+  return ETA_SOURCE_LABELS[source] || ETA_SOURCE_LABELS.unknown;
+}
+
+export function etaStaleReasonLabel(reason) {
+  return ETA_STALE_REASON_LABELS[reason] || "This window may no longer reflect current conditions.";
+}
+
+export function deliveryStatusExplanation(status) {
+  if (status === "delivered") {
+    return "The app records this fulfillment as delivered by the responsible farmer. This is not independent proof of physical receipt.";
+  }
+  if (["dispatched", "in_transit", "out_for_delivery"].includes(status)) {
+    return "Progress is reported by the responsible farmer or administrator, not confirmed by a carrier.";
+  }
+  return "Progress is reported in the app and may change as the responsible farmer updates this fulfillment.";
+}
+
 export function trackingStatusLabel(status) {
   return TRACKING_STATUS_LABELS[status] || String(status || "Unknown").replaceAll("_", " ");
 }

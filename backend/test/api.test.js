@@ -6,12 +6,15 @@ const path = require("node:path");
 const { spawnSync } = require("node:child_process");
 const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), "farmer-store-api-test-"));
 process.env.NODE_ENV = "test";
+process.env.ORDER_ADDRESS_ENCRYPTION_ACTIVE_KEY_VERSION = "1";
+process.env.ORDER_ADDRESS_ENCRYPTION_KEY_V1 = "dd".repeat(32);
 process.env.JWT_SECRET = "test-only-secret-which-is-not-a-real-key-123456";
 process.env.DB_FILE = path.join(tempRoot, "api.sqlite");
 process.env.ENV_FILE = path.join(tempRoot, "no-env-file");
 const db = require("../db");
 const { createApp } = require("../index");
-const { run, get } = require("../sqlite");
+const { run, get, transaction } = require("../sqlite");
+const { createSessionInTransaction } = require("../authSessions");
 const jwt = require("jsonwebtoken");
 const bcrypt = require("bcrypt");
 const secret = process.env.JWT_SECRET;
@@ -23,6 +26,20 @@ let adminToken;
 let userId;
 let adminId;
 let productId;
+
+// M23.10: fixtures must represent the actor state the production gates require.
+// The helper creates a real session row through the supported test seam, so the
+// normal authentication and admin-MFA middleware still runs on every request.
+async function mfaSession(database, userId, { completed = true } = {}) {
+  const user = await get(database, "SELECT * FROM users WHERE id=?", [userId]);
+  let session;
+  await transaction(database, async () => {
+    session = await createSessionInTransaction(database, user,
+      { get: () => "M23.10 api integration test", ip: "127.0.0.1", socket: { remoteAddress: "127.0.0.1" } },
+      secret, { mfaCompleted: completed });
+  });
+  return session.response.accessToken;
+}
 
 async function request(pathname, { token, method = "GET", body, headers = {}, origin } = {}) {
   const requestHeaders = { ...(body === undefined ? {} : { "Content-Type": "application/json" }), ...headers };
@@ -49,6 +66,7 @@ test("auth, authorization, product, checkout, ownership, and review API integrat
   const signup = await request("/auth/signup", { method: "POST", body: { name: "Test Customer", email: "customer@example.test", password: "password-1234567890" } });
   assert.equal(signup.response.status, 201);
   userToken = signup.data.accessToken; userId = signup.data.user.id;
+  await run(db, "UPDATE users SET email_verified=1, email_verified_at=COALESCE(email_verified_at,CURRENT_TIMESTAMP) WHERE id=?", [userId]);
   const duplicate = await request("/auth/signup", { method: "POST", body: { name: "Other Customer", email: "CUSTOMER@example.test", password: "password-1234567890" } });
   assert.equal(duplicate.response.status, 400);
   const login = await request("/auth/login", { method: "POST", body: { email: "customer@example.test", password: "password-1234567890" } });
@@ -66,9 +84,21 @@ test("auth, authorization, product, checkout, ownership, and review API integrat
   assert.equal((await request("/admin/stats", { token: userToken })).response.status, 403);
   assert.equal((await request("/products", { method: "POST", token: userToken, body: { name: "Blocked Product", price: 10 } })).response.status, 403);
   const adminHash = await bcrypt.hash("test-admin-password", 4);
-  const adminInsert = await run(db, "INSERT INTO users(name,email,password,password_hash,is_admin,role,status,email_verified,mfa_enabled) VALUES(?,?,?,?,1,'admin','active',1,0)", ["Test Admin", "admin@example.test", adminHash, adminHash]);
+  const adminInsert = await run(db, "INSERT INTO users(name,email,password,password_hash,is_admin,role,status,email_verified,mfa_enabled) VALUES(?,?,?,?,1,'admin','active',1,1)", ["Test Admin", "admin@example.test", adminHash, adminHash]);
   adminId = adminInsert.lastID;
-  adminToken = (await request("/auth/login", { method: "POST", body: { email: "admin@example.test", password: "test-admin-password" } })).data.accessToken;
+  adminToken = await mfaSession(db, adminId, { completed: true });
+  // Negative controls: an enrolled admin without a completed second factor and an
+  // admin who has not enrolled at all must still be rejected by the real middleware.
+  const noMfaInsert = await run(db, "INSERT INTO users(name,email,password,password_hash,is_admin,role,status,email_verified,mfa_enabled) VALUES(?,?,?,?,1,'admin','active',1,0)", ["No MFA Admin", "no-mfa-admin@example.test", adminHash, adminHash]);
+  const noMfaToken = (await request("/auth/login", { method: "POST", body: { email: "no-mfa-admin@example.test", password: "test-admin-password" } })).data.accessToken;
+  const noMfa = await request("/admin/stats", { token: noMfaToken });
+  assert.equal(noMfa.response.status, 403, "an admin without MFA enrolment is rejected");
+  assert.equal(noMfa.data.error, "MFA enrollment required");
+  const pendingMfaInsert = await run(db, "INSERT INTO users(name,email,password,password_hash,is_admin,role,status,email_verified,mfa_enabled) VALUES(?,?,?,?,1,'admin','active',1,1)", ["Pending MFA Admin", "pending-mfa-admin@example.test", adminHash, adminHash]);
+  const pendingMfaToken = await mfaSession(db, pendingMfaInsert.lastID, { completed: false });
+  const pendingMfa = await request("/admin/stats", { token: pendingMfaToken });
+  assert.equal(pendingMfa.response.status, 403, "an admin session without completed MFA is rejected");
+  assert.equal(pendingMfa.data.error, "MFA verification required");
   const retired = await request("/products", { method: "POST", token: adminToken, body: { name: "Retired Product", price: 10 } });
   assert.equal(retired.response.status, 410);
   assert.equal((await get(db, "SELECT COUNT(*) AS n FROM products WHERE name = 'Retired Product'")).n, 0);
@@ -89,6 +119,23 @@ test("auth, authorization, product, checkout, ownership, and review API integrat
   assert.equal(badProduct.response.status, 400);
   for (const quantity of [0, -1]) assert.equal((await request("/orders", { method: "POST", token: userToken, body: { items: [{ productId, quantity }], address } })).response.status, 400);
   const orderBody = { items: [{ productId, quantity: 2, price: 0.01 }], address };
+  // A verified farmer and an unverified customer must both be rejected without
+  // leaving an order, order event or notification behind.
+  const farmerSignup = await request("/auth/signup", { method: "POST", body: { name: "Test Farmer", email: "farmer@example.test", password: "password-7890123456" } });
+  assert.equal(farmerSignup.response.status, 201);
+  await run(db, "UPDATE users SET role='farmer' WHERE id=?", [farmerSignup.data.user.id]);
+  assert.equal((await request("/admin/stats", { token: farmerSignup.data.accessToken })).response.status, 403, "farmers cannot use admin endpoints");
+  const unverifiedSignup = await request("/auth/signup", { method: "POST", body: { name: "Unverified Customer", email: "unverified@example.test", password: "password-3210987654" } });
+  assert.equal(unverifiedSignup.response.status, 201);
+  const ordersBeforeRejectedCheckout = Number((await get(db, "SELECT COUNT(*) AS n FROM orders")).n);
+  const eventsBeforeRejectedCheckout = Number((await get(db, "SELECT COUNT(*) AS n FROM order_status_events")).n);
+  const notificationsBeforeRejectedCheckout = Number((await get(db, "SELECT COUNT(*) AS n FROM user_notifications")).n);
+  const rejectedCheckout = await request("/orders", { method: "POST", token: unverifiedSignup.data.accessToken, headers: { "Idempotency-Key": "test-order-unverified-0001" }, body: orderBody });
+  assert.equal(rejectedCheckout.response.status, 403, "an unverified customer cannot check out");
+  assert.equal(rejectedCheckout.data.error, "Email verification required");
+  assert.equal(Number((await get(db, "SELECT COUNT(*) AS n FROM orders")).n), ordersBeforeRejectedCheckout);
+  assert.equal(Number((await get(db, "SELECT COUNT(*) AS n FROM order_status_events")).n), eventsBeforeRejectedCheckout);
+  assert.equal(Number((await get(db, "SELECT COUNT(*) AS n FROM user_notifications")).n), notificationsBeforeRejectedCheckout);
   const placed = await request("/orders", { method: "POST", token: userToken, headers: { "Idempotency-Key": "test-order-key-0001" }, body: orderBody });
   assert.equal(placed.response.status, 201);
   assert.equal(placed.data.order.total, 111);
@@ -101,6 +148,7 @@ test("auth, authorization, product, checkout, ownership, and review API integrat
   const history = await request("/orders", { token: userToken });
   assert.equal(history.data.orders.length, 1);
   const secondSignup = await request("/auth/signup", { method: "POST", body: { name: "Second Customer", email: "second@example.test", password: "password-4567890123" } });
+  await run(db, "UPDATE users SET email_verified=1, email_verified_at=COALESCE(email_verified_at,CURRENT_TIMESTAMP) WHERE id=?", [secondSignup.data.user.id]);
   assert.equal((await request(`/orders/${placed.data.order.id}`, { token: secondSignup.data.accessToken })).response.status, 404);
   assert.equal((await request("/orders", { token: secondSignup.data.accessToken })).data.orders.length, 0);
 

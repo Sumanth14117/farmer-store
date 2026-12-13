@@ -3,6 +3,7 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const { decryptDeliveryPayload, encryptDeliveryPayload } = require("../deliveryLocationCrypto");
+const { describeDeliveryEta } = require("../etaTransparency");
 const {
   EARTH_RADIUS_METERS,
   calculateEtaRange,
@@ -30,9 +31,13 @@ test("coordinate pairs reject partial, coerced, non-finite, and out-of-range val
   assert.equal(validateCoordinatePair(null, null).valid, true);
   assert.equal(validateCoordinatePair(1, null).valid, false);
   assert.equal(validateCoordinatePair("1", 2).valid, false);
+  assert.equal(validateCoordinatePair(" 1 ", 2).valid, false);
+  assert.equal(validateCoordinatePair(NaN, 2).valid, false);
   assert.equal(validateCoordinatePair(Infinity, 2).valid, false);
   assert.equal(validateCoordinatePair(91, 2).valid, false);
   assert.equal(validateCoordinatePair(1, 181).valid, false);
+  assert.equal(validateCoordinatePair(-90, -180).valid, true);
+  assert.equal(validateCoordinatePair(90, 180).valid, true);
   assert.equal(validateCoordinatePair(0, 0).confirmationWarning, true);
 });
 
@@ -94,4 +99,41 @@ test("ETA windows cover zero distance, outward rounding, unavailable inputs and 
     configuration: { ...etaConfig, modelVersion: "m12-test-v2" },
   });
   assert.equal(updatedModel.modelVersion, "m12-test-v2");
+});
+
+
+test("ETA transparency distinguishes valid approximate, reported, stale, unavailable, invalid and completed states", () => {
+  const common = {
+    method: "delivery",
+    earliestAt: "2026-12-12T12:00:00Z",
+    latestAt: "2026-12-12T13:00:00Z",
+    updatedAt: "2026-12-12T10:00:00Z",
+    now: new Date("2026-12-12T11:00:00Z"),
+  };
+  assert.deepEqual(describeDeliveryEta({ ...common, updatedByRole: "system", modelVersion: "m12-v1", currentModelVersion: "m12-v1" }), {
+    earliestAt: common.earliestAt, latestAt: common.latestAt, state: "current",
+    source: "configured_approximation", lastUpdatedAt: common.updatedAt, staleReason: null,
+  });
+  assert.equal(describeDeliveryEta({ ...common, updatedByRole: "farmer" }).source, "farmer_reported");
+  assert.equal(describeDeliveryEta({ ...common, updatedByRole: "admin" }).source, "admin_reported");
+  assert.equal(describeDeliveryEta({ ...common, updatedByRole: "system", modelVersion: "m12-v1", currentModelVersion: "m12-v1",
+    progressAt: "2026-12-12T10:01:00Z" }).staleReason, "progress_changed");
+  assert.equal(describeDeliveryEta({ ...common, updatedByRole: "system", modelVersion: "m12-v1", currentModelVersion: "m12-v1",
+    responsibilityChangedAt: "2026-12-12T10:01:00Z" }).staleReason, "responsibility_changed");
+  assert.equal(describeDeliveryEta({ ...common, updatedByRole: "system", modelVersion: "m12-v1", currentModelVersion: "m12-v1",
+    now: new Date("2026-12-12T13:01:00Z") }).staleReason, "window_elapsed");
+  assert.equal(describeDeliveryEta({ method: "delivery", updatedAt: common.updatedAt }).state, "unavailable");
+  assert.equal(describeDeliveryEta({ ...common, latestAt: "not-a-time", updatedByRole: "system", modelVersion: "m12-v1" }).state, "invalid");
+  assert.equal(describeDeliveryEta({ ...common, earliestAt: "2026-02-31T12:00:00Z",
+    updatedByRole: "system", modelVersion: "m12-v1" }).state, "invalid");
+  assert.equal(describeDeliveryEta({ ...common, latestAt: "2026-12-12T13:00:00",
+    updatedByRole: "system", modelVersion: "m12-v1" }).state, "invalid");
+  assert.equal(describeDeliveryEta({ ...common, updatedByRole: "system", modelVersion: "m12-v1",
+    now: new Date("invalid") }).state, "invalid");
+  assert.equal(describeDeliveryEta({ ...common, updatedByRole: "system" }).state, "invalid");
+  assert.equal(describeDeliveryEta({ ...common, updatedByRole: "system", modelVersion: "m12-v1",
+    currentModelVersion: "m12-v2" }).staleReason, "model_changed");
+  assert.equal(describeDeliveryEta({ ...common, updatedByRole: "system", modelVersion: "m12-v1", currentModelVersion: "m12-v1",
+    fulfillmentStatus: "delivered" }).state, "completed");
+  assert.equal(describeDeliveryEta({ ...common, method: "pickup" }).state, "not_applicable");
 });

@@ -5,6 +5,8 @@ const os = require("node:os");
 const path = require("node:path");
 const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), "farmer-store-m122-"));
 process.env.NODE_ENV = "test";
+process.env.ORDER_ADDRESS_ENCRYPTION_ACTIVE_KEY_VERSION = "1";
+process.env.ORDER_ADDRESS_ENCRYPTION_KEY_V1 = "dd".repeat(32);
 process.env.JWT_SECRET = "test-only-secret-which-is-not-a-real-key-123456";
 process.env.DB_FILE = path.join(tempRoot, "m122.sqlite");
 process.env.ENV_FILE = path.join(tempRoot, "no-env-file");
@@ -12,7 +14,8 @@ process.env.ORDER_CANCEL_RATE_LIMIT_MAX = "2";
 process.env.ORDER_RATE_LIMIT_WINDOW_MS = "60000";
 const db = require("../db");
 const { createApp } = require("../index");
-const { run, get, all } = require("../sqlite");
+const { run, get, all, transaction } = require("../sqlite");
+const { createSessionInTransaction } = require("../authSessions");
 const { applyPaymentSucceeded, applyRefundSucceeded, bindProviderPaymentIntent } = require("../orderLifecycle");
 const jwt = require("jsonwebtoken");
 const secret = process.env.JWT_SECRET;
@@ -35,9 +38,19 @@ async function main(t) {
 
   const su = await request("/auth/signup", { method: "POST", body: { name: "Cust", email: "c@example.test", password: "password-1234567890" } });
   const userToken = su.data.accessToken; const userId = su.data.user.id;
+  await run(db, "UPDATE users SET email_verified=1, email_verified_at=COALESCE(email_verified_at,CURRENT_TIMESTAMP) WHERE id=?", [userId]);
   const sa = await request("/auth/signup", { method: "POST", body: { name: "Admin", email: "a@example.test", password: "password-1234567890" } });
-  const adminToken = sa.data.accessToken; const adminId = sa.data.user.id;
-  await run(db, "UPDATE users SET role='admin', is_admin=1 WHERE id=?", [adminId]);
+  const adminId = sa.data.user.id;
+  await run(db, "UPDATE users SET role='admin', is_admin=1, email_verified=1, mfa_enabled=1 WHERE id=?", [adminId]);
+  // M23.10: real session row with a completed second factor for the admin gate.
+  const adminUser = await get(db, "SELECT * FROM users WHERE id=?", [adminId]);
+  let adminSession;
+  await transaction(db, async () => {
+    adminSession = await createSessionInTransaction(db, adminUser,
+      { get: () => "M23.10 m1.2.2 remediation test", ip: "127.0.0.1", socket: { remoteAddress: "127.0.0.1" } },
+      secret, { mfaCompleted: true });
+  });
+  const adminToken = adminSession.response.accessToken;
 
   // no-store headers
   {
@@ -72,7 +85,7 @@ async function main(t) {
     const farmerSignup = await request("/auth/signup", { method: "POST", body: { name: "Farmer", email: "f@example.test", password: "password-1234567890" } });
     const farmerToken = farmerSignup.data.accessToken;
     const farmerId = farmerSignup.data.user.id;
-    await run(db, "UPDATE users SET role='farmer', status='active' WHERE id=?", [farmerId]);
+    await run(db, "UPDATE users SET role='farmer', status='active', email_verified=1 WHERE id=?", [farmerId]);
     await run(db, "INSERT INTO farmer_applications(user_id,status,directory_consent) VALUES(?, 'approved', 1)", [farmerId]);
     const cat = await get(db, "SELECT id FROM product_categories WHERE active=1 ORDER BY id LIMIT 1");
     const prod = await run(db, "INSERT INTO products(owner_user_id,name,normalized_name,description,price,price_minor,category_id,unit,normalized_unit,quantity,reserved_quantity,available,approval_status,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,CURRENT_TIMESTAMP)", [farmerId, "DelProd", "delprod", "", 10, 1000, cat.id, "kg", "kg", 5, 0, 1, "approved"]);
