@@ -2,6 +2,8 @@ const path = require("node:path");
 require("dotenv").config({ path: process.env.ENV_FILE || path.join(__dirname, ".env") });
 const securityMode = require("./securityMode");
 const isProduction = securityMode.deploymentEnv === "production";
+const orderAddressCrypto = require("./orderAddressCrypto");
+const orderAddressEncryption = orderAddressCrypto.validateOrderAddressEncryptionConfig(process.env, { production: isProduction });
 const configuredProcessCounts = ["INSTANCE_COUNT", "WEB_CONCURRENCY", "CLUSTER_WORKERS"].filter((key) => process.env[key] !== undefined && process.env[key] !== "").map((key) => {
   if (!/^\d+$/.test(process.env[key]) || Number(process.env[key]) !== 1) throw new Error(`${key} must be 1; this SQLite deployment supports one application process`);
   return [key, 1];
@@ -152,6 +154,8 @@ module.exports = Object.freeze({
   nodeEnv: process.env.NODE_ENV || "development",
   deploymentEnv: securityMode.deploymentEnv,
   isProduction,
+  orderAddressActiveKeyVersion: orderAddressEncryption.activeKeyVersion,
+  orderAddressSupportedKeyVersions: orderAddressEncryption.supportedKeyVersions,
   testSecurityBypass: securityMode.testSecurityBypass,
   configuredProcessCounts: Object.freeze(Object.fromEntries(configuredProcessCounts)),
   authRateLimitMax,

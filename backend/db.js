@@ -2510,6 +2510,124 @@ async function migrateDatabase(db) {
       await run(db, "INSERT INTO schema_migrations(version,name) VALUES(41,'durable-push-notification-delivery')");
     }
 
+    if (!versions.has(42)) {
+      const orderColumns = new Set((await all(db, "PRAGMA table_info(orders)")).map((row) => row.name));
+      for (const [name, type] of [
+        ["order_address_ciphertext", "TEXT"],
+        ["order_address_nonce", "TEXT"],
+        ["order_address_authentication_tag", "TEXT"],
+        ["order_address_format_version", "INTEGER"],
+        ["order_address_key_version", "INTEGER"],
+      ]) {
+        if (!orderColumns.has(name)) await run(db, `ALTER TABLE orders ADD COLUMN ${name} ${type}`);
+      }
+      await run(db, "INSERT INTO schema_migrations(version,name) VALUES(42,'encrypted-order-address-snapshots')");
+    }
+
+    if (!versions.has(43)) {
+      const fulfillmentColumns = new Set((await all(db, "PRAGMA table_info(order_fulfillments)")).map((row) => row.name));
+      if (!fulfillmentColumns.has("responsible_farmer_user_id")) {
+        await run(db, "ALTER TABLE order_fulfillments ADD COLUMN responsible_farmer_user_id INTEGER REFERENCES users(id) ON DELETE RESTRICT");
+      }
+      await run(db, `UPDATE order_fulfillments SET responsible_farmer_user_id=farmer_user_id
+        WHERE responsible_farmer_user_id IS NULL AND farmer_user_id IS NOT NULL`);
+      await run(db, `CREATE INDEX IF NOT EXISTS idx_order_fulfillments_responsible_status
+        ON order_fulfillments(responsible_farmer_user_id,status,updated_at DESC)`);
+      await run(db, `CREATE TABLE IF NOT EXISTS order_fulfillment_responsibility_events (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        fulfillment_id INTEGER NOT NULL REFERENCES order_fulfillments(id) ON DELETE RESTRICT,
+        order_id INTEGER NOT NULL REFERENCES orders(id) ON DELETE RESTRICT,
+        from_responsible_farmer_user_id INTEGER REFERENCES users(id) ON DELETE RESTRICT,
+        to_responsible_farmer_user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
+        actor_user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
+        reason TEXT NOT NULL CHECK (length(trim(reason)) BETWEEN 10 AND 500),
+        created_at TEXT NOT NULL,
+        CHECK (from_responsible_farmer_user_id IS NULL OR from_responsible_farmer_user_id<>to_responsible_farmer_user_id)
+      )`);
+      await run(db, `CREATE INDEX IF NOT EXISTS idx_fulfillment_responsibility_history
+        ON order_fulfillment_responsibility_events(fulfillment_id,created_at,id)`);
+      await run(db, `CREATE TRIGGER IF NOT EXISTS fulfillment_responsibility_events_no_update
+        BEFORE UPDATE ON order_fulfillment_responsibility_events BEGIN SELECT RAISE(ABORT,'fulfillment responsibility history is immutable'); END`);
+      await run(db, `CREATE TRIGGER IF NOT EXISTS fulfillment_responsibility_events_no_delete
+        BEFORE DELETE ON order_fulfillment_responsibility_events BEGIN SELECT RAISE(ABORT,'fulfillment responsibility history is immutable'); END`);
+      await run(db, `CREATE TRIGGER IF NOT EXISTS fulfillment_responsibility_default_insert
+        AFTER INSERT ON order_fulfillments
+        WHEN NEW.responsible_farmer_user_id IS NULL AND NEW.farmer_user_id IS NOT NULL
+        BEGIN UPDATE order_fulfillments SET responsible_farmer_user_id=NEW.farmer_user_id WHERE id=NEW.id; END`);
+      await run(db, `CREATE TRIGGER IF NOT EXISTS fulfillment_responsibility_default_update
+        AFTER UPDATE OF farmer_user_id ON order_fulfillments
+        WHEN NEW.responsible_farmer_user_id IS NULL AND NEW.farmer_user_id IS NOT NULL
+        BEGIN UPDATE order_fulfillments SET responsible_farmer_user_id=NEW.farmer_user_id WHERE id=NEW.id; END`);
+      await run(db, "INSERT INTO schema_migrations(version,name) VALUES(43,'current-fulfillment-responsibility-and-audited-reassignment')");
+    }
+
+    if (!versions.has(44)) {
+      // M23.6 keeps the existing open/resolved model and derives the acknowledged
+      // state from acknowledged_at. An acknowledged exception is still operationally
+      // open, so ETA qualification and open-exception counts keep working unchanged.
+      const exceptionColumns = new Set((await all(db, "PRAGMA table_info(order_delivery_exceptions)")).map((row) => row.name));
+      if (!exceptionColumns.has("acknowledged_at")) {
+        await run(db, "ALTER TABLE order_delivery_exceptions ADD COLUMN acknowledged_at TEXT");
+      }
+      if (!exceptionColumns.has("acknowledged_by_user_id")) {
+        await run(db, "ALTER TABLE order_delivery_exceptions ADD COLUMN acknowledged_by_user_id INTEGER REFERENCES users(id) ON DELETE RESTRICT");
+      }
+      await run(db, `CREATE INDEX IF NOT EXISTS idx_order_delivery_exceptions_state
+        ON order_delivery_exceptions(status,acknowledged_at,created_at DESC,id DESC)`);
+      await run(db, `CREATE TABLE IF NOT EXISTS order_delivery_exception_events (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        exception_id INTEGER NOT NULL REFERENCES order_delivery_exceptions(id) ON DELETE RESTRICT,
+        order_id INTEGER NOT NULL REFERENCES orders(id) ON DELETE RESTRICT,
+        fulfillment_id INTEGER NOT NULL REFERENCES order_fulfillments(id) ON DELETE RESTRICT,
+        event_key TEXT NOT NULL UNIQUE,
+        action TEXT NOT NULL CHECK (action IN ('opened','acknowledged','note','resolved','reopened')),
+        from_state TEXT CHECK (from_state IS NULL OR from_state IN ('open','acknowledged','resolved')),
+        to_state TEXT NOT NULL CHECK (to_state IN ('open','acknowledged','resolved')),
+        actor_user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
+        actor_role TEXT NOT NULL CHECK (actor_role IN ('admin','system')),
+        note TEXT CHECK (note IS NULL OR length(note) BETWEEN 1 AND 500),
+        created_at TEXT NOT NULL
+      )`);
+      await run(db, `CREATE INDEX IF NOT EXISTS idx_delivery_exception_events_exception
+        ON order_delivery_exception_events(exception_id,created_at,id)`);
+      await run(db, `CREATE INDEX IF NOT EXISTS idx_delivery_exception_events_action
+        ON order_delivery_exception_events(action,created_at DESC,id DESC)`);
+      await run(db, `CREATE TRIGGER IF NOT EXISTS order_delivery_exception_events_no_update
+        BEFORE UPDATE ON order_delivery_exception_events BEGIN SELECT RAISE(ABORT,'delivery exception history is append-only'); END`);
+      await run(db, `CREATE TRIGGER IF NOT EXISTS order_delivery_exception_events_no_delete
+        BEFORE DELETE ON order_delivery_exception_events BEGIN SELECT RAISE(ABORT,'delivery exception history is append-only'); END`);
+      // Additive backfill: existing exceptions keep their approved open/resolved
+      // meaning and gain the matching audit rows. Inserts are idempotent.
+      await run(db, `INSERT OR IGNORE INTO order_delivery_exception_events
+        (exception_id,order_id,fulfillment_id,event_key,action,from_state,to_state,actor_user_id,actor_role,note,created_at)
+        SELECT id,order_id,fulfillment_id,'delivery-exception:'||id||':opened','opened',NULL,'open',
+          opened_by_user_id,'admin',reason,created_at
+        FROM order_delivery_exceptions`);
+      await run(db, `INSERT OR IGNORE INTO order_delivery_exception_events
+        (exception_id,order_id,fulfillment_id,event_key,action,from_state,to_state,actor_user_id,actor_role,note,created_at)
+        SELECT id,order_id,fulfillment_id,'delivery-exception:'||id||':resolved','resolved','open','resolved',
+          resolved_by_user_id,'admin',resolution,resolved_at
+        FROM order_delivery_exceptions WHERE status='resolved'`);
+      await run(db, "INSERT INTO schema_migrations(version,name) VALUES(44,'delivery-exception-queue-workflow-and-append-only-audit')");
+    }
+
+    if (!versions.has(45)) {
+      // M23.6.1: a durable lifecycle cycle makes each acknowledge/resolve/reopen
+      // transition addressable even after a reopen. Existing rows belong to cycle 1;
+      // the default is constant so SQLite can add the NOT NULL column in place.
+      const exceptionColumns = new Set((await all(db, "PRAGMA table_info(order_delivery_exceptions)")).map((row) => row.name));
+      if (!exceptionColumns.has("lifecycle_cycle")) {
+        await run(db, "ALTER TABLE order_delivery_exceptions ADD COLUMN lifecycle_cycle INTEGER NOT NULL DEFAULT 1 CHECK (lifecycle_cycle >= 1)");
+      }
+      const eventColumns = new Set((await all(db, "PRAGMA table_info(order_delivery_exception_events)")).map((row) => row.name));
+      if (!eventColumns.has("lifecycle_cycle")) {
+        await run(db, "ALTER TABLE order_delivery_exception_events ADD COLUMN lifecycle_cycle INTEGER NOT NULL DEFAULT 1 CHECK (lifecycle_cycle >= 1)");
+      }
+      await run(db, `CREATE INDEX IF NOT EXISTS idx_delivery_exception_events_cycle
+        ON order_delivery_exception_events(exception_id,lifecycle_cycle,id)`);
+      await run(db, "INSERT INTO schema_migrations(version,name) VALUES(45,'delivery-exception-lifecycle-cycles')");
+    }
+
     await run(db, "COMMIT");
   } catch (error) {
     await run(db, "ROLLBACK").catch(() => {});

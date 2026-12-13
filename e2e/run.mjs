@@ -304,6 +304,10 @@ async function main() {
       // from one synthetic admin; raise only this disposable server's write budget.
       ORDER_RATE_LIMIT_MAX: "1000",
       EMAIL_PROVIDER: "test",
+      // M23 order-address snapshots are encrypted; the isolated E2E server uses a
+      // disposable keyring so checkout keeps exercising the real write path.
+      ORDER_ADDRESS_ENCRYPTION_ACTIVE_KEY_VERSION: "1",
+      ORDER_ADDRESS_ENCRYPTION_KEY_V1: "ff".repeat(32),
       UPLOAD_MIN_FREE_BYTES: "0",
       HEALTH_TIMEOUT_MS: "2000",
       GOOGLE_CLIENT_ID: "",
@@ -421,7 +425,30 @@ async function main() {
     await adminPage.getByLabel("Export report").selectOption("audit");
     assert.match((await auditDownload).suggestedFilename(), /farmer-store-audit-.*\.csv/);
     await adminPage.setViewportSize({ width: 390, height: 844 });
-    assert.equal(await adminPage.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth), true, "admin analytics must fit a mobile viewport");
+    // A viewport change is applied asynchronously to JS-sized content: the chart library
+    // re-measures its containers through ResizeObserver after the resize, so a single
+    // sample taken immediately can read a frame that still carries the desktop chart
+    // widths. Wait for the document to fit, then assert the settled layout. A layout that
+    // overflows permanently still fails, and the failure names the offending elements.
+    await adminPage.waitForFunction(
+      () => document.documentElement.scrollWidth <= document.documentElement.clientWidth,
+      null,
+      { timeout: 10000 }
+    );
+    await adminPage.waitForTimeout(300);
+    const adminMobile = await adminPage.evaluate(() => ({
+      documentWidth: document.documentElement.scrollWidth,
+      viewportWidth: document.documentElement.clientWidth,
+      elements: [...document.querySelectorAll("body *")].filter((element) => {
+        const bounds = element.getBoundingClientRect();
+        return bounds.width > 0 && (bounds.left < -1 || bounds.right > innerWidth + 1);
+      }).slice(0, 12).map((element) => ({
+        tag: element.tagName.toLowerCase(), className: String(element.className).slice(0, 90),
+        left: Math.round(element.getBoundingClientRect().left), right: Math.round(element.getBoundingClientRect().right),
+        width: Math.round(element.getBoundingClientRect().width),
+      })),
+    }));
+    assert.ok(adminMobile.documentWidth <= adminMobile.viewportWidth, `admin analytics must fit a mobile viewport: ${JSON.stringify(adminMobile)}`);
     await adminPage.setViewportSize({ width: 1280, height: 900 });
     log("M8 customer uses search suggestions, wishlist, account isolation and recently viewed");
     const customerPage = customerSession.page;

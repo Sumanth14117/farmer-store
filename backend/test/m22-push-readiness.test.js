@@ -68,6 +68,12 @@ test.after(async () => {
   pushService.setWorkerState({ available: null });
   pushService.setTransportState({ configured: null });
   await db.closeAsync().catch(() => {});
+  // Requiring ../db opens a module-level handle on the same file and starts its
+  // migrations at import time. Closing that handle while the migration is still
+  // running rejects the unawaited `database.ready` promise with SQLITE_MISUSE
+  // after the test has ended. The test-owned handle is closed first so it releases
+  // its transaction locks, then the module-level migration is awaited before close.
+  await database.ready;
   await database.closeAsync?.().catch(() => {});
   fs.rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
 });

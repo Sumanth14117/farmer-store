@@ -9,6 +9,8 @@ const imageStorage = require("../productImageStorage");
 
 const root = fs.mkdtempSync(path.join(os.tmpdir(), "farmer-store-m4-remediation-"));
 process.env.NODE_ENV = "test";
+process.env.ORDER_ADDRESS_ENCRYPTION_ACTIVE_KEY_VERSION = "1";
+process.env.ORDER_ADDRESS_ENCRYPTION_KEY_V1 = "dd".repeat(32);
 process.env.JWT_SECRET = "m4-remediation-test-secret-never-use-in-production-123";
 process.env.DB_FILE = path.join(root, "test.sqlite");
 process.env.UPLOAD_DIR = path.join(root, "uploads");

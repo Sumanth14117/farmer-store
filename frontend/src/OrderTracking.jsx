@@ -7,6 +7,10 @@ import {
 } from "./api";
 import {
   clearRefundIdempotencyKey,
+  deliveryStatusExplanation,
+  etaSourceLabel,
+  etaStateLabel,
+  etaStaleReasonLabel,
   formatOrderTimestamp,
   getRefundIdempotencyKey,
   orderTimeline,
@@ -150,6 +154,7 @@ export default function OrderTracking() {
             <p>Updated {formatOrderTimestamp(fulfillment.updatedAt)}</p></div>
           <span className="status-pill">{trackingStatusLabel(fulfillment.status)}</span>
         </div>
+        <p className="muted">{deliveryStatusExplanation(fulfillment.status)}</p>
         <ol className="fulfillment-progress" aria-label={`Progress for fulfillment ${fulfillment.id}`}>
           {FULFILLMENT_SEQUENCE.map(step => {
             const stepState = fulfillmentStepState(fulfillment.status, step);
@@ -174,9 +179,16 @@ export default function OrderTracking() {
           <h4>{fulfillment.delivery.method === "pickup" ? "Pickup" : "Delivery"}</h4>
           {fulfillment.delivery.method === "delivery" && fulfillment.delivery.distanceMeters !== null
             && <p>{(fulfillment.delivery.distanceMeters / 1000).toFixed(1)} km straight-line distance; this is not road distance.</p>}
-          {fulfillment.delivery.earliestAt
-            ? <p><strong>Approximate delivery window (not guaranteed):</strong> {formatOrderTimestamp(fulfillment.delivery.earliestAt)} – {formatOrderTimestamp(fulfillment.delivery.latestAt)}</p>
-            : fulfillment.delivery.method === "delivery" && <p className="muted">An estimate is unavailable. Tracking status updates will still appear here.</p>}
+          {fulfillment.delivery.method === "delivery" && <>
+            <p><strong>{etaStateLabel(fulfillment.delivery.etaState)}</strong> · {etaSourceLabel(fulfillment.delivery.etaSource)}</p>
+            {["current", "stale", "completed"].includes(fulfillment.delivery.etaState) && fulfillment.delivery.earliestAt &&
+              <p><strong>{fulfillment.delivery.etaState === "stale" ? "Last recorded window (stale)" : fulfillment.delivery.etaState === "completed" ? "Historical approximate window" : "Approximate delivery window (not guaranteed)"}:</strong> {formatOrderTimestamp(fulfillment.delivery.earliestAt)} – {formatOrderTimestamp(fulfillment.delivery.latestAt)} <span className="muted">(shown in your local time)</span></p>}
+            {fulfillment.delivery.etaLastUpdatedAt && <p className="muted">Estimate last updated {formatOrderTimestamp(fulfillment.delivery.etaLastUpdatedAt)}.</p>}
+            {fulfillment.delivery.etaState === "stale" && <p className="muted">{etaStaleReasonLabel(fulfillment.delivery.etaStaleReason)}</p>}
+            {fulfillment.delivery.etaState === "unavailable" && <p className="muted">No estimate is available. No arrival time is inferred.</p>}
+            {fulfillment.delivery.etaState === "invalid" && <p className="muted">The stored estimate could not be verified, so no arrival time is shown as current.</p>}
+            {fulfillment.delivery.etaState === "completed" && <p className="muted">{deliveryStatusExplanation(fulfillment.status)}</p>}
+          </>}
           {fulfillment.delivery.pickupDetails && <address>
             {fulfillment.delivery.pickupDetails.pickupAddress}<br />{fulfillment.delivery.pickupDetails.pickupInstructions}
           </address>}
@@ -206,9 +218,13 @@ export default function OrderTracking() {
       {deliveryQuotes.map((quote, index) => <article className="fulfillment-card" key={`delivery-quote-${index}`}>
         <h3>{quote.method === "pickup" ? "Selected pickup method" : "Selected delivery method"}</h3>
         {quote.distanceMeters !== null && <p>{(quote.distanceMeters / 1000).toFixed(1)} km straight-line distance; this is not road distance.</p>}
-        {quote.earliestAt
-          ? <p><strong>Approximate delivery window (not guaranteed):</strong> {formatOrderTimestamp(quote.earliestAt)} – {formatOrderTimestamp(quote.latestAt)}</p>
-          : quote.method === "delivery" && <p className="muted">An estimate is unavailable. No distance or ETA was inferred.</p>}
+        {quote.method === "delivery" && <>
+          <p><strong>{etaStateLabel(quote.etaState)}</strong> · {etaSourceLabel(quote.etaSource)}</p>
+          {quote.etaState === "current" && quote.earliestAt
+            ? <p><strong>Approximate delivery window (not guaranteed):</strong> {formatOrderTimestamp(quote.earliestAt)} – {formatOrderTimestamp(quote.latestAt)} <span className="muted">(shown in your local time)</span></p>
+            : <p className="muted">{quote.etaState === "stale" ? etaStaleReasonLabel(quote.etaStaleReason) : "No reliable current arrival time is available."}</p>}
+          {quote.etaLastUpdatedAt && <p className="muted">Estimate last updated {formatOrderTimestamp(quote.etaLastUpdatedAt)}.</p>}
+        </>}
         {quote.pickupDetails && <address>{quote.pickupDetails.pickupAddress}<br />{quote.pickupDetails.pickupInstructions}</address>}
       </article>)}
     </section>
