@@ -15,7 +15,7 @@ function cookieOptions(maxAge) {
     httpOnly: true,
     secure: config.cookieSecure,
     sameSite: config.cookieSameSite,
-    path: "/api/auth",
+    path: "/api",
     ...(config.cookieDomain ? { domain: config.cookieDomain } : {}),
     ...(maxAge ? { maxAge } : {}),
   };
@@ -23,6 +23,7 @@ function cookieOptions(maxAge) {
 function setRefreshCookie(res, token) { res.cookie(cookieName, token, cookieOptions(config.refreshTokenLifetimeMs)); }
 function clearRefreshCookie(res) { res.clearCookie(cookieName, cookieOptions()); }
 function setCsrfCookie(res, value) { res.cookie(csrfCookie, value, { ...cookieOptions(), httpOnly: false }); }
+function clearCsrfCookie(res) { res.clearCookie(csrfCookie, { ...cookieOptions(), httpOnly: false }); }
 
 function issueAccess(user, sessionId, secret) {
   return jwt.sign({ sub: String(user.id), sid: sessionId }, secret, {
@@ -259,7 +260,7 @@ async function cleanupExpiredSessions(db, { now = new Date(), batchSize = 100 } 
 }
 
 module.exports = {
-  cookieName, csrfCookie, hash, random, setRefreshCookie, clearRefreshCookie, setCsrfCookie,
+  cookieName, csrfCookie, hash, random, setRefreshCookie, clearRefreshCookie, setCsrfCookie, clearCsrfCookie,
   issueAccess, makeSession, createSessionInTransaction, setSessionCookies, safeUser, ensureCsrf, ensureCsrfProof, rotate, listSessions, revokeSession,
   revokeOtherSessions, revokeAllSessions, cleanupExpiredSessions, deviceDescription, ipHash,
   idleMsForRole, absoluteMsForRole,

@@ -38,6 +38,13 @@ export default function FarmerDeliverySettings() {
   const [notice, setNotice] = useState("");
   const [zeroConfirmed, setZeroConfirmed] = useState(false);
   const [pinsText, setPinsText] = useState("");
+  const [pickupAttempted, setPickupAttempted] = useState(false);
+
+  const pickupErrors = {};
+  if (settings.pickupEnabled) {
+    if (!String(settings.pickupAddress || "").trim()) pickupErrors.pickupAddress = "Pickup address is required when pickup is enabled.";
+    if (!String(settings.pickupInstructions || "").trim()) pickupErrors.pickupInstructions = "Pickup instructions are required when pickup is enabled.";
+  }
 
   useEffect(() => {
     let active = true;
@@ -63,6 +70,11 @@ export default function FarmerDeliverySettings() {
       setError("Confirm that the 0,0 service-point coordinates are intentional.");
       return;
     }
+    if (Object.keys(pickupErrors).length) {
+      setPickupAttempted(true);
+      setError(Object.values(pickupErrors)[0]);
+      return;
+    }
     setError("");
     setNotice("");
     setSaving(true);
@@ -77,8 +89,8 @@ export default function FarmerDeliverySettings() {
       serviceLongitude: settings.serviceLongitude === "" ? null : Number(settings.serviceLongitude),
       preparationMinMinutes: Number(settings.preparationMinMinutes),
       preparationMaxMinutes: Number(settings.preparationMaxMinutes),
-      pickupAddress: settings.pickupAddress,
-      pickupInstructions: settings.pickupInstructions,
+      pickupAddress: settings.pickupEnabled ? String(settings.pickupAddress).trim() : settings.pickupAddress,
+      pickupInstructions: settings.pickupEnabled ? String(settings.pickupInstructions).trim() : settings.pickupInstructions,
       deliveryLocationConsent: settings.deliveryLocationConsent,
     };
     try {
@@ -121,8 +133,10 @@ export default function FarmerDeliverySettings() {
       <label>Minimum preparation time (minutes)<input type="number" min="1" max="10080" step="1" name="preparationMinMinutes" value={settings.preparationMinMinutes} onChange={change} required /></label>
       <label>Maximum preparation time (minutes)<input type="number" min="1" max="10080" step="1" name="preparationMaxMinutes" value={settings.preparationMaxMinutes} onChange={change} required /></label>
       {settings.pickupEnabled && <>
-        <label>Private pickup location<input maxLength="240" name="pickupAddress" value={settings.pickupAddress} onChange={change} required /></label>
-        <label>Pickup instructions<textarea maxLength="500" name="pickupInstructions" value={settings.pickupInstructions} onChange={change} /></label>
+        <label>Private pickup location<input maxLength="240" name="pickupAddress" value={settings.pickupAddress} onChange={change} aria-required="true" aria-invalid={pickupAttempted && Boolean(pickupErrors.pickupAddress)} /></label>
+        {pickupAttempted && pickupErrors.pickupAddress && <p className="state-error" role="alert">{pickupErrors.pickupAddress}</p>}
+        <label>Pickup instructions<textarea maxLength="500" name="pickupInstructions" value={settings.pickupInstructions} onChange={change} aria-required="true" aria-invalid={pickupAttempted && Boolean(pickupErrors.pickupInstructions)} /></label>
+        {pickupAttempted && pickupErrors.pickupInstructions && <p className="state-error" role="alert">{pickupErrors.pickupInstructions}</p>}
       </>}
       <label><input type="checkbox" name="deliveryLocationConsent" checked={settings.deliveryLocationConsent} onChange={change} required />
         I consent to using this private location to validate delivery coverage and provide order estimates.

@@ -43,10 +43,14 @@ const trackingPayload = {
 };
 
 const orderDetail = {
-  order: { id: 5, status: "confirmed", paymentStatus: "paid", total: 20, currency: "INR", createdAt: "2026-12-01 10:00:00", address: {}, items: [] },
+  order: { id: 5, status: "confirmed", paymentStatus: "paid", total: 20, currency: "INR", createdAt: "2026-12-01 10:00:00", address: { pincode: "570001" }, items: [] },
   customer: { id: 2, name: "M22 Buyer", email: "buyer@example.test", status: "active" },
   events: [{ id: 9, fulfillmentId: 21, actorRole: "farmer", eventType: "processing_started", toStatus: "processing", details: {}, createdAt: "2026-12-02 09:00:00" }],
-  fulfillments: [{ id: 21, farmerUserId: 3, farmName: "M22 Farm", ownershipStatus: "verified", status: "processing", updatedAt: "2026-12-02 09:00:00", items: [] }],
+  fulfillments: [{ id: 21, farmerUserId: 3, farmName: "M22 Farm", responsibleFarmerUserId: 4, responsibleFarmName: "Current Farm",
+    ownershipStatus: "verified", status: "processing", updatedAt: "2026-12-02 09:00:00", items: [],
+    delivery: { method: "delivery", openExceptionCount: 1, eta: { state: "stale", source: "farmer_reported",
+      earliestAt: "2026-12-02T10:00:00Z", latestAt: "2026-12-02T12:00:00Z",
+      lastUpdatedAt: "2026-12-02T08:00:00Z", staleReason: "responsibility_changed" } } }],
   cancellationRequests: [],
   refundRequests: [],
   notificationDeliveries: [{
@@ -209,6 +213,12 @@ test("admin oversight searches, opens an order and retries a failed delivery aft
   await act(async () => { openButton.click(); });
   await flush(4);
   assert.match(container.textContent, /M22 Farm/);
+  assert.match(container.textContent, /Destination PIN: 570001/);
+  assert.match(container.textContent, /Current responsible farmer: Current Farm/);
+  assert.match(container.textContent, /Estimate needs an update/);
+  assert.match(container.textContent, /Responsibility changed after this window was recorded/);
+  assert.match(container.textContent, /1 open delivery exception/);
+  assert.match(container.textContent, /not carrier-confirmed or proof of physical receipt/);
   assert.match(container.textContent, /Lifecycle and tracking history/);
   assert.match(container.textContent, /provider unavailable/);
 
@@ -311,4 +321,94 @@ test("notification centre shows unread state and links an order", async (t) => {
   const link = [...container.querySelectorAll("a")].find((anchor) => anchor.textContent.includes("Open order #5"));
   assert.ok(link, "an order notification links to its order");
   assert.equal(link.getAttribute("href"), "/orders/5");
+});
+
+
+test("customer tracking labels stale ETA separately from manually reported fulfillment progress", async (t) => {
+  const payload = structuredClone(trackingPayload);
+  payload.fulfillments[0].delivery = {
+    method: "delivery",
+    distanceMeters: 1200,
+    etaApproximate: true,
+    etaState: "stale",
+    etaSource: "farmer_reported",
+    etaLastUpdatedAt: "2026-12-02 08:00:00",
+    etaStaleReason: "progress_changed",
+    earliestAt: "2026-12-02T10:00:00Z",
+    latestAt: "2026-12-02T12:00:00Z",
+  };
+  const { container, flush } = await mount(t, "/src/OrderTracking.jsx", {
+    router: true,
+    entries: ["/orders/7"],
+    fetchImpl: async () => Response.json(payload),
+  });
+  await flush(4);
+  assert.match(container.textContent, /Estimate needs an update/);
+  assert.match(container.textContent, /Reported by the responsible farmer/);
+  assert.match(container.textContent, /Last recorded window \(stale\)/);
+  assert.match(container.textContent, /Fulfillment progress changed after this window was recorded/);
+  assert.match(container.textContent, /shown in your local time/);
+  assert.match(container.textContent, /not independent proof of physical receipt/);
+});
+
+test("customer tracking shows pickup details or a clear unavailable state", async (t) => {
+  const payload = structuredClone(trackingPayload);
+  payload.deliveryQuotes = [{ method: "pickup", pickupDetails: { pickupAddress: "  ", pickupInstructions: "" } }];
+  const { container, flush } = await mount(t, "/src/OrderTracking.jsx", {
+    router: true,
+    entries: ["/orders/7"],
+    fetchImpl: async () => Response.json(payload),
+  });
+  await flush(4);
+  assert.match(container.textContent, /Pickup location and instructions are currently unavailable/);
+  assert.equal(container.querySelector(".delivery-summary address"), null);
+  assert.equal(container.querySelectorAll(".fulfillment-card address").length, 0);
+});
+
+test("customer tracking renders the configured pickup location and instructions", async (t) => {
+  const payload = structuredClone(trackingPayload);
+  payload.deliveryQuotes = [{ method: "pickup", pickupDetails: {
+    pickupAddress: "Configured collection point", pickupInstructions: "Use the pickup desk",
+  } }];
+  const { container, flush } = await mount(t, "/src/OrderTracking.jsx", {
+    router: true,
+    entries: ["/orders/7"],
+    fetchImpl: async () => Response.json(payload),
+  });
+  await flush(4);
+  assert.match(container.textContent, /Pickup location: Configured collection point/);
+  assert.match(container.textContent, /Instructions: Use the pickup desk/);
+});
+
+test("customer tracking renders fulfillment pickup details and handles absent details", async (t) => {
+  const detailed = structuredClone(trackingPayload);
+  detailed.fulfillments[0].delivery = {
+    method: "pickup",
+    pickupDetails: { pickupAddress: "Farm collection shed", pickupInstructions: "Call at the gate" },
+  };
+  const rendered = await mount(t, "/src/OrderTracking.jsx", {
+    router: true,
+    entries: ["/orders/7"],
+    fetchImpl: async () => Response.json(detailed),
+  });
+  await rendered.flush(4);
+  const summary = rendered.container.querySelector(".delivery-summary");
+  assert.ok(summary, "a pickup fulfillment renders its delivery summary");
+  assert.match(summary.textContent, /Pickup location: Farm collection shed/);
+  assert.match(summary.textContent, /Instructions: Call at the gate/);
+
+  for (const pickupDetails of [null, undefined]) {
+    const payload = structuredClone(trackingPayload);
+    payload.fulfillments[0].delivery = { method: "pickup", ...(pickupDetails === undefined ? {} : { pickupDetails }) };
+    const unavailable = await mount(t, "/src/OrderTracking.jsx", {
+      router: true,
+      entries: ["/orders/7"],
+      fetchImpl: async () => Response.json(payload),
+    });
+    await unavailable.flush(4);
+    const unavailableSummary = unavailable.container.querySelector(".delivery-summary");
+    assert.ok(unavailableSummary);
+    assert.match(unavailableSummary.textContent, /Pickup location and instructions are currently unavailable/);
+    assert.equal(unavailableSummary.querySelector("address"), null);
+  }
 });

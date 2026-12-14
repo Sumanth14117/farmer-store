@@ -1,12 +1,26 @@
 "use strict";
 
-const { createHash } = require("node:crypto");
+const { createHash, randomUUID } = require("node:crypto");
 const express = require("express");
 const config = require("./config");
 const { all, get, run, transaction } = require("./sqlite");
 const { createWriteLimiter } = require("./writeLimits");
 const { PAYMENT_STATUS } = require("./orderLifecycle");
 const { decryptDeliveryPayload } = require("./deliveryLocationCrypto");
+const { readOrderAddress } = require("./orderAddressCrypto");
+const { describeDeliveryEta } = require("./etaTransparency");
+const { readEtaConfiguration } = require("./deliveryModel");
+const {
+  ACTIVE_FULFILLMENT_STATUSES,
+  appendExceptionEvent,
+  exceptionEventKey,
+  listDeliveryExceptions,
+  loadDeliveryExceptionDetail,
+  parseExceptionQuery,
+  stateOf,
+} = require("./deliveryExceptionService");
+const authSessions = require("./authSessions");
+const securityMode = require("./securityMode");
 const {
   FULFILLMENT_TRANSITIONS,
   createRefundRequest,
@@ -44,6 +58,78 @@ function optionalReason(value) {
   if (value === undefined || value === null || value === "") return null;
   if (typeof value !== "string" || value.trim().length > 500) return undefined;
   return value.trim() || null;
+}
+
+function meaningfulAssignmentReason(value) {
+  if (typeof value !== "string") return null;
+  const reason = value.trim().replace(/\s+/g, " ");
+  if (reason.length < 10 || reason.length > 500 || reason.replace(/[^\p{L}\p{N}]/gu, "").length < 6
+    || /^(?:n\/?a|none|test|reason|other|reassign)$/i.test(reason)) return null;
+  return reason;
+}
+
+function optionalExceptionNote(value) {
+  if (value === undefined || value === null || value === "") return null;
+  if (typeof value !== "string") return undefined;
+  const note = value.trim();
+  if (note.length < 1 || note.length > 500) return undefined;
+  return note;
+}
+
+function requiredExceptionNote(value) {
+  if (typeof value !== "string") return null;
+  const note = value.trim();
+  if (note.length < 2 || note.length > 500) return null;
+  return note;
+}
+
+function validRequestId(value) {
+  if (value === undefined || value === null || value === "") return null;
+  return typeof value === "string" && /^[A-Za-z0-9_-]{8,100}$/.test(value) ? value : undefined;
+}
+
+function requireCsrf(db) {
+  return async (req, res, next) => {
+    try {
+      if (securityMode.testSecurityBypass || await authSessions.ensureCsrf(req, res, db)) return next();
+      return res.status(403).json({ error: "CSRF validation failed" });
+    } catch {
+      return res.status(403).json({ error: "CSRF validation failed" });
+    }
+  };
+}
+
+async function deliveryReassignmentContext(db, fulfillmentId) {
+  const row = await get(db, `SELECT f.id,f.order_id,f.responsible_farmer_user_id,f.status,
+      o.user_id,o.payment_status,o.address,o.order_address_ciphertext,o.order_address_nonce,
+      o.order_address_authentication_tag,o.order_address_format_version,o.order_address_key_version,
+      q.selected_method
+    FROM order_fulfillments f JOIN orders o ON o.id=f.order_id
+    LEFT JOIN order_delivery_quote_fulfillments qf ON qf.fulfillment_id=f.id
+    LEFT JOIN order_delivery_quotes q ON q.id=qf.quote_id
+    WHERE f.id=?`, [fulfillmentId]);
+  if (!row) return { notFound: true };
+  if (row.payment_status !== PAYMENT_STATUS.PAID
+    || !["confirmed", "processing", "packed", "dispatched", "in_transit", "out_for_delivery"].includes(row.status)) {
+    return { conflict: "Only an active, paid fulfillment can be reassigned" };
+  }
+  if (row.selected_method !== "delivery") return { conflict: "Only a quoted delivery fulfillment can be reassigned" };
+  let address;
+  try { address = readOrderAddress(row, { expectedOrderId: row.order_id }); } catch { return { conflict: "The immutable destination PIN is unavailable for eligibility verification" }; }
+  const destinationPin = typeof address?.pincode === "string" ? address.pincode.trim() : "";
+  if (!/^\d{6}$/.test(destinationPin)) return { conflict: "The immutable destination PIN is unavailable for eligibility verification" };
+  return { row, destinationPin };
+}
+
+async function eligibleDeliveryFarmer(db, farmerUserId, destinationPin) {
+  return get(db, `SELECT u.id,u.name,COALESCE(NULLIF(a.farm_name,''),u.name) AS farm_name
+    FROM users u JOIN farmer_applications a ON a.user_id=u.id
+    JOIN farmer_delivery_profiles p ON p.farmer_user_id=u.id
+    WHERE u.id=? AND u.role='farmer' AND u.status='active' AND a.status='approved'
+      AND p.configured=1 AND p.delivery_enabled=1 AND p.coverage_mode='pincode'
+      AND p.delivery_location_consent=1
+      AND EXISTS (SELECT 1 FROM farmer_delivery_pincodes fp
+        WHERE fp.farmer_user_id=u.id AND fp.pin_code=?)`, [farmerUserId, destinationPin]);
 }
 
 function customerItem(item) {
@@ -100,7 +186,7 @@ function customerOrder(order) {
     couponCode: order.coupon_code_snapshot || null,
     couponSnapshot: parseJson(order.coupon_snapshot_json, null),
     items: orderLines(order.items).map(customerItem),
-    address: parseJson(order.address, {}),
+    address: readOrderAddress(order, { expectedOrderId: order.id }),
     createdAt: order.created_at,
     paidAt: order.paid_at,
   };
@@ -110,10 +196,27 @@ async function loadCustomerTracking(db, order) {
   const fulfillments = await all(db, "SELECT * FROM order_fulfillments WHERE order_id=? ORDER BY id", [order.id]);
   const deliveryRows = await all(db, `SELECT q.id AS quote_id,q.selected_method,q.coverage_result,
       q.distance_meters_rounded,q.eta_earliest_at AS quoted_earliest_at,q.eta_latest_at AS quoted_latest_at,
-      q.model_version,q.pickup_payload_ciphertext,q.pickup_payload_nonce,q.pickup_payload_tag,q.key_version,
-      qf.fulfillment_id,e.earliest_at,e.latest_at,e.updated_by_role,e.updated_at AS eta_updated_at
+      q.model_version,q.quoted_at,q.pickup_payload_ciphertext,q.pickup_payload_nonce,q.pickup_payload_tag,q.key_version,
+      qf.fulfillment_id,f.status AS fulfillment_status,e.earliest_at,e.latest_at,e.updated_by_role,e.updated_at AS eta_updated_at,
+      (SELECT se.id FROM order_status_events se WHERE se.fulfillment_id=qf.fulfillment_id
+        AND se.event_type IN ('delivery_eta_published','delivery_eta_updated') ORDER BY se.id DESC LIMIT 1) AS eta_event_id,
+      (SELECT se.created_at FROM order_status_events se WHERE se.fulfillment_id=qf.fulfillment_id
+        AND se.event_type IN ('farmer_accepted','processing_started','packed','dispatched','in_transit','out_for_delivery','delivered') ORDER BY se.id DESC LIMIT 1) AS progress_at,
+      (SELECT se.id FROM order_status_events se WHERE se.fulfillment_id=qf.fulfillment_id
+        AND se.event_type IN ('farmer_accepted','processing_started','packed','dispatched','in_transit','out_for_delivery','delivered') ORDER BY se.id DESC LIMIT 1) AS progress_event_id,
+      COALESCE((SELECT se.created_at FROM order_status_events se WHERE se.fulfillment_id=qf.fulfillment_id
+        AND se.event_type IN ('fulfillment_reassigned','fulfillment_assigned') ORDER BY se.id DESC LIMIT 1),
+        (SELECT MAX(re.created_at) FROM order_fulfillment_responsibility_events re WHERE re.fulfillment_id=qf.fulfillment_id)) AS responsibility_changed_at,
+      (SELECT se.id FROM order_status_events se WHERE se.fulfillment_id=qf.fulfillment_id
+        AND se.event_type IN ('fulfillment_reassigned','fulfillment_assigned') ORDER BY se.id DESC LIMIT 1) AS responsibility_event_id,
+      (SELECT se.created_at FROM order_status_events se WHERE se.fulfillment_id=qf.fulfillment_id
+        AND se.event_type IN ('delivery_exception_opened','delivery_exception_resolved') ORDER BY se.id DESC LIMIT 1) AS exception_at,
+      (SELECT se.id FROM order_status_events se WHERE se.fulfillment_id=qf.fulfillment_id
+        AND se.event_type IN ('delivery_exception_opened','delivery_exception_resolved') ORDER BY se.id DESC LIMIT 1) AS exception_event_id,
+      (SELECT COUNT(*) FROM order_delivery_exceptions de WHERE de.fulfillment_id=qf.fulfillment_id AND de.status='open') AS open_exception_count
     FROM order_delivery_quotes q
     LEFT JOIN order_delivery_quote_fulfillments qf ON qf.quote_id=q.id
+    LEFT JOIN order_fulfillments f ON f.id=qf.fulfillment_id
     LEFT JOIN order_fulfillment_eta e ON e.fulfillment_id=qf.fulfillment_id
     WHERE q.order_id=? ORDER BY q.id`, [order.id]);
   const deliveryByFulfillment = new Map(deliveryRows.filter((row) => row.fulfillment_id)
@@ -170,17 +273,33 @@ function customerDeliverySummary(row) {
       authenticationTag: row.pickup_payload_tag,
     }, { purpose: "order-pickup" });
   }
+  const earliestAt = row.earliest_at || row.quoted_earliest_at || null;
+  const latestAt = row.latest_at || row.quoted_latest_at || null;
+  const eta = describeDeliveryEta({
+    method: row.selected_method, earliestAt, latestAt,
+    updatedAt: row.eta_updated_at || null, quotedAt: row.quoted_at || null,
+    updatedByRole: row.updated_by_role || null, modelVersion: row.model_version || null,
+    currentModelVersion: readEtaConfiguration().enabled ? readEtaConfiguration().modelVersion : null,
+    fulfillmentStatus: row.fulfillment_status || null,
+    progressAt: row.progress_at || null, responsibilityChangedAt: row.responsibility_changed_at || null,
+    etaEventId: row.eta_event_id, progressEventId: row.progress_event_id,
+    responsibilityEventId: row.responsibility_event_id,
+    exceptionAt: row.exception_at || null, exceptionEventId: row.exception_event_id,
+    openExceptionCount: Number(row.open_exception_count || 0),
+  });
   return {
     method: row.selected_method,
     coverage: row.coverage_result,
     distanceMeters: row.distance_meters_rounded === null ? null : Number(row.distance_meters_rounded),
     distanceType: row.distance_meters_rounded === null ? null : "straight-line",
-    earliestAt: row.earliest_at || row.quoted_earliest_at || null,
-    latestAt: row.latest_at || row.quoted_latest_at || null,
-    etaApproximate: Boolean(row.earliest_at || row.quoted_earliest_at),
+    earliestAt, latestAt,
+    etaApproximate: Boolean(earliestAt),
     etaUpdatedAt: row.eta_updated_at || null,
     etaUpdatedBy: row.updated_by_role || null,
     modelVersion: row.model_version || null,
+    etaState: eta.state, etaSource: eta.source,
+    etaLastUpdatedAt: eta.lastUpdatedAt || null,
+    etaStaleReason: eta.staleReason || null,
     pickupDetails,
   };
 }
@@ -246,7 +365,7 @@ function createCustomerOrderTrackingRouter({ db, auth }) {
           eventType: "cancellation_requested",
           fromStatus: fulfillment.status,
           toStatus: "pending",
-          recipients: [req.user.id, fulfillment.farmer_user_id],
+          recipients: [req.user.id, fulfillment.responsible_farmer_user_id],
           now: stamp,
         });
         return { request: await get(db, "SELECT * FROM order_cancellation_requests WHERE id=?", [inserted.lastID]) };
@@ -301,7 +420,7 @@ function createCustomerOrderTrackingRouter({ db, auth }) {
 }
 
 function farmerFulfillmentPayload(row) {
-  const address = parseJson(row.address, {});
+  const address = readOrderAddress(row, { expectedOrderId: row.order_id });
   let pickupDetails = null;
   if (row.delivery_method === "pickup" && row.pickup_payload_ciphertext) {
     pickupDetails = decryptDeliveryPayload({
@@ -311,6 +430,18 @@ function farmerFulfillmentPayload(row) {
       authenticationTag: row.pickup_payload_tag,
     }, { purpose: "order-pickup" });
   }
+  const eta = describeDeliveryEta({
+    method: row.delivery_method, earliestAt: row.eta_earliest_at || null, latestAt: row.eta_latest_at || null,
+    updatedAt: row.eta_updated_at || null, quotedAt: row.eta_quoted_at || null,
+    updatedByRole: row.eta_updated_by_role || null, modelVersion: row.eta_model_version || null,
+    currentModelVersion: readEtaConfiguration().enabled ? readEtaConfiguration().modelVersion : null,
+    fulfillmentStatus: row.fulfillment_status,
+    progressAt: row.progress_at || null, responsibilityChangedAt: row.responsibility_changed_at || null,
+    etaEventId: row.eta_event_id, progressEventId: row.progress_event_id,
+    responsibilityEventId: row.responsibility_event_id,
+    exceptionAt: row.exception_at || null, exceptionEventId: row.exception_event_id,
+    openExceptionCount: Number(row.open_exception_count || 0),
+  });
   return {
     fulfillment: {
       id: Number(row.fulfillment_id),
@@ -330,6 +461,11 @@ function farmerFulfillmentPayload(row) {
         latestAt: row.eta_latest_at || null,
         etaApproximate: Boolean(row.eta_earliest_at),
         etaUpdatedAt: row.eta_updated_at || null,
+        etaUpdatedBy: row.eta_updated_by_role || null,
+        modelVersion: row.eta_model_version || null,
+        etaState: eta.state, etaSource: eta.source,
+        etaLastUpdatedAt: eta.lastUpdatedAt || null,
+        etaStaleReason: eta.staleReason || null,
         pickupDetails,
       } : null,
     },
@@ -355,15 +491,34 @@ async function getFarmerFulfillment(db, fulfillmentId, farmerId) {
       f.accepted_at,f.dispatched_at,f.delivered_at,f.created_at AS fulfillment_created_at,
       f.updated_at AS fulfillment_updated_at,o.id AS order_id,o.status AS order_status,
       o.payment_status,o.created_at AS order_created_at,o.paid_at,o.address,
+      o.order_address_ciphertext,o.order_address_nonce,o.order_address_authentication_tag,
+      o.order_address_format_version,o.order_address_key_version,
       q.selected_method AS delivery_method,q.coverage_result AS delivery_coverage,
       q.pickup_payload_ciphertext,q.pickup_payload_nonce,q.pickup_payload_tag,q.key_version,
-      q.distance_meters_rounded,e.earliest_at AS eta_earliest_at,e.latest_at AS eta_latest_at,
-      e.updated_at AS eta_updated_at
+      q.distance_meters_rounded,q.quoted_at AS eta_quoted_at,q.model_version AS eta_model_version,
+      e.earliest_at AS eta_earliest_at,e.latest_at AS eta_latest_at,
+      e.updated_by_role AS eta_updated_by_role,e.updated_at AS eta_updated_at,
+      (SELECT se.id FROM order_status_events se WHERE se.fulfillment_id=f.id
+        AND se.event_type IN ('delivery_eta_published','delivery_eta_updated') ORDER BY se.id DESC LIMIT 1) AS eta_event_id,
+      (SELECT se.created_at FROM order_status_events se WHERE se.fulfillment_id=f.id
+        AND se.event_type IN ('farmer_accepted','processing_started','packed','dispatched','in_transit','out_for_delivery','delivered') ORDER BY se.id DESC LIMIT 1) AS progress_at,
+      (SELECT se.id FROM order_status_events se WHERE se.fulfillment_id=f.id
+        AND se.event_type IN ('farmer_accepted','processing_started','packed','dispatched','in_transit','out_for_delivery','delivered') ORDER BY se.id DESC LIMIT 1) AS progress_event_id,
+      COALESCE((SELECT se.created_at FROM order_status_events se WHERE se.fulfillment_id=f.id
+        AND se.event_type IN ('fulfillment_reassigned','fulfillment_assigned') ORDER BY se.id DESC LIMIT 1),
+        (SELECT MAX(re.created_at) FROM order_fulfillment_responsibility_events re WHERE re.fulfillment_id=f.id)) AS responsibility_changed_at,
+      (SELECT se.id FROM order_status_events se WHERE se.fulfillment_id=f.id
+        AND se.event_type IN ('fulfillment_reassigned','fulfillment_assigned') ORDER BY se.id DESC LIMIT 1) AS responsibility_event_id,
+      (SELECT se.created_at FROM order_status_events se WHERE se.fulfillment_id=f.id
+        AND se.event_type IN ('delivery_exception_opened','delivery_exception_resolved') ORDER BY se.id DESC LIMIT 1) AS exception_at,
+      (SELECT se.id FROM order_status_events se WHERE se.fulfillment_id=f.id
+        AND se.event_type IN ('delivery_exception_opened','delivery_exception_resolved') ORDER BY se.id DESC LIMIT 1) AS exception_event_id,
+      (SELECT COUNT(*) FROM order_delivery_exceptions de WHERE de.fulfillment_id=f.id AND de.status='open') AS open_exception_count
     FROM order_fulfillments f JOIN orders o ON o.id=f.order_id
     LEFT JOIN order_delivery_quote_fulfillments qf ON qf.fulfillment_id=f.id
     LEFT JOIN order_delivery_quotes q ON q.id=qf.quote_id
     LEFT JOIN order_fulfillment_eta e ON e.fulfillment_id=f.id
-    WHERE f.id=? AND f.farmer_user_id=?`, [fulfillmentId, farmerId]);
+    WHERE f.id=? AND f.responsible_farmer_user_id=?`, [fulfillmentId, farmerId]);
 }
 
 async function recordFulfillmentStatus(db, { fulfillment, order, nextStatus, actorUserId, actorRole, eventKey, now, details = {} }) {
@@ -385,7 +540,7 @@ async function recordFulfillmentStatus(db, { fulfillment, order, nextStatus, act
     fromStatus: fulfillment.status,
     toStatus: nextStatus,
     details,
-    recipients: [order.user_id, fulfillment.farmer_user_id],
+    recipients: [order.user_id, fulfillment.responsible_farmer_user_id],
     now,
   });
   if (nextStatus === "delivered") {
@@ -400,13 +555,13 @@ async function recordFulfillmentStatus(db, { fulfillment, order, nextStatus, act
 async function decideCancellation(db, { requestId, actorUserId, actorRole, farmerId = null, decision, reason }) {
   return transaction(db, async () => {
     const row = await get(db, `SELECT c.id,c.order_id,c.fulfillment_id,c.customer_user_id,c.reason,
-        c.status AS cancellation_status,f.status AS fulfillment_status,f.farmer_user_id,
+        c.status AS cancellation_status,f.status AS fulfillment_status,f.responsible_farmer_user_id,
         f.items_snapshot_json,f.stock_restored_at,o.payment_status,o.user_id AS order_user_id,o.currency
       FROM order_cancellation_requests c
       JOIN order_fulfillments f ON f.id=c.fulfillment_id
       JOIN orders o ON o.id=c.order_id
       WHERE c.id=?`, [requestId]);
-    if (!row || (farmerId !== null && Number(row.farmer_user_id) !== Number(farmerId))) return { notFound: true };
+    if (!row || (farmerId !== null && Number(row.responsible_farmer_user_id) !== Number(farmerId))) return { notFound: true };
     if (row.cancellation_status !== "pending") return { request: row, replayed: true };
     if (!["approved", "rejected"].includes(decision)) return { invalid: true };
     if (decision === "approved" && !["confirmed", "processing", "packed"].includes(row.fulfillment_status)) {
@@ -435,7 +590,7 @@ async function decideCancellation(db, { requestId, actorUserId, actorRole, farme
         order_id: row.order_id,
         items_snapshot_json: row.items_snapshot_json,
       }, stamp);
-      const fulfillment = { id: row.fulfillment_id, order_id: row.order_id, farmer_user_id: row.farmer_user_id, items_snapshot_json: row.items_snapshot_json };
+      const fulfillment = { id: row.fulfillment_id, order_id: row.order_id, responsible_farmer_user_id: row.responsible_farmer_user_id, items_snapshot_json: row.items_snapshot_json };
       const order = { id: row.order_id, user_id: row.order_user_id, payment_status: row.payment_status, currency: row.currency };
       const alreadyRequested = await get(db, `SELECT COALESCE(SUM(amount_minor),0) AS amount
         FROM order_refund_requests WHERE fulfillment_id=?
@@ -463,7 +618,7 @@ async function decideCancellation(db, { requestId, actorUserId, actorRole, farme
         eventType: "cancellation_approved",
         fromStatus: row.fulfillment_status,
         toStatus: "cancelled",
-        recipients: [row.order_user_id, row.farmer_user_id],
+        recipients: [row.order_user_id, row.responsible_farmer_user_id],
         now: stamp,
       });
       return { request: await get(db, "SELECT * FROM order_cancellation_requests WHERE id=?", [requestId]), refund };
@@ -477,7 +632,7 @@ async function decideCancellation(db, { requestId, actorUserId, actorRole, farme
       eventType: "cancellation_rejected",
       fromStatus: row.fulfillment_status,
       toStatus: row.fulfillment_status,
-      recipients: [row.order_user_id, row.farmer_user_id],
+      recipients: [row.order_user_id, row.responsible_farmer_user_id],
       now: stamp,
     });
     return { request: await get(db, "SELECT * FROM order_cancellation_requests WHERE id=?", [requestId]) };
@@ -501,7 +656,7 @@ async function updateFulfillmentEta(db, {
   fulfillmentId, farmerUserId = null, actorUserId, actorRole, window, now = new Date(),
 } = {}) {
   return transaction(db, async () => {
-    const ownerPredicate = farmerUserId === null ? "" : " AND f.farmer_user_id=?";
+    const ownerPredicate = farmerUserId === null ? "" : " AND f.responsible_farmer_user_id=?";
     const params = farmerUserId === null ? [fulfillmentId] : [fulfillmentId, farmerUserId];
     const fulfillment = await get(db, `SELECT f.*,o.user_id,o.payment_status FROM order_fulfillments f
       JOIN orders o ON o.id=f.order_id WHERE f.id=?${ownerPredicate}`, params);
@@ -530,7 +685,7 @@ async function updateFulfillmentEta(db, {
       actorRole,
       eventType: "delivery_eta_updated",
       details: { earliestAt: window.earliestAt, latestAt: window.latestAt, approximate: true, reason: window.reason },
-      recipients: [fulfillment.user_id, fulfillment.farmer_user_id],
+      recipients: [fulfillment.user_id, fulfillment.responsible_farmer_user_id],
       now: stamp,
     });
     return { estimate: await get(db, "SELECT * FROM order_fulfillment_eta WHERE fulfillment_id=?", [fulfillmentId]) };
@@ -556,15 +711,34 @@ function createFarmerOrderRouter({ db, auth }) {
           f.accepted_at,f.dispatched_at,f.delivered_at,f.created_at AS fulfillment_created_at,
           f.updated_at AS fulfillment_updated_at,o.id AS order_id,o.status AS order_status,
           o.payment_status,o.created_at AS order_created_at,o.paid_at,o.address,
+      o.order_address_ciphertext,o.order_address_nonce,o.order_address_authentication_tag,
+      o.order_address_format_version,o.order_address_key_version,
           q.selected_method AS delivery_method,q.coverage_result AS delivery_coverage,
           q.pickup_payload_ciphertext,q.pickup_payload_nonce,q.pickup_payload_tag,q.key_version,
-          q.distance_meters_rounded,e.earliest_at AS eta_earliest_at,e.latest_at AS eta_latest_at,
-          e.updated_at AS eta_updated_at
+          q.distance_meters_rounded,q.quoted_at AS eta_quoted_at,q.model_version AS eta_model_version,
+      e.earliest_at AS eta_earliest_at,e.latest_at AS eta_latest_at,
+      e.updated_by_role AS eta_updated_by_role,e.updated_at AS eta_updated_at,
+      (SELECT se.id FROM order_status_events se WHERE se.fulfillment_id=f.id
+        AND se.event_type IN ('delivery_eta_published','delivery_eta_updated') ORDER BY se.id DESC LIMIT 1) AS eta_event_id,
+      (SELECT se.created_at FROM order_status_events se WHERE se.fulfillment_id=f.id
+        AND se.event_type IN ('farmer_accepted','processing_started','packed','dispatched','in_transit','out_for_delivery','delivered') ORDER BY se.id DESC LIMIT 1) AS progress_at,
+      (SELECT se.id FROM order_status_events se WHERE se.fulfillment_id=f.id
+        AND se.event_type IN ('farmer_accepted','processing_started','packed','dispatched','in_transit','out_for_delivery','delivered') ORDER BY se.id DESC LIMIT 1) AS progress_event_id,
+      COALESCE((SELECT se.created_at FROM order_status_events se WHERE se.fulfillment_id=f.id
+        AND se.event_type IN ('fulfillment_reassigned','fulfillment_assigned') ORDER BY se.id DESC LIMIT 1),
+        (SELECT MAX(re.created_at) FROM order_fulfillment_responsibility_events re WHERE re.fulfillment_id=f.id)) AS responsibility_changed_at,
+      (SELECT se.id FROM order_status_events se WHERE se.fulfillment_id=f.id
+        AND se.event_type IN ('fulfillment_reassigned','fulfillment_assigned') ORDER BY se.id DESC LIMIT 1) AS responsibility_event_id,
+      (SELECT se.created_at FROM order_status_events se WHERE se.fulfillment_id=f.id
+        AND se.event_type IN ('delivery_exception_opened','delivery_exception_resolved') ORDER BY se.id DESC LIMIT 1) AS exception_at,
+      (SELECT se.id FROM order_status_events se WHERE se.fulfillment_id=f.id
+        AND se.event_type IN ('delivery_exception_opened','delivery_exception_resolved') ORDER BY se.id DESC LIMIT 1) AS exception_event_id,
+      (SELECT COUNT(*) FROM order_delivery_exceptions de WHERE de.fulfillment_id=f.id AND de.status='open') AS open_exception_count
         FROM order_fulfillments f JOIN orders o ON o.id=f.order_id
         LEFT JOIN order_delivery_quote_fulfillments qf ON qf.fulfillment_id=f.id
         LEFT JOIN order_delivery_quotes q ON q.id=qf.quote_id
         LEFT JOIN order_fulfillment_eta e ON e.fulfillment_id=f.id
-        WHERE f.farmer_user_id=? AND (?='all' OR f.status=?) AND (?='' OR date(o.created_at)>=date(?))
+        WHERE f.responsible_farmer_user_id=? AND (?='all' OR f.status=?) AND (?='' OR date(o.created_at)>=date(?))
           AND (?='' OR date(o.created_at)<=date(?))
         ORDER BY f.updated_at DESC,f.id DESC LIMIT 100`,
       [req.user.id, status, status, from, from, to, to]);
@@ -621,7 +795,7 @@ function createFarmerOrderRouter({ db, auth }) {
     if (!id || !onlyKeys(req.body, [])) return res.status(400).json({ error: "Invalid fulfillment request" });
     try {
       const result = await transaction(db, async () => {
-        const fulfillment = await get(db, "SELECT * FROM order_fulfillments WHERE id=? AND farmer_user_id=?", [id, req.user.id]);
+        const fulfillment = await get(db, "SELECT * FROM order_fulfillments WHERE id=? AND responsible_farmer_user_id=?", [id, req.user.id]);
         if (!fulfillment) return { notFound: true };
         const order = await get(db, "SELECT * FROM orders WHERE id=?", [fulfillment.order_id]);
         if (order.payment_status !== PAYMENT_STATUS.PAID) return { conflict: "Verified payment is required before accepting fulfillment" };
@@ -658,7 +832,7 @@ function createFarmerOrderRouter({ db, auth }) {
     if (!id || reason === undefined || !onlyKeys(req.body, ["reason"])) return res.status(400).json({ error: "Provide an optional reason of at most 500 characters" });
     try {
       const outcome = await transaction(db, async () => {
-        const fulfillment = await get(db, "SELECT * FROM order_fulfillments WHERE id=? AND farmer_user_id=?", [id, req.user.id]);
+        const fulfillment = await get(db, "SELECT * FROM order_fulfillments WHERE id=? AND responsible_farmer_user_id=?", [id, req.user.id]);
         if (!fulfillment) return { notFound: true };
         const order = await get(db, "SELECT * FROM orders WHERE id=?", [fulfillment.order_id]);
         if (fulfillment.status === "rejected") return { fulfillment, replayed: true };
@@ -719,7 +893,7 @@ function createFarmerOrderRouter({ db, auth }) {
     if (["cancelled", "rejected", "confirmed"].includes(nextStatus)) return res.status(400).json({ error: "Use the dedicated fulfillment action for this status" });
     try {
       const outcome = await transaction(db, async () => {
-        const fulfillment = await get(db, "SELECT * FROM order_fulfillments WHERE id=? AND farmer_user_id=?", [id, req.user.id]);
+        const fulfillment = await get(db, "SELECT * FROM order_fulfillments WHERE id=? AND responsible_farmer_user_id=?", [id, req.user.id]);
         if (!fulfillment) return { notFound: true };
         const order = await get(db, "SELECT * FROM orders WHERE id=?", [fulfillment.order_id]);
         if (order.payment_status !== PAYMENT_STATUS.PAID) return { conflict: "Verified payment is required before fulfillment updates" };
@@ -780,9 +954,11 @@ function createAdminOrderWorkflowRouter({ db, auth }) {
         all(db, `SELECT f.id AS fulfillment_id,f.status AS fulfillment_status,f.ownership_status,f.items_snapshot_json,
           f.accepted_at,f.dispatched_at,f.delivered_at,f.created_at AS fulfillment_created_at,
           f.updated_at AS fulfillment_updated_at,o.id AS order_id,o.status AS order_status,
-          o.payment_status,o.created_at AS order_created_at,o.paid_at,o.address
+          o.payment_status,o.created_at AS order_created_at,o.paid_at,o.address,
+          o.order_address_ciphertext,o.order_address_nonce,o.order_address_authentication_tag,
+          o.order_address_format_version,o.order_address_key_version
         FROM order_fulfillments f JOIN orders o ON o.id=f.order_id
-        WHERE f.farmer_user_id IS NULL AND (?='all' OR f.status=?)
+        WHERE f.farmer_user_id IS NULL AND f.responsible_farmer_user_id IS NULL AND (?='all' OR f.status=?)
         ORDER BY f.updated_at DESC,f.id DESC LIMIT 100`, [status, status]),
         all(db, `SELECT u.id,u.name,COALESCE(NULLIF(a.farm_name,''),u.name) AS farm_name
           FROM users u JOIN farmer_applications a ON a.user_id=u.id
@@ -795,37 +971,134 @@ function createAdminOrderWorkflowRouter({ db, auth }) {
     }
   });
 
-  router.patch("/fulfillments/:id/assignment", writeLimit, async (req, res) => {
+  router.get("/fulfillments/reassignable", async (_req, res) => {
+    try {
+      const rows = await all(db, `SELECT f.id,f.order_id,f.status,f.responsible_farmer_user_id,
+          o.payment_status,o.address,o.order_address_ciphertext,o.order_address_nonce,
+          o.order_address_authentication_tag,o.order_address_format_version,o.order_address_key_version,
+          current.name AS responsible_name,COALESCE(NULLIF(current_app.farm_name,''),current.name) AS responsible_farm_name
+        FROM order_fulfillments f JOIN orders o ON o.id=f.order_id
+        JOIN users current ON current.id=f.responsible_farmer_user_id
+        LEFT JOIN farmer_applications current_app ON current_app.user_id=current.id
+        JOIN order_delivery_quote_fulfillments qf ON qf.fulfillment_id=f.id
+        JOIN order_delivery_quotes q ON q.id=qf.quote_id AND q.selected_method='delivery'
+        WHERE f.responsible_farmer_user_id IS NOT NULL AND o.payment_status='paid'
+          AND f.status IN ('confirmed','processing','packed','dispatched','in_transit','out_for_delivery')
+        ORDER BY f.updated_at DESC,f.id DESC LIMIT 100`);
+      const fulfillments = [];
+      for (const row of rows) {
+        const context = await deliveryReassignmentContext(db, row.id);
+        if (!context.row) continue;
+        const farmers = await all(db, `SELECT u.id,COALESCE(NULLIF(a.farm_name,''),u.name) AS farm_name
+          FROM users u JOIN farmer_applications a ON a.user_id=u.id
+          JOIN farmer_delivery_profiles p ON p.farmer_user_id=u.id
+          JOIN farmer_delivery_pincodes fp ON fp.farmer_user_id=u.id AND fp.pin_code=?
+          WHERE u.role='farmer' AND u.status='active' AND a.status='approved' AND p.configured=1
+            AND p.delivery_enabled=1 AND p.coverage_mode='pincode' AND p.delivery_location_consent=1 AND u.id<>?
+          ORDER BY farm_name,u.id`, [context.destinationPin, row.responsible_farmer_user_id]);
+        fulfillments.push({
+          fulfillmentId: Number(row.id), orderId: Number(row.order_id), status: row.status,
+          currentResponsibleFarmerUserId: Number(row.responsible_farmer_user_id),
+          currentResponsibleFarmName: row.responsible_farm_name || row.responsible_name,
+          eligibleFarmers: farmers.map((farmer) => ({ id: Number(farmer.id), farmName: farmer.farm_name })),
+        });
+      }
+      return res.json({ fulfillments });
+    } catch {
+      return res.status(500).json({ error: "Unable to load eligible delivery reassignments" });
+    }
+  });
+
+  router.patch("/fulfillments/:id/responsibility", writeLimit, requireCsrf(db), async (req, res) => {
     const id = validId(req.params.id);
     const farmerUserId = validId(String(req.body?.farmerUserId ?? ""));
-    const reason = optionalReason(req.body?.reason);
-    if (!id || !farmerUserId || typeof reason !== "string" || reason.length < 4
+    const expectedCurrentFarmerUserId = validId(String(req.body?.expectedCurrentFarmerUserId ?? ""));
+    const reason = meaningfulAssignmentReason(req.body?.reason);
+    if (!id || !farmerUserId || !expectedCurrentFarmerUserId || !reason
+      || !onlyKeys(req.body, ["farmerUserId", "expectedCurrentFarmerUserId", "reason"])) {
+      return res.status(400).json({ error: "Choose an eligible farmer and provide a meaningful reassignment reason" });
+    }
+    if (farmerUserId === expectedCurrentFarmerUserId) return res.status(400).json({ error: "Choose a different responsible farmer" });
+    try {
+      const result = await transaction(db, async () => {
+        const context = await deliveryReassignmentContext(db, id);
+        if (context.notFound) return context;
+        if (context.conflict) return context;
+        const fulfillment = context.row;
+        if (!fulfillment.responsible_farmer_user_id) return { conflict: "The fulfillment has no current responsible farmer" };
+        if (Number(fulfillment.responsible_farmer_user_id) !== expectedCurrentFarmerUserId) {
+          return { conflict: "The responsible farmer changed; reload and try again" };
+        }
+        const target = await eligibleDeliveryFarmer(db, farmerUserId, context.destinationPin);
+        if (!target) return { invalidFarmer: true };
+        const stamp = safeTimestamp();
+        const updated = await run(db, `UPDATE order_fulfillments SET responsible_farmer_user_id=?,updated_at=?
+          WHERE id=? AND responsible_farmer_user_id=? AND status=?`,
+        [farmerUserId, stamp, id, expectedCurrentFarmerUserId, fulfillment.status]);
+        if (updated.changes !== 1) return { conflict: "The fulfillment changed; reload and try again" };
+        const audit = await run(db, `INSERT INTO order_fulfillment_responsibility_events
+          (fulfillment_id,order_id,from_responsible_farmer_user_id,to_responsible_farmer_user_id,actor_user_id,reason,created_at)
+          VALUES(?,?,?,?,?,?,?)`,
+        [id, fulfillment.order_id, expectedCurrentFarmerUserId, farmerUserId, req.user.id, reason, stamp]);
+        await recordOrderEvent(db, {
+          eventKey: `fulfillment:${id}:responsibility:${audit.lastID}`,
+          orderId: fulfillment.order_id,
+          fulfillmentId: id,
+          actorUserId: req.user.id,
+          actorRole: "admin",
+          eventType: "fulfillment_reassigned",
+          fromStatus: fulfillment.status,
+          toStatus: fulfillment.status,
+          details: { assignmentId: audit.lastID },
+          recipients: [fulfillment.user_id, farmerUserId],
+          now: stamp,
+        });
+        return { event: await get(db, "SELECT id,fulfillment_id,order_id,from_responsible_farmer_user_id,to_responsible_farmer_user_id,actor_user_id,reason,created_at FROM order_fulfillment_responsibility_events WHERE id=?", [audit.lastID]) };
+      });
+      if (result.notFound) return res.status(404).json({ error: "Fulfillment not found" });
+      if (result.conflict) return res.status(409).json({ error: result.conflict });
+      if (result.invalidFarmer) return res.status(400).json({ error: "Target farmer is not active, approved, delivery-enabled, and PIN-covered for this destination" });
+      return res.status(201).json({ reassignment: result.event });
+    } catch {
+      return res.status(500).json({ error: "Unable to reassign delivery responsibility" });
+    }
+  });
+
+  router.patch("/fulfillments/:id/assignment", writeLimit, requireCsrf(db), async (req, res) => {
+    const id = validId(req.params.id);
+    const farmerUserId = validId(String(req.body?.farmerUserId ?? ""));
+    const reason = meaningfulAssignmentReason(req.body?.reason);
+    if (!id || !farmerUserId || !reason
       || !onlyKeys(req.body, ["farmerUserId", "reason"])) {
-      return res.status(400).json({ error: "Choose an approved farmer and provide an assignment reason" });
+      return res.status(400).json({ error: "Choose an eligible farmer and provide a meaningful assignment reason" });
     }
     try {
       const result = await transaction(db, async () => {
         const fulfillment = await get(db, `SELECT * FROM order_fulfillments
-          WHERE id=? AND farmer_user_id IS NULL AND ownership_status='legacy_unassigned'`, [id]);
+          WHERE id=? AND farmer_user_id IS NULL AND responsible_farmer_user_id IS NULL
+            AND ownership_status='legacy_unassigned'`, [id]);
         if (!fulfillment) return { notFound: true };
         if (!["confirmed", "processing", "packed", "dispatched", "in_transit", "out_for_delivery"].includes(fulfillment.status)) {
           return { conflict: "Only an active ambiguous fulfillment can be assigned" };
         }
-        const farmer = await get(db, `SELECT u.id FROM users u
-          JOIN farmer_applications a ON a.user_id=u.id
-          WHERE u.id=? AND u.role='farmer' AND u.status='active' AND a.status='approved'`, [farmerUserId]);
+        const context = await deliveryReassignmentContext(db, id);
+        if (context.conflict) return context;
+        const farmer = await eligibleDeliveryFarmer(db, farmerUserId, context.destinationPin);
         if (!farmer) return { invalidFarmer: true };
         const order = await get(db, "SELECT user_id FROM orders WHERE id=?", [fulfillment.order_id]);
         const stamp = safeTimestamp();
         const update = await run(db, `UPDATE order_fulfillments
-          SET farmer_user_id=?,ownership_status='admin_assigned',updated_at=?
-          WHERE id=? AND farmer_user_id IS NULL AND ownership_status='legacy_unassigned'`,
+          SET responsible_farmer_user_id=?,ownership_status='admin_assigned',updated_at=?
+          WHERE id=? AND farmer_user_id IS NULL AND responsible_farmer_user_id IS NULL AND ownership_status='legacy_unassigned'`,
         [farmerUserId, stamp, id]);
         if (update.changes !== 1) return { conflict: "The fulfillment changed; reload and try again" };
         const audit = await run(db, `INSERT INTO order_fulfillment_assignment_events
           (fulfillment_id,order_id,from_farmer_user_id,to_farmer_user_id,actor_user_id,reason,created_at)
           VALUES(?,?,NULL,?,?,?,?)`,
         [id, fulfillment.order_id, farmerUserId, req.user.id, reason, stamp]);
+        await run(db, `INSERT INTO order_fulfillment_responsibility_events
+          (fulfillment_id,order_id,from_responsible_farmer_user_id,to_responsible_farmer_user_id,actor_user_id,reason,created_at)
+          VALUES(?,?,NULL,?,?,?,?)`, [id, fulfillment.order_id, farmerUserId, req.user.id, reason, stamp]);
         await recordOrderEvent(db, {
           eventKey: `fulfillment:${id}:admin-assigned`,
           orderId: fulfillment.order_id,
@@ -842,7 +1115,7 @@ function createAdminOrderWorkflowRouter({ db, auth }) {
         return { assignment: await get(db, "SELECT * FROM order_fulfillment_assignment_events WHERE id=?", [audit.lastID]) };
       });
       if (result.notFound) return res.status(404).json({ error: "Ambiguous fulfillment not found" });
-      if (result.invalidFarmer) return res.status(400).json({ error: "Farmer must be active with an approved application" });
+      if (result.invalidFarmer) return res.status(400).json({ error: "Target farmer is not active, approved, delivery-enabled, and PIN-covered for this destination" });
       if (result.conflict) return res.status(409).json({ error: result.conflict });
       return res.status(201).json({ assignment: result.assignment });
     } catch {
@@ -860,7 +1133,7 @@ function createAdminOrderWorkflowRouter({ db, auth }) {
     }
     try {
       const outcome = await transaction(db, async () => {
-        const fulfillment = await get(db, "SELECT * FROM order_fulfillments WHERE id=? AND farmer_user_id IS NULL", [id]);
+        const fulfillment = await get(db, "SELECT * FROM order_fulfillments WHERE id=? AND farmer_user_id IS NULL AND responsible_farmer_user_id IS NULL", [id]);
         if (!fulfillment) return { notFound: true };
         const order = await get(db, "SELECT * FROM orders WHERE id=?", [fulfillment.order_id]);
         if (order.payment_status !== PAYMENT_STATUS.PAID) return { conflict: "Verified payment is required before fulfillment updates" };
@@ -897,7 +1170,7 @@ function createAdminOrderWorkflowRouter({ db, auth }) {
     if (!["pending", "approved", "rejected", "all"].includes(status)) return res.status(400).json({ error: "Invalid cancellation status" });
     try {
       const rows = await all(db, `SELECT c.id,c.order_id,c.fulfillment_id,c.customer_user_id,c.reason,c.status,
-          c.decision_reason,c.decided_by_role,c.created_at,c.decided_at,f.farmer_user_id,f.status AS fulfillment_status
+          c.decision_reason,c.decided_by_role,c.created_at,c.decided_at,f.responsible_farmer_user_id AS farmer_user_id,f.status AS fulfillment_status
         FROM order_cancellation_requests c JOIN order_fulfillments f ON f.id=c.fulfillment_id
         WHERE (?='all' OR c.status=?) ORDER BY c.created_at DESC,c.id DESC LIMIT 100`, [status, status]);
       return res.json({ requests: rows });
@@ -967,7 +1240,7 @@ function createAdminOrderWorkflowRouter({ db, auth }) {
           VALUES(?,?,?,'admin',?,?,?,?)`,
         [`refund:${id}:${status}`, id, req.user.id, request.status, status, reason, stamp]);
         const order = await get(db, "SELECT user_id FROM orders WHERE id=?", [request.order_id]);
-        const fulfillment = await get(db, "SELECT farmer_user_id FROM order_fulfillments WHERE id=?", [request.fulfillment_id]);
+        const fulfillment = await get(db, "SELECT responsible_farmer_user_id FROM order_fulfillments WHERE id=?", [request.fulfillment_id]);
         const eventType = status === "approved" ? "refund_approved"
           : status === "rejected" ? "refund_rejected"
             : status === "failed" ? "refund_failed"
@@ -982,7 +1255,7 @@ function createAdminOrderWorkflowRouter({ db, auth }) {
           fromStatus: request.status,
           toStatus: status,
           details: reason ? { reason } : {},
-          recipients: [order?.user_id, fulfillment?.farmer_user_id],
+          recipients: [order?.user_id, fulfillment?.responsible_farmer_user_id],
           now: stamp,
         });
         return { request: await get(db, "SELECT * FROM order_refund_requests WHERE id=?", [id]) };
@@ -996,26 +1269,28 @@ function createAdminOrderWorkflowRouter({ db, auth }) {
   });
 
   router.get("/delivery-exceptions", async (req, res) => {
-    const status = req.query.status || "open";
-    if (!["open", "resolved", "all"].includes(status)) return res.status(400).json({ error: "Invalid delivery exception status" });
+    const filters = parseExceptionQuery(req.query);
+    if (filters.error) return res.status(400).json({ error: filters.error });
     try {
-      const rows = await all(db, `SELECT x.id,x.order_id,x.fulfillment_id,x.status,x.reason,x.resolution,
-          x.opened_by_user_id,x.resolved_by_user_id,x.created_at,x.updated_at,x.resolved_at,
-          f.farmer_user_id,f.status AS fulfillment_status,o.payment_status,o.address,
-          q.selected_method,q.coverage_result,q.distance_meters_rounded,e.earliest_at,e.latest_at
-        FROM order_delivery_exceptions x JOIN order_fulfillments f ON f.id=x.fulfillment_id
-        JOIN orders o ON o.id=x.order_id
-        LEFT JOIN order_delivery_quote_fulfillments qf ON qf.fulfillment_id=f.id
-        LEFT JOIN order_delivery_quotes q ON q.id=qf.quote_id
-        LEFT JOIN order_fulfillment_eta e ON e.fulfillment_id=f.id
-        WHERE (?='all' OR x.status=?) ORDER BY x.created_at DESC,x.id DESC LIMIT 100`, [status, status]);
-      return res.json({ exceptions: rows.map((row) => ({ ...row, address: parseJson(row.address, {}) })) });
+      return res.json(await listDeliveryExceptions(db, filters));
     } catch {
       return res.status(500).json({ error: "Unable to load delivery exceptions" });
     }
   });
 
-  router.post("/fulfillments/:id/delivery-exceptions", writeLimit, async (req, res) => {
+  router.get("/delivery-exceptions/:id", async (req, res) => {
+    const id = validId(req.params.id);
+    if (!id) return res.status(400).json({ error: "Invalid delivery exception ID" });
+    try {
+      const detail = await loadDeliveryExceptionDetail(db, id);
+      if (!detail) return res.status(404).json({ error: "Delivery exception not found" });
+      return res.json(detail);
+    } catch {
+      return res.status(500).json({ error: "Unable to load delivery exception" });
+    }
+  });
+
+  router.post("/fulfillments/:id/delivery-exceptions", writeLimit, requireCsrf(db), async (req, res) => {
     const fulfillmentId = validId(req.params.id);
     const reason = typeof req.body?.reason === "string" ? req.body.reason.trim() : "";
     if (!fulfillmentId || reason.length < 4 || reason.length > 500 || !onlyKeys(req.body, ["reason"])) {
@@ -1023,25 +1298,40 @@ function createAdminOrderWorkflowRouter({ db, auth }) {
     }
     try {
       const outcome = await transaction(db, async () => {
-        const row = await get(db, `SELECT f.id,f.order_id,f.farmer_user_id,o.user_id,o.payment_status
+        const row = await get(db, `SELECT f.id,f.order_id,f.responsible_farmer_user_id,o.user_id,o.payment_status
           FROM order_fulfillments f JOIN orders o ON o.id=f.order_id WHERE f.id=?`, [fulfillmentId]);
         if (!row) return { notFound: true };
         if (row.payment_status !== PAYMENT_STATUS.PAID) return { conflict: "Verified payment is required before delivery exceptions can be opened" };
         const existing = await get(db, "SELECT * FROM order_delivery_exceptions WHERE fulfillment_id=? AND status='open' ORDER BY id DESC LIMIT 1", [fulfillmentId]);
-        if (existing) return existing.reason === reason ? { exception: existing, replayed: true } : { conflict: "An open delivery exception already exists" };
+        if (existing) {
+          if (existing.reason !== reason) return { conflict: "An open delivery exception already exists" };
+          await appendExceptionEvent(db, {
+            exceptionId: existing.id, orderId: existing.order_id, fulfillmentId: existing.fulfillment_id,
+            eventKey: exceptionEventKey(existing.id, 1, "opened"), action: "opened", lifecycleCycle: 1,
+            fromState: null, toState: "open", actorUserId: existing.opened_by_user_id, note: existing.reason,
+            now: existing.created_at,
+          });
+          return { exception: existing, replayed: true };
+        }
         const stamp = safeTimestamp();
         const inserted = await run(db, `INSERT INTO order_delivery_exceptions
-          (order_id,fulfillment_id,reason,opened_by_user_id,created_at,updated_at)
-          VALUES(?,?,?,?,?,?)`, [row.order_id, fulfillmentId, reason, req.user.id, stamp, stamp]);
+          (order_id,fulfillment_id,reason,opened_by_user_id,created_at,updated_at,lifecycle_cycle)
+          VALUES(?,?,?,?,?,?,1)`, [row.order_id, fulfillmentId, reason, req.user.id, stamp, stamp]);
+        const openedKey = exceptionEventKey(inserted.lastID, 1, "opened");
+        await appendExceptionEvent(db, {
+          exceptionId: inserted.lastID, orderId: row.order_id, fulfillmentId,
+          eventKey: openedKey, action: "opened", lifecycleCycle: 1,
+          fromState: null, toState: "open", actorUserId: req.user.id, note: reason, now: stamp,
+        });
         await recordOrderEvent(db, {
-          eventKey: `delivery-exception:${inserted.lastID}:opened`,
+          eventKey: openedKey,
           orderId: row.order_id,
           fulfillmentId,
           actorUserId: req.user.id,
           actorRole: "admin",
           eventType: "delivery_exception_opened",
           details: { exceptionId: inserted.lastID, reason },
-          recipients: [row.user_id, row.farmer_user_id],
+          recipients: [row.user_id, row.responsible_farmer_user_id],
           now: stamp,
         });
         return { exception: await get(db, "SELECT * FROM order_delivery_exceptions WHERE id=?", [inserted.lastID]) };
@@ -1049,46 +1339,193 @@ function createAdminOrderWorkflowRouter({ db, auth }) {
       if (outcome.notFound) return res.status(404).json({ error: "Fulfillment not found" });
       if (outcome.conflict) return res.status(409).json({ error: outcome.conflict });
       return res.status(outcome.replayed ? 200 : 201).json({ exception: outcome.exception, replayed: Boolean(outcome.replayed) });
-    } catch {
+    } catch (error) {
+      if (error?.code === "IDEMPOTENCY_KEY_REUSED") {
+        return res.status(409).json({ error: "This idempotency key was already used with different content" });
+      }
       return res.status(500).json({ error: "Unable to open delivery exception" });
     }
   });
 
-  router.patch("/delivery-exceptions/:id/resolve", writeLimit, async (req, res) => {
+  router.post("/delivery-exceptions/:id/acknowledge", writeLimit, requireCsrf(db), async (req, res) => {
     const id = validId(req.params.id);
-    const resolution = typeof req.body?.resolution === "string" ? req.body.resolution.trim() : "";
-    if (!id || resolution.length < 4 || resolution.length > 500 || !onlyKeys(req.body, ["resolution"])) {
-      return res.status(400).json({ error: "Provide a clear delivery exception resolution" });
+    const note = optionalExceptionNote(req.body?.note);
+    if (!id || note === undefined || !onlyKeys(req.body, ["note"])) {
+      return res.status(400).json({ error: "Provide a valid acknowledgement note" });
     }
     try {
       const outcome = await transaction(db, async () => {
         const exception = await get(db, "SELECT * FROM order_delivery_exceptions WHERE id=?", [id]);
         if (!exception) return { notFound: true };
-        if (exception.status === "resolved") return exception.resolution === resolution ? { exception, replayed: true } : { conflict: "The exception has already been resolved" };
-        const update = await run(db, `UPDATE order_delivery_exceptions SET status='resolved',resolution=?,
-          resolved_by_user_id=?,updated_at=?,resolved_at=? WHERE id=? AND status='open'`,
-        [resolution, req.user.id, safeTimestamp(), safeTimestamp(), id]);
+        if (exception.status !== "open") return { conflict: "Only an open delivery exception can be acknowledged" };
+        if (exception.acknowledged_at) return { exception, replayed: true };
+        const cycle = Number(exception.lifecycle_cycle || 1);
+        const stamp = safeTimestamp();
+        const update = await run(db, `UPDATE order_delivery_exceptions
+          SET acknowledged_at=?,acknowledged_by_user_id=?,updated_at=?
+          WHERE id=? AND status='open' AND acknowledged_at IS NULL`, [stamp, req.user.id, stamp, id]);
         if (update.changes !== 1) return { conflict: "The exception changed; reload and try again" };
-        const order = await get(db, "SELECT user_id FROM orders WHERE id=?", [exception.order_id]);
-        const fulfillment = await get(db, "SELECT farmer_user_id FROM order_fulfillments WHERE id=?", [exception.fulfillment_id]);
-        await recordOrderEvent(db, {
-          eventKey: `delivery-exception:${id}:resolved`,
-          orderId: exception.order_id,
-          fulfillmentId: exception.fulfillment_id,
-          actorUserId: req.user.id,
-          actorRole: "admin",
-          eventType: "delivery_exception_resolved",
-          details: { exceptionId: id, resolution },
-          recipients: [order?.user_id, fulfillment?.farmer_user_id],
-          now: safeTimestamp(),
+        await appendExceptionEvent(db, {
+          exceptionId: id, orderId: exception.order_id, fulfillmentId: exception.fulfillment_id,
+          eventKey: exceptionEventKey(id, cycle, "acknowledged"), action: "acknowledged", lifecycleCycle: cycle,
+          fromState: "open", toState: "acknowledged", actorUserId: req.user.id, note, now: stamp,
         });
         return { exception: await get(db, "SELECT * FROM order_delivery_exceptions WHERE id=?", [id]) };
       });
       if (outcome.notFound) return res.status(404).json({ error: "Delivery exception not found" });
       if (outcome.conflict) return res.status(409).json({ error: outcome.conflict });
       return res.json({ exception: outcome.exception, replayed: Boolean(outcome.replayed) });
-    } catch {
+    } catch (error) {
+      if (error?.code === "IDEMPOTENCY_KEY_REUSED") {
+        return res.status(409).json({ error: "This idempotency key was already used with different content" });
+      }
+      return res.status(500).json({ error: "Unable to acknowledge delivery exception" });
+    }
+  });
+
+  router.post("/delivery-exceptions/:id/notes", writeLimit, requireCsrf(db), async (req, res) => {
+    const id = validId(req.params.id);
+    const note = requiredExceptionNote(req.body?.note);
+    const requestId = validRequestId(req.body?.requestId);
+    if (!id || !note || requestId === undefined || !onlyKeys(req.body, ["note", "requestId"])) {
+      return res.status(400).json({ error: "Provide an investigation note" });
+    }
+    try {
+      const outcome = await transaction(db, async () => {
+        const exception = await get(db, "SELECT * FROM order_delivery_exceptions WHERE id=?", [id]);
+        if (!exception) return { notFound: true };
+        if (exception.status === "resolved") return { conflict: "Resolved exceptions cannot receive investigation notes; reopen it first" };
+        const cycle = Number(exception.lifecycle_cycle || 1);
+        const eventKey = exceptionEventKey(id, cycle, "note", requestId || randomUUID());
+        const inserted = await appendExceptionEvent(db, {
+          exceptionId: id, orderId: exception.order_id, fulfillmentId: exception.fulfillment_id,
+          eventKey, action: "note", lifecycleCycle: cycle, fromState: stateOf(exception), toState: stateOf(exception),
+          actorUserId: req.user.id, note,
+        });
+        return { exception: await get(db, "SELECT * FROM order_delivery_exceptions WHERE id=?", [id]), replayed: !inserted };
+      });
+      if (outcome.notFound) return res.status(404).json({ error: "Delivery exception not found" });
+      if (outcome.conflict) return res.status(409).json({ error: outcome.conflict });
+      return res.status(outcome.replayed ? 200 : 201).json({ exception: outcome.exception, replayed: Boolean(outcome.replayed) });
+    } catch (error) {
+      if (error?.code === "IDEMPOTENCY_KEY_REUSED") {
+        return res.status(409).json({ error: "This idempotency key was already used with different content" });
+      }
+      return res.status(500).json({ error: "Unable to record investigation note" });
+    }
+  });
+
+  router.patch("/delivery-exceptions/:id/resolve", writeLimit, requireCsrf(db), async (req, res) => {
+    const id = validId(req.params.id);
+    const resolution = typeof req.body?.resolution === "string" ? req.body.resolution.trim() : "";
+    const expectedState = req.body?.expectedState;
+    const expectedUpdatedAt = typeof req.body?.expectedUpdatedAt === "string" ? req.body.expectedUpdatedAt : null;
+    if (!id || resolution.length < 4 || resolution.length > 500
+      || (expectedState !== undefined && !["open", "acknowledged"].includes(expectedState))
+      || !onlyKeys(req.body, ["resolution", "expectedState", "expectedUpdatedAt"])) {
+      return res.status(400).json({ error: "Provide a clear delivery exception resolution" });
+    }
+    try {
+      const outcome = await transaction(db, async () => {
+        const exception = await get(db, "SELECT * FROM order_delivery_exceptions WHERE id=?", [id]);
+        if (!exception) return { notFound: true };
+        if (exception.status === "resolved") {
+          return exception.resolution === resolution ? { exception, replayed: true } : { conflict: "The exception has already been resolved" };
+        }
+        if (expectedState && stateOf(exception) !== expectedState) return { conflict: "The exception state changed; reload and try again" };
+        if (expectedUpdatedAt && exception.updated_at !== expectedUpdatedAt) return { conflict: "The exception changed; reload and try again" };
+        const cycle = Number(exception.lifecycle_cycle || 1);
+        const stamp = safeTimestamp();
+        const fromState = stateOf(exception);
+        const resolvedKey = exceptionEventKey(id, cycle, "resolved");
+        const update = await run(db, `UPDATE order_delivery_exceptions SET status='resolved',resolution=?,
+          resolved_by_user_id=?,updated_at=?,resolved_at=? WHERE id=? AND status='open'`,
+        [resolution, req.user.id, stamp, stamp, id]);
+        if (update.changes !== 1) return { conflict: "The exception changed; reload and try again" };
+        await appendExceptionEvent(db, {
+          exceptionId: id, orderId: exception.order_id, fulfillmentId: exception.fulfillment_id,
+          eventKey: resolvedKey, action: "resolved", lifecycleCycle: cycle,
+          fromState, toState: "resolved", actorUserId: req.user.id, note: resolution, now: stamp,
+        });
+        const order = await get(db, "SELECT user_id FROM orders WHERE id=?", [exception.order_id]);
+        const fulfillment = await get(db, "SELECT responsible_farmer_user_id FROM order_fulfillments WHERE id=?", [exception.fulfillment_id]);
+        await recordOrderEvent(db, {
+          eventKey: resolvedKey,
+          orderId: exception.order_id,
+          fulfillmentId: exception.fulfillment_id,
+          actorUserId: req.user.id,
+          actorRole: "admin",
+          eventType: "delivery_exception_resolved",
+          details: { exceptionId: id, resolution },
+          recipients: [order?.user_id, fulfillment?.responsible_farmer_user_id],
+          now: stamp,
+        });
+        return { exception: await get(db, "SELECT * FROM order_delivery_exceptions WHERE id=?", [id]) };
+      });
+      if (outcome.notFound) return res.status(404).json({ error: "Delivery exception not found" });
+      if (outcome.conflict) return res.status(409).json({ error: outcome.conflict });
+      return res.json({ exception: outcome.exception, replayed: Boolean(outcome.replayed) });
+    } catch (error) {
+      if (error?.code === "IDEMPOTENCY_KEY_REUSED" || error?.code === "ORDER_EVENT_KEY_CONFLICT") {
+        return res.status(409).json({ error: "This idempotency key was already used with different content" });
+      }
       return res.status(500).json({ error: "Unable to resolve delivery exception" });
+    }
+  });
+
+  router.post("/delivery-exceptions/:id/reopen", writeLimit, requireCsrf(db), async (req, res) => {
+    const id = validId(req.params.id);
+    const reason = meaningfulAssignmentReason(req.body?.reason);
+    if (!id || !reason || !onlyKeys(req.body, ["reason"])) {
+      return res.status(400).json({ error: "Provide a meaningful reason to reopen the delivery exception" });
+    }
+    try {
+      const outcome = await transaction(db, async () => {
+        const exception = await get(db, "SELECT * FROM order_delivery_exceptions WHERE id=?", [id]);
+        if (!exception) return { notFound: true };
+        if (exception.status !== "resolved") return { conflict: "Only a resolved delivery exception can be reopened" };
+        const order = await get(db, "SELECT user_id,payment_status FROM orders WHERE id=?", [exception.order_id]);
+        const fulfillment = await get(db, "SELECT id,status,responsible_farmer_user_id FROM order_fulfillments WHERE id=?", [exception.fulfillment_id]);
+        if (!order || !fulfillment) return { conflict: "The related order is no longer available" };
+        if (order.payment_status !== PAYMENT_STATUS.PAID || !ACTIVE_FULFILLMENT_STATUSES.includes(fulfillment.status)) {
+          return { conflict: "A completed or cancelled delivery fulfillment cannot be reopened" };
+        }
+        const nextCycle = Number(exception.lifecycle_cycle || 1) + 1;
+        const stamp = safeTimestamp();
+        const update = await run(db, `UPDATE order_delivery_exceptions
+          SET status='open',lifecycle_cycle=?,acknowledged_at=NULL,acknowledged_by_user_id=NULL,resolution=NULL,
+            resolved_by_user_id=NULL,resolved_at=NULL,updated_at=?
+          WHERE id=? AND status='resolved'`, [nextCycle, stamp, id]);
+        if (update.changes !== 1) return { conflict: "The exception changed; reload and try again" };
+        const eventKey = exceptionEventKey(id, nextCycle, "reopened");
+        await appendExceptionEvent(db, {
+          exceptionId: id, orderId: exception.order_id, fulfillmentId: exception.fulfillment_id,
+          eventKey, action: "reopened", lifecycleCycle: nextCycle, fromState: "resolved", toState: "open",
+          actorUserId: req.user.id, note: reason, now: stamp,
+        });
+        await recordOrderEvent(db, {
+          eventKey,
+          orderId: exception.order_id,
+          fulfillmentId: exception.fulfillment_id,
+          actorUserId: req.user.id,
+          actorRole: "admin",
+          eventType: "delivery_exception_reopened",
+          fromStatus: "resolved",
+          toStatus: "open",
+          details: { exceptionId: id, reason },
+          recipients: [order.user_id, fulfillment.responsible_farmer_user_id],
+          now: stamp,
+        });
+        return { exception: await get(db, "SELECT * FROM order_delivery_exceptions WHERE id=?", [id]) };
+      });
+      if (outcome.notFound) return res.status(404).json({ error: "Delivery exception not found" });
+      if (outcome.conflict) return res.status(409).json({ error: outcome.conflict });
+      return res.json({ exception: outcome.exception });
+    } catch (error) {
+      if (error?.code === "IDEMPOTENCY_KEY_REUSED" || error?.code === "ORDER_EVENT_KEY_CONFLICT") {
+        return res.status(409).json({ error: "This idempotency key was already used with different content" });
+      }
+      return res.status(500).json({ error: "Unable to reopen delivery exception" });
     }
   });
 

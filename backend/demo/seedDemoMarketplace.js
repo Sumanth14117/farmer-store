@@ -9,7 +9,7 @@ const fs = require("node:fs/promises");
 require("dotenv").config({ path: path.join(__dirname, "..", ".env") });
 const PS = require("../passwordService");
 const { normalizeProductSearchText } = require("../productSearch");
-const { encryptDeliveryPayload } = require("../deliveryLocationCrypto");
+const { encryptDeliveryPayload, decryptDeliveryPayload } = require("../deliveryLocationCrypto");
 
 const DEMO_EMAIL_DOMAIN = "demo.farmer-store.test";
 const OFFER_PREFIX = "demo-offer:";
@@ -152,21 +152,66 @@ async function seedDemoMarketplace({ database, uploads, apply = false, env = pro
           [farmer.farm, farmer.name, email, farmer.state, farmer.district, farmer.city, farmer.pincode, application.id]);
         }
 
-        const encrypted = encryptDeliveryPayload({
-          latitude: farmer.latitude,
-          longitude: farmer.longitude,
-          address: `${index + 1} Demo Farm Road, ${farmer.city}, ${farmer.state} ${farmer.pincode}`,
-        }, { env: { ...env, DELIVERY_LOCATION_ENCRYPTION_KEY: env.DELIVERY_LOCATION_ENCRYPTION_KEY }, purpose: "farmer-profile" });
-        await run(db, `INSERT INTO farmer_delivery_profiles
-          (farmer_user_id,configured,delivery_enabled,pickup_enabled,coverage_mode,service_radius_meters,
-           preparation_min_minutes,preparation_max_minutes,location_payload_ciphertext,location_payload_nonce,location_payload_tag,key_version,
-           delivery_location_consent,updated_at)
-          VALUES(?,1,1,1,'pincode',NULL,?,?,?,?,?,1,1,CURRENT_TIMESTAMP)
-          ON CONFLICT(farmer_user_id) DO UPDATE SET configured=1,delivery_enabled=1,pickup_enabled=1,coverage_mode='pincode',
-            preparation_min_minutes=excluded.preparation_min_minutes,preparation_max_minutes=excluded.preparation_max_minutes,
-            location_payload_ciphertext=excluded.location_payload_ciphertext,location_payload_nonce=excluded.location_payload_nonce,
-            location_payload_tag=excluded.location_payload_tag,key_version=1,delivery_location_consent=1,updated_at=CURRENT_TIMESTAMP`,
-        [user.id, 20 + index * 5, 75 + index * 8, encrypted.ciphertext, encrypted.nonce, encrypted.authenticationTag]);
+        const pickupAddress = typeof farmer.pickupAddress === "string" ? farmer.pickupAddress.trim() : "";
+        const pickupInstructions = typeof farmer.pickupInstructions === "string" ? farmer.pickupInstructions.trim() : "";
+        // Demo pickup is enabled only when the fixture explicitly defines both
+        // private pickup fields. Generic farm coordinates/address do not establish
+        // a customer-facing collection point or instructions.
+        const fixturePickupEnabled = Boolean(farmer.pickupEnabled && pickupAddress && pickupInstructions);
+        const existingProfile = await get(db, `SELECT pickup_enabled,location_payload_ciphertext,location_payload_nonce,
+          location_payload_tag,key_version FROM farmer_delivery_profiles WHERE farmer_user_id=?`, [user.id]);
+        let pickupEnabled = fixturePickupEnabled;
+        let preservedPickup = null;
+        let keepEncryptedPayload = false;
+        if (!fixturePickupEnabled && existingProfile) {
+          // A demo re-seed must not downgrade a farmer-approved pickup configuration.
+          // Keep the stored flag and retain the existing private pickup details.
+          pickupEnabled = Number(existingProfile.pickup_enabled) === 1;
+          if (existingProfile.location_payload_ciphertext) {
+            try {
+              const prior = decryptDeliveryPayload({
+                keyVersion: existingProfile.key_version,
+                nonce: existingProfile.location_payload_nonce,
+                ciphertext: existingProfile.location_payload_ciphertext,
+                authenticationTag: existingProfile.location_payload_tag,
+              }, { env, purpose: "farmer-profile" });
+              const priorAddress = typeof prior.pickupAddress === "string" ? prior.pickupAddress.trim() : "";
+              const priorInstructions = typeof prior.pickupInstructions === "string" ? prior.pickupInstructions.trim() : "";
+              if (priorAddress && priorInstructions) preservedPickup = { pickupAddress: priorAddress, pickupInstructions: priorInstructions };
+            } catch {
+              // The existing payload cannot be read with the current key. Leave the
+              // encrypted payload untouched instead of discarding possibly valid details.
+              keepEncryptedPayload = true;
+            }
+          }
+        }
+        const pickupPayload = fixturePickupEnabled
+          ? { pickupAddress, pickupInstructions }
+          : (preservedPickup || {});
+        if (keepEncryptedPayload) {
+          // Update only non-private demo fields; the encrypted profile and pickup flag
+          // stay exactly as the farmer configured them.
+          await run(db, `UPDATE farmer_delivery_profiles SET configured=1,delivery_enabled=1,coverage_mode='pincode',
+            preparation_min_minutes=?,preparation_max_minutes=?,delivery_location_consent=1,updated_at=CURRENT_TIMESTAMP
+            WHERE farmer_user_id=?`, [20 + index * 5, 75 + index * 8, user.id]);
+        } else {
+          const encrypted = encryptDeliveryPayload({
+            latitude: farmer.latitude,
+            longitude: farmer.longitude,
+            address: `${index + 1} Demo Farm Road, ${farmer.city}, ${farmer.state} ${farmer.pincode}`,
+            ...pickupPayload,
+          }, { env: { ...env, DELIVERY_LOCATION_ENCRYPTION_KEY: env.DELIVERY_LOCATION_ENCRYPTION_KEY }, purpose: "farmer-profile" });
+          await run(db, `INSERT INTO farmer_delivery_profiles
+            (farmer_user_id,configured,delivery_enabled,pickup_enabled,coverage_mode,service_radius_meters,
+             preparation_min_minutes,preparation_max_minutes,location_payload_ciphertext,location_payload_nonce,location_payload_tag,key_version,
+             delivery_location_consent,updated_at)
+            VALUES(?,1,1,?,'pincode',NULL,?,?,?,?,?,1,1,CURRENT_TIMESTAMP)
+            ON CONFLICT(farmer_user_id) DO UPDATE SET configured=1,delivery_enabled=1,pickup_enabled=excluded.pickup_enabled,coverage_mode='pincode',
+              preparation_min_minutes=excluded.preparation_min_minutes,preparation_max_minutes=excluded.preparation_max_minutes,
+              location_payload_ciphertext=excluded.location_payload_ciphertext,location_payload_nonce=excluded.location_payload_nonce,
+              location_payload_tag=excluded.location_payload_tag,key_version=1,delivery_location_consent=1,updated_at=CURRENT_TIMESTAMP`,
+          [user.id, pickupEnabled ? 1 : 0, 20 + index * 5, 75 + index * 8, encrypted.ciphertext, encrypted.nonce, encrypted.authenticationTag]);
+        }
         for (const pin of [farmer.pincode, "500001", "560001", "110001", "400001"]) {
           await run(db, "INSERT OR IGNORE INTO farmer_delivery_pincodes(farmer_user_id,pin_code) VALUES(?,?)", [user.id, pin]);
         }

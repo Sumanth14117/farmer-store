@@ -5,6 +5,7 @@ const { ACTIVE_CATEGORY_ANCESTRY_PREDICATE, PUBLIC_PRODUCT_PREDICATE } = require
 const { publicImageRightsPredicate } = require("./imageRights");
 const { PUBLIC_CARD_COLUMNS, PUBLIC_CARD_FROM, mapPublicProductCard } = require("./publicProductCard");
 const { comparisonUnitKey, comparisonUnitLabel, parseUnit, pricePerBaseUnit } = require("./units");
+const { decryptDeliveryPayload } = require("./deliveryLocationCrypto");
 
 // M5.2 read-only discovery and comparison endpoints. Both features use the same marketplace
 // visibility rules as the product catalogue: approved, available, in stock, not archived,
@@ -208,6 +209,27 @@ function isPurchasable(row) {
   return Number(row.available) === 1 && Number(row.quantity) > 0;
 }
 
+// Pickup is advertised only when the farmer enabled it and both private details are
+// usable. The encrypted profile is the only source of truth; a half-configured profile
+// never becomes a public "pickup only" offer, and the details themselves stay private.
+function hasCompletePickupDetails(row) {
+  if (Number(row.pickup_enabled) !== 1 || !row.location_payload_ciphertext) return false;
+  try {
+    const payload = decryptDeliveryPayload({
+      keyVersion: row.key_version,
+      nonce: row.location_payload_nonce,
+      ciphertext: row.location_payload_ciphertext,
+      authenticationTag: row.location_payload_tag,
+    }, { purpose: "farmer-profile" });
+    const pickupAddress = typeof payload.pickupAddress === "string" ? payload.pickupAddress.trim() : "";
+    const pickupInstructions = typeof payload.pickupInstructions === "string" ? payload.pickupInstructions.trim() : "";
+    return Boolean(pickupAddress && pickupInstructions);
+  } catch {
+    // A missing key or unreadable profile fails closed rather than advertising pickup.
+    return false;
+  }
+}
+
 function makeOffer(row) {
   const minor = row.price_minor == null ? Math.round(Number(row.price) * 100) : Number(row.price_minor);
   const unit = row.unit || "kg";
@@ -249,7 +271,7 @@ function makeOffer(row) {
     rating_average: row.rating_average == null ? null : Number(row.rating_average),
     review_count: Number(row.review_count || 0),
     delivery_available: Number(row.delivery_enabled) === 1,
-    pickup_available: Number(row.pickup_enabled) === 1,
+    pickup_available: row.pickup_available === true,
     preparation_min_minutes: row.preparation_min_minutes == null ? null : Number(row.preparation_min_minutes),
     preparation_max_minutes: row.preparation_max_minutes == null ? null : Number(row.preparation_max_minutes),
     // Low stock is a display rule over the real stock figure, never stored product data.
@@ -664,6 +686,7 @@ function createMarketplaceRouter({ db }) {
       u.is_demo AS farmer_is_demo,COALESCE(NULLIF(a.farm_name,''),u.name) AS farmer_name,im.storage_key AS primary_storage_key,
       CASE WHEN a.public_id IS NOT NULL AND ${PUBLIC_FARMER_WHERE} THEN 1 ELSE 0 END AS farmer_profile_available,
       dp.delivery_enabled,dp.pickup_enabled,dp.preparation_min_minutes,dp.preparation_max_minutes,
+      dp.location_payload_ciphertext,dp.location_payload_nonce,dp.location_payload_tag,dp.key_version,
       (SELECT COUNT(*) FROM reviews r WHERE r.product_id=p.id) AS review_count,
       (SELECT AVG(r.rating) FROM reviews r WHERE r.product_id=p.id) AS rating_average,
       pi.image_url AS primary_external_image_url,
@@ -672,6 +695,14 @@ function createMarketplaceRouter({ db }) {
       WHERE ${availability === "available" ? OFFER_WHERE : LISTED_OFFER_WHERE}${availabilityClause(availability)}${filterSql}
       ORDER BY p.price_minor ASC,p.id ASC
       LIMIT ?`, [...filterParams, MAX_VISIBLE_OFFERS + 1]);
+    // Pickup completeness belongs to the farmer, not to an individual listing. Decrypt
+    // each distinct profile at most once per scan and attach a non-public flag for
+    // makeOffer; no private detail is added to the response.
+    const pickupByFarmer = new Map();
+    for (const row of rows) {
+      if (!pickupByFarmer.has(row.owner_user_id)) pickupByFarmer.set(row.owner_user_id, hasCompletePickupDetails(row));
+      row.pickup_available = pickupByFarmer.get(row.owner_user_id);
+    }
     return {
       rows: rows.slice(0, MAX_VISIBLE_OFFERS),
       truncated: rows.length > MAX_VISIBLE_OFFERS,

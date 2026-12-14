@@ -6,16 +6,22 @@ const path = require("node:path");
 
 const root = fs.mkdtempSync(path.join(os.tmpdir(), "farmer-store-lifecycle-test-"));
 process.env.NODE_ENV = "test";
+process.env.ORDER_ADDRESS_ENCRYPTION_ACTIVE_KEY_VERSION = "1";
+process.env.ORDER_ADDRESS_ENCRYPTION_KEY_V1 = "dd".repeat(32);
 process.env.JWT_SECRET = "lifecycle-test-secret-never-use-in-production-123456";
 process.env.DB_FILE = path.join(root, "lifecycle.sqlite");
 process.env.ENV_FILE = path.join(root, "absent.env");
 process.env.AUTH_RATE_LIMIT_MAX = "1000";
+// This file builds several distinct actors per database; keep the real signup
+// limiter in place but give the isolated test enough capacity for its fixtures.
+process.env.AUTH_RL_SIGNUP_MAX = "1000";
 process.env.ORDER_RATE_LIMIT_MAX = "1000";
 process.env.REVIEW_RATE_LIMIT_MAX = "1000";
 
 const db = require("../db");
 const { createApp } = require("../index");
-const { all, get, run } = require("../sqlite");
+const { all, get, run, transaction } = require("../sqlite");
+const { createSessionInTransaction } = require("../authSessions");
 const {
   ORDER_STATUS,
   PAYMENT_STATUS,
@@ -78,6 +84,9 @@ async function signup(api, name) {
     body: { name, email: `lifecycle.${emailSequence}.${Date.now()}@lifecycle.example.test`, password: "lifecycle-password-123" },
   });
   assert.equal(result.status, 201, JSON.stringify(result.data));
+  // M23.10 fixture: production checkout and farmer routes require a verified
+  // address, so the isolated test account is activated explicitly.
+  await run(api.db, "UPDATE users SET email_verified=1, email_verified_at=COALESCE(email_verified_at,CURRENT_TIMESTAMP) WHERE id=?", [result.data.user.id]);
   return result.data;
 }
 
@@ -90,8 +99,17 @@ async function makeFarmer(api, database, name) {
 
 async function makeAdmin(api, database, name) {
   const account = await signup(api, name);
-  await run(database, "UPDATE users SET role='admin',is_admin=1 WHERE id=?", [account.user.id]);
-  return account;
+  await run(database, "UPDATE users SET role='admin',is_admin=1,mfa_enabled=1 WHERE id=?", [account.user.id]);
+  // A real session row with a completed second factor, so the production admin
+  // middleware still authorizes the request instead of being bypassed.
+  const user = await get(database, "SELECT * FROM users WHERE id=?", [account.user.id]);
+  let session;
+  await transaction(database, async () => {
+    session = await createSessionInTransaction(database, user,
+      { get: () => "M23.10 lifecycle integration test", ip: "127.0.0.1", socket: { remoteAddress: "127.0.0.1" } },
+      process.env.JWT_SECRET, { mfaCompleted: true });
+  });
+  return { ...account, accessToken: session.response.accessToken };
 }
 
 let cachedCategoryId = null;
@@ -116,6 +134,7 @@ async function makeHarness(t, options = {}) {
   await database.ready;
   const app = createApp({ database, secret: process.env.JWT_SECRET, allowedOrigins: ["http://localhost:5173"], ...options });
   const api = await startServer(app);
+  api.db = database;
   t.after(async () => {
     await api.close();
     await database.closeAsync().catch(() => {});
@@ -447,8 +466,7 @@ test("analytics and admin statistics separate unpaid orders from realised revenu
   assert.equal(otherSummary.data.orderCounts.placed, 1);
 
   // Admin statistics: revenue is paid-only, placement counts remain complete.
-  const admin = await signup(api, "Revenue Admin");
-  await run(database, "UPDATE users SET role='admin',is_admin=1 WHERE id=?", [admin.user.id]);
+  const admin = await makeAdmin(api, database, "Revenue Admin");
   assert.equal((await api.request("/admin/stats", { token: customer.accessToken })).status, 403);
   const stats = await api.request("/admin/stats", { token: admin.accessToken });
   assert.equal(stats.status, 200, JSON.stringify(stats.data));

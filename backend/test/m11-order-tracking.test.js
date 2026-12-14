@@ -8,6 +8,8 @@ const path = require("node:path");
 
 const root = fs.mkdtempSync(path.join(os.tmpdir(), "farmer-store-m11-"));
 process.env.NODE_ENV = "test";
+process.env.ORDER_ADDRESS_ENCRYPTION_ACTIVE_KEY_VERSION = "1";
+process.env.ORDER_ADDRESS_ENCRYPTION_KEY_V1 = "dd".repeat(32);
 process.env.DEPLOYMENT_ENV = "test";
 process.env.M3_TEST_SECURITY_BYPASS = "true";
 process.env.JWT_SECRET = "m11-order-tracking-test-secret-never-use-in-production";
@@ -170,7 +172,7 @@ test("migration 34 upgrades from version 33, imports paid order state and rolls 
     { productId, name: "Old order pumpkin", price: 10, qty: 1, lineSubtotalMinor: 1000, farmerUserId: currentFarmer.lastID },
   ]);
   await database.migrateDatabase(upgraded);
-  assert.equal((await get(upgraded, "SELECT MAX(version) AS version FROM schema_migrations")).version, 41);
+  assert.equal((await get(upgraded, "SELECT MAX(version) AS version FROM schema_migrations")).version, 45);
   const historical = await get(upgraded, "SELECT status,farmer_user_id,ownership_status FROM order_fulfillments WHERE order_id=?", [historicalOrder.lastID]);
   assert.deepEqual([historical.status, historical.farmer_user_id, historical.ownership_status], ["confirmed", historicalFarmer.lastID, "verified"]);
   const ambiguous = await get(upgraded, "SELECT status,farmer_user_id,ownership_status FROM order_fulfillments WHERE order_id=?", [ambiguousOrder.lastID]);
@@ -295,6 +297,15 @@ test("ambiguous legacy fulfillment is admin-visible, farmer-private, and auditab
     VALUES(?,?, 'confirmed',?,'legacy_unassigned',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)`,
   [order.lastID, null, JSON.stringify([{ productId, name: "Legacy field beans", price: 10, qty: 1, farmerUserId: null }])]);
   const fulfillmentId = fulfillmentResult.lastID;
+  await run(api.db, `INSERT INTO farmer_delivery_profiles
+    (farmer_user_id,configured,delivery_enabled,pickup_enabled,coverage_mode,preparation_min_minutes,
+      preparation_max_minutes,delivery_location_consent)
+    VALUES(?,1,1,0,'pincode',10,30,1)`, [currentFarmer.user.id]);
+  await run(api.db, "INSERT INTO farmer_delivery_pincodes(farmer_user_id,pin_code) VALUES(?,'570001')", [currentFarmer.user.id]);
+  const legacyQuote = await run(api.db, `INSERT INTO order_delivery_quotes
+    (order_id,farmer_user_id,farmer_group_key,selected_method,available_methods_json,coverage_result,quoted_at)
+    VALUES(?,NULL,'legacy_unassigned','delivery','[\"delivery\"]','unknown',CURRENT_TIMESTAMP)`, [order.lastID]);
+  await run(api.db, "INSERT INTO order_delivery_quote_fulfillments(quote_id,fulfillment_id) VALUES(?,?)", [legacyQuote.lastID, fulfillmentId]);
 
   for (const farmer of [formerFarmer, currentFarmer]) {
     const listing = await api.request("/farmer/orders", { token: farmer.accessToken });
@@ -321,8 +332,12 @@ test("ambiguous legacy fulfillment is admin-visible, farmer-private, and auditab
   assert.equal(assigned.status, 201, JSON.stringify(assigned.data));
   assert.equal(assigned.data.assignment.to_farmer_user_id, currentFarmer.user.id);
   assert.equal(assigned.data.assignment.actor_user_id, admin.user.id);
-  assert.equal((await get(api.db, "SELECT ownership_status,farmer_user_id FROM order_fulfillments WHERE id=?", [fulfillmentId])).ownership_status, "admin_assigned");
+  const assignedFulfillment = await get(api.db, "SELECT ownership_status,farmer_user_id,responsible_farmer_user_id FROM order_fulfillments WHERE id=?", [fulfillmentId]);
+  assert.equal(assignedFulfillment.ownership_status, "admin_assigned");
+  assert.equal(assignedFulfillment.farmer_user_id, null, "the ambiguous historical seller attribution remains unknown");
+  assert.equal(assignedFulfillment.responsible_farmer_user_id, currentFarmer.user.id);
   assert.equal((await get(api.db, "SELECT COUNT(*) AS n FROM order_fulfillment_assignment_events WHERE fulfillment_id=?", [fulfillmentId])).n, 1);
+  assert.equal((await get(api.db, "SELECT COUNT(*) AS n FROM order_fulfillment_responsibility_events WHERE fulfillment_id=?", [fulfillmentId])).n, 1);
   assert.equal((await get(api.db, "SELECT COUNT(*) AS n FROM order_status_events WHERE event_key=?", [
     `fulfillment:${fulfillmentId}:admin-assigned`,
   ])).n, 1);

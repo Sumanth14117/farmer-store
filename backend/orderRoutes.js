@@ -7,6 +7,7 @@ const { loadCartProducts, normalizeCouponCode, quoteCoupon } = require("./coupon
 const { recordOrderEvent } = require("./orderTrackingService");
 const { buildDeliveryOptions, encryptPickupPayload, quoteModelInputs } = require("./deliveryService");
 const { decryptDeliveryPayload, fingerprintDeliveryPayload } = require("./deliveryLocationCrypto");
+const { assertOrderAddressWriteReady, encryptOrderAddress, readOrderAddress } = require("./orderAddressCrypto");
 const { validateCoordinatePair } = require("./deliveryModel");
 const {
   ORDER_STATUS,
@@ -36,7 +37,7 @@ function decodeOrder(row) {
     total: Number(row.total),
     status: row.status,
     createdAt: row.created_at,
-    address: parseJson(row.address, {}),
+    address: readOrderAddress(row, { expectedOrderId: row.id }),
     items,
     // Additive lifecycle fields. `status` keeps its existing meaning and raw value
     // ('pending_payment' for new orders, historical values for legacy orders).
@@ -278,6 +279,13 @@ function createOrderRouter({ db, auth, reservationTtlMs, now = () => new Date() 
         const couponQuote = couponCode ? await quoteCoupon(db, { code: couponCode, userId: req.user.id, items, products: byId, now: now() }) : null;
         if (couponQuote && !couponQuote.valid) throw Object.assign(new Error(couponQuote.reason), { status: couponQuote.reason === "limit_reached" || couponQuote.reason === "customer_limit_reached" ? 409 : 400, publicMessage: couponQuote.message });
         const allocations = new Map((couponQuote?.allocations || []).map((line) => [line.productId, line.discountMinor]));
+        try { assertOrderAddressWriteReady(); }
+        catch (error) {
+          if (error.code === "ORDER_ADDRESS_KEY_UNAVAILABLE" || error.code === "ORDER_ADDRESS_KEY_VERSION_UNSUPPORTED") {
+            throw Object.assign(error, { status: 503, publicMessage: "Order address storage is temporarily unavailable" });
+          }
+          throw error;
+        }
         let totalPaise = 0;
         const orderItems = items.map(({ productId, quantity }) => {
           const product = byId.get(productId);
@@ -330,14 +338,28 @@ function createOrderRouter({ db, auth, reservationTtlMs, now = () => new Date() 
           discountMinor: couponQuote.discountMinor,
           appliedAt: toSqlUtc(createdAt),
         } : null;
-        const inserted = await run(db, `INSERT INTO orders(user_id,items,total,status,payment_status,currency,address,idempotency_key,
+        const inserted = await run(db, `INSERT INTO orders(user_id,items,total,status,payment_status,currency,address,
+          order_address_ciphertext,order_address_nonce,order_address_authentication_tag,order_address_format_version,order_address_key_version,idempotency_key,
           reservation_expires_at,inventory_reserved,legacy,subtotal_minor,discount_minor,payable_minor,coupon_id,coupon_code_snapshot,coupon_snapshot_json,
           delivery_address_id,delivery_request_fingerprint)
-          VALUES(?,?,?,?,?,'INR',?,?,?,1,0,?,?,?,?,?,?,?,?)`,
+          VALUES(?,?,?,?,?,'INR','{}',NULL,NULL,NULL,NULL,NULL,?,?,1,0,?,?,?,?,?,?,?,?)`,
         [req.user.id, JSON.stringify(orderItems), total, ORDER_STATUS.PENDING_PAYMENT, PAYMENT_STATUS.PENDING,
-          JSON.stringify(addressSnapshot), idempotencyKey, expiresAt, totalPaise, discountPaise, payablePaise,
+          idempotencyKey, expiresAt, totalPaise, discountPaise, payablePaise,
           couponQuote?.coupon.id ?? null, couponQuote?.coupon.code ?? null, couponSnapshot ? JSON.stringify(couponSnapshot) : null,
           addressId ?? null, deliveryFingerprint]);
+        let encryptedOrderAddress;
+        try { encryptedOrderAddress = encryptOrderAddress(addressSnapshot, { orderId: inserted.lastID }); }
+        catch (error) {
+          if (error.code === "ORDER_ADDRESS_KEY_UNAVAILABLE" || error.code === "ORDER_ADDRESS_KEY_VERSION_UNSUPPORTED") {
+            throw Object.assign(error, { status: 503, publicMessage: "Order address storage is temporarily unavailable" });
+          }
+          throw error;
+        }
+        const addressStored = await run(db, `UPDATE orders SET order_address_ciphertext=?,order_address_nonce=?,
+          order_address_authentication_tag=?,order_address_format_version=?,order_address_key_version=?
+          WHERE id=? AND order_address_ciphertext IS NULL`, [encryptedOrderAddress.ciphertext, encryptedOrderAddress.nonce,
+          encryptedOrderAddress.authenticationTag, encryptedOrderAddress.formatVersion, encryptedOrderAddress.keyVersion, inserted.lastID]);
+        if (addressStored.changes !== 1) throw new Error("Unable to persist encrypted order address");
         for (const group of deliveryGroups) {
           const inputs = quoteModelInputs(group);
           const pickup = encryptPickupPayload(group);
@@ -378,6 +400,7 @@ function createOrderRouter({ db, auth, reservationTtlMs, now = () => new Date() 
       return res.status(result.replayed ? 200 : 201).json(result);
     } catch (error) {
       if (error.status) return res.status(error.status).json({ error: error.publicMessage });
+      if (error.code === "ORDER_ADDRESS_KEY_UNAVAILABLE") return res.status(503).json({ error: "Order address is temporarily unavailable" });
       return res.status(500).json({ error: "Unable to place order" });
     }
   });

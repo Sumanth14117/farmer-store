@@ -9,6 +9,8 @@ const crypto = require("node:crypto");
 
 const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), "farmer-store-m4-4-"));
 process.env.NODE_ENV = "test";
+process.env.ORDER_ADDRESS_ENCRYPTION_ACTIVE_KEY_VERSION = "1";
+process.env.ORDER_ADDRESS_ENCRYPTION_KEY_V1 = "dd".repeat(32);
 process.env.JWT_SECRET = "m4-4-isolated-test-secret-never-use-in-production-123";
 process.env.DB_FILE = path.join(tempRoot, "isolated.sqlite");
 process.env.UPLOAD_DIR = path.join(tempRoot, "uploads");

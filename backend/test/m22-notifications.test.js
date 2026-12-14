@@ -8,6 +8,8 @@ const path = require("node:path");
 
 const root = fs.mkdtempSync(path.join(os.tmpdir(), "farmer-store-m22-"));
 process.env.NODE_ENV = "test";
+process.env.ORDER_ADDRESS_ENCRYPTION_ACTIVE_KEY_VERSION = "1";
+process.env.ORDER_ADDRESS_ENCRYPTION_KEY_V1 = "dd".repeat(32);
 process.env.DEPLOYMENT_ENV = "test";
 process.env.M3_TEST_SECURITY_BYPASS = "true";
 process.env.JWT_SECRET = "m22-notification-test-secret-never-use-in-production";
@@ -86,7 +88,7 @@ async function freshDatabase(name) {
 test("migration 41 adds the durable push queue, is repeatable and rolls back atomically", async () => {
   const db = await freshDatabase("migration");
   try {
-    assert.equal((await get(db, "SELECT MAX(version) AS version FROM schema_migrations")).version, 41);
+    assert.equal((await get(db, "SELECT MAX(version) AS version FROM schema_migrations")).version, 45);
     assert.equal((await get(db, "SELECT COUNT(*) AS n FROM schema_migrations WHERE version=41")).n, 1);
     const columns = (await all(db, "PRAGMA table_info(notification_delivery_jobs)")).map((column) => column.name);
     for (const column of ["status", "attempts", "next_attempt_at", "expires_at", "processing_lease_until", "error_class"]) {
@@ -101,7 +103,7 @@ test("migration 41 adds the durable push queue, is repeatable and rolls back ato
     await run(db, "DROP TABLE notification_delivery_jobs");
     await run(db, "DELETE FROM schema_migrations WHERE version=41");
     await database.migrateDatabase(db);
-    assert.equal((await get(db, "SELECT MAX(version) AS version FROM schema_migrations")).version, 41);
+    assert.equal((await get(db, "SELECT MAX(version) AS version FROM schema_migrations")).version, 45);
     assert.equal((await get(db, "SELECT COUNT(*) AS n FROM users WHERE email='kept-m22@example.test'")).n, 1, "an upgrade preserves existing rows");
 
     await run(db, "DROP TABLE notification_delivery_jobs");

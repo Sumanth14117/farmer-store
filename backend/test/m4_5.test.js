@@ -7,6 +7,8 @@ const { spawnSync } = require("node:child_process");
 
 const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), "farmer-store-m4-5-test-"));
 process.env.NODE_ENV = "test";
+process.env.ORDER_ADDRESS_ENCRYPTION_ACTIVE_KEY_VERSION = "1";
+process.env.ORDER_ADDRESS_ENCRYPTION_KEY_V1 = "dd".repeat(32);
 process.env.JWT_SECRET = "test-only-secret-which-is-not-a-real-key-123456";
 process.env.DB_FILE = path.join(tempRoot, "m4-5.sqlite");
 process.env.ENV_FILE = path.join(tempRoot, "absent.env");
