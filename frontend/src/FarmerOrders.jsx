@@ -7,7 +7,8 @@ import {
   updateFarmerFulfillment,
   updateFarmerDeliveryEta,
 } from "./api";
-import { FULFILLMENT_NEXT_STATUSES, formatOrderTimestamp, trackingStatusLabel } from "./orderTrackingModel";
+import { deliveryStatusExplanation, etaSourceLabel, etaStateLabel, etaStaleReasonLabel,
+  FULFILLMENT_NEXT_STATUSES, formatOrderTimestamp, trackingStatusLabel } from "./orderTrackingModel";
 import FarmerDeliverySettings from "./FarmerDeliverySettings";
 
 function money(value) {
@@ -81,6 +82,7 @@ export default function FarmerOrders() {
             <header className="order-heading"><div><h2>Order #{order.id}</h2>
               <p>Placed {formatOrderTimestamp(order.createdAt)} · {trackingStatusLabel(order.paymentStatus)}</p></div>
               <span className="status-pill">{trackingStatusLabel(fulfillment.status)}</span></header>
+            <p className="muted">{deliveryStatusExplanation(fulfillment.status)}</p>
             <ul className="tracking-items">{items.map((item, index) => <li key={`${item.productId ?? item.name}-${index}`}>
               <span>{item.name} × {item.qty}</span><strong>{money(Number(item.price) * Number(item.qty))}</strong>
             </li>)}</ul>
@@ -88,7 +90,12 @@ export default function FarmerOrders() {
             {fulfillment.delivery?.method === "delivery" && <div className="request-review-row">
               <strong>Delivery estimate</strong>
               {fulfillment.delivery.distanceMeters !== null && <p>{(fulfillment.delivery.distanceMeters / 1000).toFixed(1)} km straight-line distance (not road distance).</p>}
-              {fulfillment.delivery.earliestAt && <p>Approximate window, not guaranteed: {formatOrderTimestamp(fulfillment.delivery.earliestAt)} – {formatOrderTimestamp(fulfillment.delivery.latestAt)}</p>}
+              <p><strong>{etaStateLabel(fulfillment.delivery.etaState)}</strong> · {etaSourceLabel(fulfillment.delivery.etaSource)}</p>
+              {["current", "stale", "completed"].includes(fulfillment.delivery.etaState) && fulfillment.delivery.earliestAt &&
+                <p>{fulfillment.delivery.etaState === "stale" ? "Last recorded window (stale)" : "Approximate window, not guaranteed"}: {formatOrderTimestamp(fulfillment.delivery.earliestAt)} – {formatOrderTimestamp(fulfillment.delivery.latestAt)} <span className="muted">(local time)</span></p>}
+              {fulfillment.delivery.etaLastUpdatedAt && <p className="muted">Last updated {formatOrderTimestamp(fulfillment.delivery.etaLastUpdatedAt)}.</p>}
+              {fulfillment.delivery.etaState === "stale" && <p className="muted">{etaStaleReasonLabel(fulfillment.delivery.etaStaleReason)}</p>}
+              {["unavailable", "invalid"].includes(fulfillment.delivery.etaState) && <p className="muted">No reliable current arrival time is available.</p>}
               {fulfillment.delivery.earliestAt && <div className="tracking-actions">
                 <label>New approximate earliest time<input type="datetime-local" value={etaDrafts[fulfillment.id]?.earliestLocal || ""}
                   onChange={event => setEtaDrafts(current => ({ ...current, [fulfillment.id]: { ...current[fulfillment.id], earliestLocal: event.target.value } }))} /></label>

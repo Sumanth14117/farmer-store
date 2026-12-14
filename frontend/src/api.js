@@ -274,12 +274,9 @@ export const getGoogleStatus = () => apiRequest("/auth/google/status", {
   auth: false
 });
 export const startGoogleLogin = async () => {
-  const d = await apiRequest("/auth/google/start", {
-    method: "POST",
-    auth: false,
-    body: "{}"
-  });
-  window.location.assign(d.url);
+  // Start through a top-level backend navigation so the OAuth state cookie is
+  // stored as a first-party cookie before the browser visits Google.
+  window.location.assign(`${API_BASE}/auth/google/start`);
 };
 export const startGoogleLink = async () => {
   const d = await apiRequest("/auth/google/link/start", {
@@ -388,11 +385,29 @@ export const reviewAdminCancellation = (id, decision, reason) => apiRequest(`/ad
 export const getAdminPlatformFulfillments = (status = "all") => apiRequest(`/admin/order-requests/fulfillments?status=${encodeURIComponent(status)}`);
 export const updateAdminPlatformFulfillment = (id, status) => apiRequest(`/admin/order-requests/fulfillments/${encodeURIComponent(id)}/status`, { method: "POST", body: json({ status }) });
 export const assignAdminLegacyFulfillment = (id, body) => apiRequest(`/admin/order-requests/fulfillments/${encodeURIComponent(id)}/assignment`, { method: "PATCH", body: json(body) });
+export const getAdminReassignableFulfillments = () => apiRequest("/admin/order-requests/fulfillments/reassignable");
+export const reassignAdminFulfillmentResponsibility = (id, body) => apiRequest(`/admin/order-requests/fulfillments/${encodeURIComponent(id)}/responsibility`, { method: "PATCH", body: json(body) });
 export const getAdminRefundRequests = (status = "requested") => apiRequest(`/admin/order-requests/refunds?status=${encodeURIComponent(status)}`);
 export const updateAdminRefundRequest = (id, status, reason) => apiRequest(`/admin/order-requests/refunds/${encodeURIComponent(id)}/status`, { method: "PATCH", body: json({ status, ...(reason ? { reason } : {}) }) });
-export const getAdminDeliveryExceptions = (status = "open") => apiRequest(`/admin/order-requests/delivery-exceptions?status=${encodeURIComponent(status)}`);
+const deliveryExceptionQuery = (options = {}) => {
+  const params = new URLSearchParams();
+  for (const key of ["state", "farmerUserId", "orderId", "fulfillmentId", "minAgeHours", "page", "pageSize"]) {
+    const value = options[key];
+    if (value !== undefined && value !== null && value !== "") params.set(key, String(value));
+  }
+  const query = params.toString();
+  return query ? `?${query}` : "";
+};
+export const getAdminDeliveryExceptions = (options = {}) => {
+  const params = typeof options === "string" ? { state: options } : options;
+  return apiRequest(`/admin/order-requests/delivery-exceptions${deliveryExceptionQuery(params)}`);
+};
+export const getAdminDeliveryExceptionDetail = id => apiRequest(`/admin/order-requests/delivery-exceptions/${encodeURIComponent(id)}`);
 export const createAdminDeliveryException = (fulfillmentId, reason) => apiRequest(`/admin/order-requests/fulfillments/${encodeURIComponent(fulfillmentId)}/delivery-exceptions`, { method: "POST", body: json({ reason }) });
-export const resolveAdminDeliveryException = (id, resolution) => apiRequest(`/admin/order-requests/delivery-exceptions/${encodeURIComponent(id)}/resolve`, { method: "PATCH", body: json({ resolution }) });
+export const acknowledgeAdminDeliveryException = (id, note) => apiRequest(`/admin/order-requests/delivery-exceptions/${encodeURIComponent(id)}/acknowledge`, { method: "POST", body: json(note ? { note } : {}) });
+export const addAdminDeliveryExceptionNote = (id, note, requestId) => apiRequest(`/admin/order-requests/delivery-exceptions/${encodeURIComponent(id)}/notes`, { method: "POST", body: json(requestId ? { note, requestId } : { note }) });
+export const resolveAdminDeliveryException = (id, resolution, options = {}) => apiRequest(`/admin/order-requests/delivery-exceptions/${encodeURIComponent(id)}/resolve`, { method: "PATCH", body: json({ resolution, ...(options.expectedState ? { expectedState: options.expectedState } : {}) }) });
+export const reopenAdminDeliveryException = (id, reason) => apiRequest(`/admin/order-requests/delivery-exceptions/${encodeURIComponent(id)}/reopen`, { method: "POST", body: json({ reason }) });
 export const updateAdminDeliveryEta = (id, body) => apiRequest(`/admin/order-requests/fulfillments/${encodeURIComponent(id)}/delivery-eta`, { method: "PATCH", body: json(body) });
 export const getAdminOversightOrders = (params = {}) => { const query = new URLSearchParams(Object.entries(params).filter(([, value]) => value !== undefined && value !== "")); return apiRequest(`/admin/order-oversight/orders${query.size ? `?${query}` : ""}`); };
 export const getAdminOversightOrder = id => apiRequest(`/admin/order-oversight/orders/${encodeURIComponent(id)}`);

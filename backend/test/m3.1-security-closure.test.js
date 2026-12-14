@@ -195,6 +195,8 @@ test("production-only secret validators reject weak or missing independent keys"
     OAUTH_FLOW_ENCRYPTION_KEY: "56".repeat(32),
     AUTH_RATE_LIMIT_HMAC_SECRET: "12".repeat(32),
     EMAIL_OUTBOX_ENCRYPTION_KEY: "34".repeat(32),
+    ORDER_ADDRESS_ENCRYPTION_ACTIVE_KEY_VERSION: "1",
+    ORDER_ADDRESS_ENCRYPTION_KEY_V1: "78".repeat(32),
     EMAIL_PROVIDER: "smtp",
     SMTP_HOST: "smtp.example.test",
     SMTP_PORT: "587",

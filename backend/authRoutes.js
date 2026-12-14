@@ -386,7 +386,7 @@ function createAuthRouter({ db, secret, auth, rateLimit, googleClient, enumerati
 
   router.post("/refresh", async (req, res) => {
     if (!(await S.ensureCsrfProof(req, res, db))) {
-      S.clearRefreshCookie(res); res.clearCookie(S.csrfCookie, { path: "/api/auth", sameSite: config.cookieSameSite, secure: config.cookieSecure });
+      S.clearRefreshCookie(res); S.clearCsrfCookie(res);
       return res.status(403).json({ error: "CSRF validation failed" });
     }
     try {
@@ -398,13 +398,13 @@ function createAuthRouter({ db, secret, auth, rateLimit, googleClient, enumerati
 
   router.post("/logout", async (req, res) => {
     if (!(await S.ensureCsrf(req, res, db))) {
-      S.clearRefreshCookie(res); res.clearCookie(S.csrfCookie, { path: "/api/auth", sameSite: config.cookieSameSite, secure: config.cookieSecure });
+      S.clearRefreshCookie(res); S.clearCsrfCookie(res);
       return res.status(403).json({ error: "CSRF validation failed" });
     }
     try {
       const token = req.cookies?.[S.cookieName];
       if (token) await run(db, "UPDATE sessions SET revoked_at=COALESCE(revoked_at,?) WHERE refresh_token_hash=?", [new Date().toISOString(), S.hash(token)]);
-      S.clearRefreshCookie(res); res.clearCookie(S.csrfCookie, { path: "/api/auth", sameSite: config.cookieSameSite, secure: config.cookieSecure });
+      S.clearRefreshCookie(res); S.clearCsrfCookie(res);
       return res.json({ ok: true });
     } catch { return res.status(500).json({ error: "Unable to sign out" }); }
   });
@@ -432,15 +432,25 @@ function createAuthRouter({ db, secret, auth, rateLimit, googleClient, enumerati
   });
 
   // Google OAuth (keep existing)
+  async function startGoogleLoginFlow(res) {
+    const state = S.random(), nonce = S.random(), { codeVerifier, codeChallenge } = await google.generateCodeVerifierAsync();
+    await run(db, "DELETE FROM oauth_flows WHERE expires_at<=?", [new Date().toISOString()]);
+    await run(db, "INSERT INTO oauth_flows(state_hash,nonce_hash,code_verifier_ciphertext,intent,created_at,expires_at) VALUES(?,?,?,'login',?,?)", [S.hash(state), S.hash(nonce), _enc(codeVerifier), new Date().toISOString(), new Date(Date.now() + 10 * 60 * 1000).toISOString()]);
+    res.cookie("fs_oauth_state", state, { httpOnly: true, secure: config.cookieSecure, sameSite: "lax", path: "/api/auth/google", maxAge: 600000 });
+    return google.generateAuthUrl({ access_type: "online", scope: ["openid","email","profile"], state, nonce, code_challenge: codeChallenge, code_challenge_method: "S256", prompt: "select_account" });
+  }
   router.post("/google/start", rateLimit, async (req, res) => {
     if (!google) return res.status(503).json({ error: "Google sign-in is not configured" });
     try {
-      const state = S.random(), nonce = S.random(), { codeVerifier, codeChallenge } = await google.generateCodeVerifierAsync();
-      await run(db, "DELETE FROM oauth_flows WHERE expires_at<=?", [new Date().toISOString()]);
-      await run(db, "INSERT INTO oauth_flows(state_hash,nonce_hash,code_verifier_ciphertext,intent,created_at,expires_at) VALUES(?,?,?,'login',?,?)", [S.hash(state), S.hash(nonce), _enc(codeVerifier), new Date().toISOString(), new Date(Date.now() + 10 * 60 * 1000).toISOString()]);
-      res.cookie("fs_oauth_state", state, { httpOnly: true, secure: config.cookieSecure, sameSite: "lax", path: "/api/auth/google", maxAge: 600000 });
-      return res.json({ url: google.generateAuthUrl({ access_type: "online", scope: ["openid","email","profile"], state, nonce, code_challenge: codeChallenge, code_challenge_method: "S256", prompt: "select_account" }) });
+      return res.json({ url: await startGoogleLoginFlow(res) });
     } catch { return res.status(500).json({ error: "Unable to start Google sign-in" }); }
+  });
+  // Top-level backend navigation sets the state cookie in the browser's first-party
+  // context before redirecting to Google. POST remains for API clients and regressions.
+  router.get("/google/start", rateLimit, async (_req, res) => {
+    if (!google) return res.status(503).send("Google sign-in is not configured");
+    try { return res.redirect(await startGoogleLoginFlow(res)); }
+    catch { return res.status(500).send("Unable to start Google sign-in"); }
   });
 
   router.post("/google/link/start", auth, rateLimit, async (req, res) => {
@@ -471,9 +481,17 @@ function createAuthRouter({ db, secret, auth, rateLimit, googleClient, enumerati
 
   router.get("/google/callback", async (req, res) => {
     const state = String(req.query.state || ""), code = String(req.query.code || "");
+    const stateCookiePresent = Boolean(req.cookies?.fs_oauth_state);
+    const stateCookieMatches = stateCookiePresent && req.cookies.fs_oauth_state === state;
     res.clearCookie("fs_oauth_state", { path: "/api/auth/google", sameSite: "lax", secure: config.cookieSecure });
     if (req.query.error && state && req.cookies?.fs_oauth_state === state) return res.redirect(`${config.frontendBaseUrl}/account-security?error=reauth_cancelled`);
-    if (!google || !state || !code || req.cookies?.fs_oauth_state !== state) return res.redirect(`${config.frontendBaseUrl}/auth/callback?error=invalid_state`);
+    if (!google || !state || !code || !stateCookieMatches) {
+      console.warn("Google OAuth callback state validation failed", {
+        googleConfigured: Boolean(google), statePresent: Boolean(state), codePresent: Boolean(code),
+        stateCookiePresent, stateCookieMatches,
+      });
+      return res.redirect(`${config.frontendBaseUrl}/auth/callback?error=invalid_state`);
+    }
     try {
       const flow = await transaction(db, async () => {
         const now = new Date().toISOString(), stateHash = S.hash(state);
@@ -488,7 +506,7 @@ function createAuthRouter({ db, secret, auth, rateLimit, googleClient, enumerati
         return removed.changes === 1 ? { ...reauth, intent: "reauth_password", flow_kind: "reauth" } : null;
       });
       if (!flow) return res.redirect(`${config.frontendBaseUrl}/auth/callback?error=expired_flow`);
-      const { tokens } = await google.getToken({ code, codeVerifier: _dec(flow.code_verifier_ciphertext) });
+      const { tokens } = await google.getToken({ code, codeVerifier: _dec(flow.code_verifier_ciphertext), redirect_uri: config.googleCallbackUrl });
       const ticket = await google.verifyIdToken({ idToken: tokens.id_token, audience: config.googleClientId });
       const p = ticket.getPayload();
       if (!p || p.nonce === undefined || S.hash(p.nonce) !== flow.nonce_hash || !p.email_verified || !p.sub || !p.email || String(p.email).length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(p.email))) return res.redirect(`${config.frontendBaseUrl}/auth/callback?error=identity_verification_failed`);
@@ -566,12 +584,8 @@ function createAuthRouter({ db, secret, auth, rateLimit, googleClient, enumerati
       await S.makeSession(db, u, req, res, secret);
       return res.redirect(`${config.frontendBaseUrl}/auth/callback?google=success`);
    } catch (error) {
-  console.error("[Google OAuth callback failed]", {
-    name: error?.name,
-    code: error?.code,
-    status: error?.response?.status,
-    message: error?.message,
-  });
+  console.error("Google OAuth callback failed", { name: error?.name, code: error?.code, status: error?.response?.status });
+  if (res.headersSent) return;
   return res.redirect(`${config.frontendBaseUrl}/auth/callback?error=google_signin_failed`);
  }
  });

@@ -7,7 +7,7 @@ const VALID_EVENTS = new Set([
   "password_reset_completed", "email_verification_sent", "email_verified",
   "email_change_requested", "email_change_completed", "session_revoked",
   "session_revoked_others", "mfa_enrolled", "mfa_disabled", "mfa_recovery_used",
-  "role_changed", "account_suspended", "account_unsuspended",
+  "role_changed", "account_suspended", "account_unsuspended", "admin_bootstrapped",
 ]);
 
 async function recordSecurityEvent(db, { userId = null, eventType, metadata = {}, ipHash = null, userAgent = null }) {

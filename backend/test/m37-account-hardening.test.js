@@ -16,6 +16,8 @@ process.env.MFA_ENCRYPTION_KEY = "11".repeat(32);
 process.env.OAUTH_FLOW_ENCRYPTION_KEY = "22".repeat(32);
 process.env.AUTH_RATE_LIMIT_HMAC_SECRET = "33".repeat(32);
 process.env.EMAIL_OUTBOX_ENCRYPTION_KEY = "44".repeat(32);
+process.env.ORDER_ADDRESS_ENCRYPTION_ACTIVE_KEY_VERSION = "1";
+process.env.ORDER_ADDRESS_ENCRYPTION_KEY_V1 = "55".repeat(32);
 process.env.EMAIL_PROVIDER = "resend";
 process.env.RESEND_API_KEY = "m37-test-resend-key-not-real";
 process.env.EMAIL_FROM = "Farmer Store <no-reply@example.test>";
@@ -237,7 +239,7 @@ test("migration 32 installs encrypted outbox recipient and case-insensitive pend
   const migrateDb = database.createDatabase(path.join(root, "migration.sqlite"));
   await migrateDb.ready;
   try {
-    assert.equal((await get(migrateDb, "SELECT MAX(version) AS v FROM schema_migrations")).v, 41);
+    assert.equal((await get(migrateDb, "SELECT MAX(version) AS v FROM schema_migrations")).v, 45);
     const columns = new Map((await all(migrateDb, "PRAGMA table_info(email_outbox)")).map((c) => [c.name, c]));
     assert.ok(columns.has("recipient_ciphertext"));
     assert.equal(columns.get("to_email").notnull, 0);

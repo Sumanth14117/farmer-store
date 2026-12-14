@@ -9,6 +9,8 @@ const path = require("node:path");
 const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), "farmer-store-m12-"));
 Object.assign(process.env, {
   NODE_ENV: "test",
+  ORDER_ADDRESS_ENCRYPTION_ACTIVE_KEY_VERSION: "1",
+  ORDER_ADDRESS_ENCRYPTION_KEY_V1: "dd".repeat(32),
   DEPLOYMENT_ENV: "test",
   M3_TEST_SECURITY_BYPASS: "true",
   JWT_SECRET: "m12-delivery-test-secret-never-use-in-production-123",
@@ -29,6 +31,8 @@ const database = require("../db");
 const { all, get, run } = require("../sqlite");
 const { createApp } = require("../index");
 const { applyPaymentSucceeded, bindProviderPaymentIntent } = require("../orderLifecycle");
+const { readOrderAddress } = require("../orderAddressCrypto");
+const { encryptDeliveryPayload } = require("../deliveryLocationCrypto");
 let userSequence = 0;
 
 async function createHarness(t) {
@@ -107,7 +111,7 @@ test("migration 36 upgrades from 35, is repeatable, and rolls back an injected f
   const directory = fs.mkdtempSync(path.join(tempRoot, "migration-"));
   const db = database.createDatabase(path.join(directory, "upgrade.sqlite"));
   await db.ready;
-  assert.equal((await get(db, "SELECT MAX(version) AS version FROM schema_migrations")).version, 41);
+  assert.equal((await get(db, "SELECT MAX(version) AS version FROM schema_migrations")).version, 45);
   for (const table of ["customer_delivery_addresses", "farmer_delivery_profiles", "farmer_delivery_pincodes",
     "order_delivery_quotes", "order_delivery_quote_fulfillments", "order_fulfillment_eta", "order_delivery_exceptions"]) {
     assert.ok((await all(db, "SELECT name FROM sqlite_master WHERE type='table' AND name=?", [table])).length, `${table} was created`);
@@ -127,11 +131,11 @@ test("migration 36 upgrades from 35, is repeatable, and rolls back an injected f
   };
   try {
     await dropM12();
-    assert.equal((await get(db, "SELECT MAX(version) AS version FROM schema_migrations")).version, 41);
+    assert.equal((await get(db, "SELECT MAX(version) AS version FROM schema_migrations")).version, 45);
     await run(db, `CREATE TRIGGER m12_injected_failure BEFORE INSERT ON schema_migrations
       WHEN NEW.version=36 BEGIN SELECT RAISE(ABORT,'m12 injected failure'); END`);
     await assert.rejects(database.migrateDatabase(db), /m12 injected failure/);
-    assert.equal((await get(db, "SELECT MAX(version) AS version FROM schema_migrations")).version, 41);
+    assert.equal((await get(db, "SELECT MAX(version) AS version FROM schema_migrations")).version, 45);
     assert.equal((await get(db, "SELECT COUNT(*) AS count FROM schema_migrations WHERE version=36")).count, 0);
     assert.equal((await all(db, "SELECT name FROM sqlite_master WHERE type='table' AND name='customer_delivery_addresses'")).length, 0);
     assert.equal((await all(db, "PRAGMA table_info(orders)")).some((entry) => entry.name === "delivery_address_id"), false);
@@ -241,8 +245,10 @@ test("customer address ownership, encrypted snapshots, radius quotes, payment li
     token: customer.accessToken, method: "DELETE", body: {},
   });
   assert.equal(deletedAddress.status, 204);
-  const historicalOrder = await get(api.db, "SELECT address FROM orders WHERE id=?", [orderId]);
-  assert.equal(JSON.parse(historicalOrder.address).street, "12 Delivery Road");
+  const historicalOrder = await get(api.db, "SELECT * FROM orders WHERE id=?", [orderId]);
+  assert.deepEqual(JSON.parse(historicalOrder.address), {});
+  assert.equal(historicalOrder.order_address_ciphertext.includes("12 Delivery Road"), false);
+  assert.equal(readOrderAddress(historicalOrder, { expectedOrderId: historicalOrder.id }).street, "12 Delivery Road");
 
   await run(api.db, "INSERT OR IGNORE INTO payment_providers(provider,display_name,active) VALUES('m12-test','M12 test',1)");
   const intent = `m12-intent-${orderId}`, reference = `m12-payment-${orderId}`;
@@ -265,12 +271,20 @@ test("customer address ownership, encrypted snapshots, radius quotes, payment li
   assert.equal(tracking.status, 200);
   assert.equal(tracking.data.fulfillments[0].delivery.distanceType, "straight-line");
   assert.equal(tracking.data.fulfillments[0].delivery.etaApproximate, true);
+  assert.ok(["current", "stale"].includes(tracking.data.fulfillments[0].delivery.etaState));
+  if (tracking.data.fulfillments[0].delivery.etaState === "stale") {
+    assert.equal(tracking.data.fulfillments[0].delivery.etaStaleReason, "window_elapsed");
+  }
+  assert.equal(tracking.data.fulfillments[0].delivery.etaSource, "configured_approximation");
+  assert.ok(tracking.data.fulfillments[0].delivery.etaLastUpdatedAt);
   assert.ok(tracking.data.events.some((event) => event.event_type === "delivery_eta_published"));
 
   const farmerOrders = await api.request("/farmer/orders", { token: farmer.accessToken });
   assert.equal(farmerOrders.status, 200);
   assert.equal(farmerOrders.data.orders.length, 1);
   assert.equal(farmerOrders.data.orders[0].fulfillment.delivery.method, "delivery");
+  assert.ok(["current", "stale"].includes(farmerOrders.data.orders[0].fulfillment.delivery.etaState));
+  assert.equal(farmerOrders.data.orders[0].fulfillment.delivery.etaSource, "configured_approximation");
   assert.equal("latitude" in farmerOrders.data.orders[0].order.address, false);
   const isolatedFarmerOrders = await api.request("/farmer/orders", { token: otherFarmer.accessToken });
   assert.equal(isolatedFarmerOrders.data.orders.length, 0);
@@ -298,6 +312,15 @@ test("customer address ownership, encrypted snapshots, radius quotes, payment li
     },
   });
   assert.equal(correction.status, 200, JSON.stringify(correction.data));
+  const afterCorrection = await api.request(`/order-tracking/orders/${orderId}`, { token: customer.accessToken });
+  assert.equal(afterCorrection.data.fulfillments[0].delivery.etaSource, "admin_reported");
+  assert.equal(afterCorrection.data.fulfillments[0].delivery.etaState, "current");
+  const oversight = await api.request(`/admin/order-oversight/orders/${orderId}`, { token: admin.accessToken });
+  assert.equal(oversight.status, 200, JSON.stringify(oversight.data));
+  assert.equal(oversight.data.fulfillments[0].delivery.eta.source, "admin_reported");
+  assert.equal(oversight.data.fulfillments[0].delivery.eta.state, "current");
+  assert.equal(oversight.data.order.address.pincode, "570001");
+  assert.equal("street" in oversight.data.order.address, false);
 });
 
 test("outside radius is rejected without reservation; unconfigured legacy farmers have unknown coverage and no ETA", async (t) => {
@@ -400,4 +423,187 @@ test("PIN coverage permits explicit pickup without exposing private pickup detai
   const otherFarmer = await signup(api, "M12 Unrelated Pickup Farmer", "farmer");
   const isolatedPickupOrders = await api.request("/farmer/orders", { token: otherFarmer.accessToken });
   assert.equal(isolatedPickupOrders.data.orders.length, 0);
+});
+
+test("malformed persisted farmer coordinates never produce distance or radius delivery coverage", async (t) => {
+  const api = await createHarness(t);
+  const customer = await signup(api, "M23 Location Customer");
+  const farmer = await signup(api, "M23 Location Farmer", "farmer");
+  const productId = await productForFarmer(api.db, farmer.userId);
+
+  const malformedWrite = await configureRadiusFarmer(api, farmer.accessToken, "12.3", 77.5);
+  assert.equal(malformedWrite.status, 400);
+  assert.equal((await get(api.db, "SELECT COUNT(*) AS count FROM farmer_delivery_profiles WHERE farmer_user_id=?", [farmer.userId])).count, 0);
+  const configured = await configureRadiusFarmer(api, farmer.accessToken);
+  assert.equal(configured.status, 200, JSON.stringify(configured.data));
+
+  // Simulate a previously persisted but authenticated malformed profile payload.
+  // Normal writes reject this value; the read/calculation path must also fail closed.
+  const invalidCoordinates = encryptDeliveryPayload({
+    latitude: 91, longitude: 77.5, pickupAddress: "Private Farm Gate", pickupInstructions: "Call on arrival",
+  }, { purpose: "farmer-profile" });
+  await run(api.db, `UPDATE farmer_delivery_profiles SET location_payload_ciphertext=?,location_payload_nonce=?,
+    location_payload_tag=?,key_version=? WHERE farmer_user_id=?`,
+  [invalidCoordinates.ciphertext, invalidCoordinates.nonce, invalidCoordinates.authenticationTag,
+    invalidCoordinates.keyVersion, farmer.userId]);
+
+  const address = { name: "M23 Location Customer", phone: "9876543210", street: "12 Delivery Road", city: "Mysuru",
+    pincode: "570001", latitude: 12.31, longitude: 77.5 };
+  const options = await api.request("/orders/delivery-options", {
+    token: customer.accessToken, method: "POST", body: { items: [{ productId, quantity: 1 }], address },
+  });
+  assert.equal(options.status, 200, JSON.stringify(options.data));
+  assert.deepEqual(options.data.groups[0].availableMethods, ["pickup"]);
+  assert.equal(options.data.groups[0].coverage, "unknown");
+  assert.equal(options.data.groups[0].distanceMeters, null);
+  assert.equal(options.data.groups[0].eta, null);
+  assert.equal("serviceLatitude" in options.data.groups[0], false);
+  assert.equal("serviceLongitude" in options.data.groups[0], false);
+
+  const forgedQuote = await api.request("/orders/delivery-options", {
+    token: customer.accessToken, method: "POST",
+    body: { items: [{ productId, quantity: 1 }], address, farmerUserId: farmer.userId, distanceMeters: 0, coverage: "covered" },
+  });
+  assert.equal(forgedQuote.status, 400);
+  const forgedCheckout = await api.request("/orders", {
+    token: customer.accessToken, method: "POST",
+    body: { items: [{ productId, quantity: 1 }], address, farmerUserId: farmer.userId, distanceMeters: 0, coverage: "covered" },
+  });
+  assert.equal(forgedCheckout.status, 400);
+
+  const deliveryCheckout = await api.request("/orders", {
+    token: customer.accessToken, method: "POST",
+    body: { items: [{ productId, quantity: 1 }], address, deliveryChoices: { [productId]: "delivery" } },
+  });
+  assert.equal(deliveryCheckout.status, 409);
+  assert.equal((await get(api.db, "SELECT COUNT(*) AS count FROM orders")).count, 0);
+
+  const pickupCheckout = await api.request("/orders", {
+    token: customer.accessToken, method: "POST",
+    body: { items: [{ productId, quantity: 1 }], address, deliveryChoices: { [productId]: "pickup" } },
+  });
+  assert.equal(pickupCheckout.status, 201, JSON.stringify(pickupCheckout.data));
+
+  // PIN coverage remains independent of optional coordinates, but distance/ETA
+  // must remain unavailable when the stored point is malformed.
+  await run(api.db, "UPDATE farmer_delivery_profiles SET coverage_mode='pincode',service_radius_meters=NULL WHERE farmer_user_id=?", [farmer.userId]);
+  await run(api.db, "INSERT INTO farmer_delivery_pincodes(farmer_user_id,pin_code) VALUES(?,?)", [farmer.userId, "570001"]);
+  const pinOptions = await api.request("/orders/delivery-options", {
+    token: customer.accessToken, method: "POST", body: { items: [{ productId, quantity: 1 }], address },
+  });
+  assert.equal(pinOptions.status, 200, JSON.stringify(pinOptions.data));
+  assert.equal(pinOptions.data.groups[0].coverage, "covered");
+  assert.equal(pinOptions.data.groups[0].distanceMeters, null);
+  assert.equal(pinOptions.data.groups[0].eta, null);
+});
+
+test("pickup settings require both private fields and marketplace advertises only complete pickup", async (t) => {
+  const api = await createHarness(t);
+  const farmer = await signup(api, "M23 Pickup Settings Farmer", "farmer");
+  const productId = await productForFarmer(api.db, farmer.userId);
+  const valid = {
+    deliveryEnabled: false, pickupEnabled: true, coverageMode: null, radiusMeters: null,
+    supportedPinCodes: [], serviceLatitude: null, serviceLongitude: null,
+    preparationMinMinutes: 10, preparationMaxMinutes: 20,
+    pickupAddress: "  Farm gate  ", pickupInstructions: "  Call on arrival  ", deliveryLocationConsent: true,
+  };
+  const save = (body) => api.request("/farmer/delivery-settings", { token: farmer.accessToken, method: "PATCH", body });
+
+  const invalidCases = [
+    { ...valid, pickupAddress: "" },
+    { ...valid, pickupAddress: "   " },
+    { ...valid, pickupAddress: null },
+    { ...valid, pickupInstructions: "" },
+    { ...valid, pickupInstructions: "   " },
+    { ...valid, pickupInstructions: null },
+  ];
+  const missingAddress = { ...valid };
+  delete missingAddress.pickupAddress;
+  const missingInstructions = { ...valid };
+  delete missingInstructions.pickupInstructions;
+  invalidCases.push(missingAddress, missingInstructions);
+  for (const body of invalidCases) {
+    const response = await save(body);
+    assert.equal(response.status, 400, JSON.stringify(response.data));
+    const expected = body.pickupAddress === undefined || (typeof body.pickupAddress === "string" && !body.pickupAddress.trim())
+      || body.pickupAddress === null ? /pickup address/i : /pickup instructions/i;
+    assert.match(response.data.error, expected);
+  }
+  assert.equal((await api.request("/farmer/delivery-settings", { token: farmer.accessToken })).data.settings.configured, false);
+
+  const saved = await save(valid);
+  assert.equal(saved.status, 200, JSON.stringify(saved.data));
+  const read = await api.request("/farmer/delivery-settings", { token: farmer.accessToken });
+  assert.equal(read.data.settings.pickupEnabled, true);
+  assert.equal(read.data.settings.pickupAddress, "Farm gate");
+  assert.equal(read.data.settings.pickupInstructions, "Call on arrival");
+  const profile = await get(api.db, "SELECT * FROM farmer_delivery_profiles WHERE farmer_user_id=?", [farmer.userId]);
+  assert.equal(profile.pickup_enabled, 1);
+  assert.equal(profile.location_payload_ciphertext.includes("Farm gate"), false);
+  assert.equal(profile.location_payload_ciphertext.includes("Call on arrival"), false);
+
+  const rejectedAfterSave = await save({ ...valid, pickupInstructions: "   " });
+  assert.equal(rejectedAfterSave.status, 400);
+  const unchanged = await api.request("/farmer/delivery-settings", { token: farmer.accessToken });
+  assert.equal(unchanged.data.settings.pickupAddress, "Farm gate");
+  assert.equal(unchanged.data.settings.pickupInstructions, "Call on arrival");
+
+  const complete = await api.request(`/marketplace/products/${productId}/offers`);
+  assert.equal(complete.status, 200, JSON.stringify(complete.data));
+  const completeOffer = complete.data.offers.find((offer) => offer.product_id === productId);
+  assert.ok(completeOffer);
+  assert.equal(completeOffer.pickup_available, true);
+  assert.equal(JSON.stringify(complete.data).includes("Farm gate"), false);
+  assert.equal(JSON.stringify(complete.data).includes("Call on arrival"), false);
+
+  const halfConfigured = encryptDeliveryPayload({
+    latitude: 12.3, longitude: 77.5, pickupAddress: "Only the farm gate", pickupInstructions: "   ",
+  }, { purpose: "farmer-profile" });
+  await run(api.db, `UPDATE farmer_delivery_profiles SET pickup_enabled=1,location_payload_ciphertext=?,
+    location_payload_nonce=?,location_payload_tag=?,key_version=? WHERE farmer_user_id=?`,
+  [halfConfigured.ciphertext, halfConfigured.nonce, halfConfigured.authenticationTag, halfConfigured.keyVersion, farmer.userId]);
+  const half = await api.request(`/marketplace/products/${productId}/offers`);
+  assert.equal(half.status, 200, JSON.stringify(half.data));
+  assert.equal(half.data.offers.find((offer) => offer.product_id === productId).pickup_available, false);
+  assert.equal(JSON.stringify(half.data).includes("Only the farm gate"), false);
+});
+
+test("invalid stored radius configuration remains unknown and never enables delivery", async (t) => {
+  const api = await createHarness(t);
+  const customer = await signup(api, "M23 Radius Customer");
+  const farmer = await signup(api, "M23 Radius Farmer", "farmer");
+  const productId = await productForFarmer(api.db, farmer.userId);
+  const configured = await configureRadiusFarmer(api, farmer.accessToken);
+  assert.equal(configured.status, 200, JSON.stringify(configured.data));
+
+  const validStoredRadius = await get(api.db, `SELECT service_radius_meters,
+    typeof(service_radius_meters) AS storage_type FROM farmer_delivery_profiles WHERE farmer_user_id=?`, [farmer.userId]);
+  assert.equal(validStoredRadius.storage_type, "integer");
+  assert.equal(validStoredRadius.service_radius_meters, 5000);
+
+  const address = { name: "M23 Radius Customer", phone: "9876543210", street: "12 Delivery Road", city: "Mysuru",
+    pincode: "570001", latitude: 12.31, longitude: 77.5 };
+  for (const [invalidRadius, expectedStorageType] of [["0x1388", "text"], [5000.5, "real"]]) {
+    await run(api.db, "PRAGMA ignore_check_constraints=ON");
+    await run(api.db, "UPDATE farmer_delivery_profiles SET service_radius_meters=? WHERE farmer_user_id=?", [invalidRadius, farmer.userId]);
+    await run(api.db, "PRAGMA ignore_check_constraints=OFF");
+    const stored = await get(api.db, `SELECT service_radius_meters,
+      typeof(service_radius_meters) AS storage_type FROM farmer_delivery_profiles WHERE farmer_user_id=?`, [farmer.userId]);
+    assert.equal(stored.storage_type, expectedStorageType);
+
+    const options = await api.request("/orders/delivery-options", {
+      token: customer.accessToken, method: "POST", body: { items: [{ productId, quantity: 1 }], address },
+    });
+    assert.equal(options.status, 200, JSON.stringify(options.data));
+    assert.equal(options.data.groups[0].coverage, "unknown");
+    assert.deepEqual(options.data.groups[0].availableMethods, ["pickup"]);
+    assert.equal(options.data.groups[0].selectedMethod, null);
+
+    const checkout = await api.request("/orders", {
+      token: customer.accessToken, method: "POST",
+      body: { items: [{ productId, quantity: 1 }], address, deliveryChoices: { [productId]: "delivery" } },
+    });
+    assert.equal(checkout.status, 409);
+    assert.equal((await get(api.db, "SELECT COUNT(*) AS count FROM orders")).count, 0);
+  }
 });

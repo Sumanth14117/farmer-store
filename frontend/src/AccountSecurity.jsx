@@ -17,6 +17,7 @@ export default function AccountSecurity() {
   const [msg, setMsg] = useState(initialReauthMessage);
   const [newPassword, setNewPassword] = useState("");
   const [currentPassword, setCurrentPassword] = useState("");
+  const [mfaSetupPassword, setMfaSetupPassword] = useState("");
   const [newEmail, setNewEmail] = useState("");
   const [mfaCode, setMfaCode] = useState("");
   const [mfaSecret, setMfaSecret] = useState("");
@@ -56,11 +57,22 @@ export default function AccountSecurity() {
   }
   async function setupMfa() {
     setMsg("");
+    if (!mfaSetupPassword) {
+      setMsg("Enter your current password to set up MFA.");
+      return;
+    }
     try {
-      const d = await mfaSetup({ currentPassword });
+      const d = await mfaSetup({ currentPassword: mfaSetupPassword });
       setMfaSecret(d.secret);
+      setMfaSetupPassword("");
       setMsg("Scan secret then confirm with code.");
     } catch (e) { setMsg(e.message); }
+  }
+  function cancelMfaSetup() {
+    setMfaSecret("");
+    setMfaSetupPassword("");
+    setMfaCode("");
+    setMsg("");
   }
   async function confirmMfa(e) {
     e.preventDefault(); setMsg("");
@@ -120,8 +132,11 @@ export default function AccountSecurity() {
       </section>
       <section>
         <h2>MFA</h2>
+        <label>MFA setup current password <input type="password" autoComplete="current-password" required
+          value={mfaSetupPassword} onChange={e => setMfaSetupPassword(e.target.value)} /></label>
         <button onClick={setupMfa}>Setup MFA</button>
         {mfaSecret && <p>Secret: {mfaSecret}</p>}
+        {mfaSecret && <button type="button" onClick={cancelMfaSetup}>Cancel MFA setup</button>}
         <form onSubmit={confirmMfa}>
           <label>Code <input value={mfaCode} onChange={e => setMfaCode(e.target.value)} /></label>
           <button type="submit">Confirm enable</button>

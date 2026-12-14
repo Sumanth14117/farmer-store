@@ -13,6 +13,9 @@ const { createWriteLimiter } = require("./writeLimits");
 const { appendAdminAuditEvent } = require("./adminAudit");
 const { getPushStatus } = require("./pushService");
 const { parseJson } = require("./orderTrackingService");
+const { readOrderAddress } = require("./orderAddressCrypto");
+const { describeDeliveryEta } = require("./etaTransparency");
+const { readEtaConfiguration } = require("./deliveryModel");
 
 const ORDER_STATUSES = new Set(["all", "pending_payment", "confirmed", "fulfilled", "cancelled", "expired"]);
 const PAYMENT_STATUSES = new Set(["all", "pending", "paid", "failed", "refunded"]);
@@ -132,12 +135,36 @@ function registerAdminOrderOversightRouter({ db, auth }) {
       const [events, fulfillments, cancellations, refunds, jobs] = await Promise.all([
         all(db, `SELECT id,fulfillment_id,actor_role,event_type,from_status,to_status,details_json,created_at
           FROM order_status_events WHERE order_id=? ORDER BY created_at,id LIMIT 200`, [id]),
-        all(db, `SELECT f.id,f.farmer_user_id,f.ownership_status,f.status,f.accepted_at,f.dispatched_at,
+        all(db, `SELECT f.id,f.farmer_user_id,f.responsible_farmer_user_id,f.ownership_status,f.status,f.accepted_at,f.dispatched_at,
             f.delivered_at,f.created_at,f.updated_at,f.items_snapshot_json,
-            COALESCE(NULLIF(a.farm_name,''),u.name) AS farm_name
+            COALESCE(NULLIF(a.farm_name,''),u.name) AS farm_name,
+            COALESCE(NULLIF(responsible_app.farm_name,''),responsible.name) AS responsible_farm_name,
+            q.selected_method AS delivery_method,q.coverage_result,q.model_version,q.quoted_at,
+            q.distance_meters_rounded,e.earliest_at,e.latest_at,e.updated_by_role,e.updated_at AS eta_updated_at,
+            (SELECT se.id FROM order_status_events se WHERE se.fulfillment_id=f.id
+              AND se.event_type IN ('delivery_eta_published','delivery_eta_updated') ORDER BY se.id DESC LIMIT 1) AS eta_event_id,
+            (SELECT se.created_at FROM order_status_events se WHERE se.fulfillment_id=f.id
+              AND se.event_type IN ('farmer_accepted','processing_started','packed','dispatched','in_transit','out_for_delivery','delivered') ORDER BY se.id DESC LIMIT 1) AS progress_at,
+            (SELECT se.id FROM order_status_events se WHERE se.fulfillment_id=f.id
+              AND se.event_type IN ('farmer_accepted','processing_started','packed','dispatched','in_transit','out_for_delivery','delivered') ORDER BY se.id DESC LIMIT 1) AS progress_event_id,
+            COALESCE((SELECT se.created_at FROM order_status_events se WHERE se.fulfillment_id=f.id
+              AND se.event_type IN ('fulfillment_reassigned','fulfillment_assigned') ORDER BY se.id DESC LIMIT 1),
+              (SELECT MAX(re.created_at) FROM order_fulfillment_responsibility_events re WHERE re.fulfillment_id=f.id)) AS responsibility_changed_at,
+            (SELECT se.id FROM order_status_events se WHERE se.fulfillment_id=f.id
+              AND se.event_type IN ('fulfillment_reassigned','fulfillment_assigned') ORDER BY se.id DESC LIMIT 1) AS responsibility_event_id,
+            (SELECT se.created_at FROM order_status_events se WHERE se.fulfillment_id=f.id
+              AND se.event_type IN ('delivery_exception_opened','delivery_exception_resolved') ORDER BY se.id DESC LIMIT 1) AS exception_at,
+            (SELECT se.id FROM order_status_events se WHERE se.fulfillment_id=f.id
+              AND se.event_type IN ('delivery_exception_opened','delivery_exception_resolved') ORDER BY se.id DESC LIMIT 1) AS exception_event_id,
+            (SELECT COUNT(*) FROM order_delivery_exceptions de WHERE de.fulfillment_id=f.id AND de.status='open') AS open_delivery_exception_count
           FROM order_fulfillments f
           LEFT JOIN users u ON u.id=f.farmer_user_id
           LEFT JOIN farmer_applications a ON a.user_id=f.farmer_user_id
+          LEFT JOIN users responsible ON responsible.id=f.responsible_farmer_user_id
+          LEFT JOIN farmer_applications responsible_app ON responsible_app.user_id=f.responsible_farmer_user_id
+          LEFT JOIN order_delivery_quote_fulfillments qf ON qf.fulfillment_id=f.id
+          LEFT JOIN order_delivery_quotes q ON q.id=qf.quote_id
+          LEFT JOIN order_fulfillment_eta e ON e.fulfillment_id=f.id
           WHERE f.order_id=? ORDER BY f.id`, [id]),
         all(db, `SELECT id,fulfillment_id,status,reason,decision_reason,created_at,decided_at
           FROM order_cancellation_requests WHERE order_id=? ORDER BY created_at,id`, [id]),
@@ -156,7 +183,11 @@ function registerAdminOrderOversightRouter({ db, auth }) {
           currency: order.currency || "INR",
           createdAt: order.created_at,
           paidAt: order.paid_at,
-          address: parseJson(order.address, {}),
+          address: {
+            // Oversight needs only the destination PIN to understand coverage; keep
+            // street-level customer address details in the authorized exception workflow.
+            pincode: readOrderAddress(order, { expectedOrderId: order.id }).pincode || "",
+          },
           items: parseJson(order.items, []),
           couponCode: order.coupon_code_snapshot || null,
           discountMinor: Number(order.discount_minor || 0),
@@ -176,7 +207,34 @@ function registerAdminOrderOversightRouter({ db, auth }) {
           id: Number(fulfillment.id),
           farmerUserId: fulfillment.farmer_user_id === null ? null : Number(fulfillment.farmer_user_id),
           farmName: fulfillment.farm_name || null,
+          responsibleFarmerUserId: fulfillment.responsible_farmer_user_id === null ? null : Number(fulfillment.responsible_farmer_user_id),
+          responsibleFarmName: fulfillment.responsible_farm_name || null,
           ownershipStatus: fulfillment.ownership_status,
+          delivery: fulfillment.delivery_method ? {
+            method: fulfillment.delivery_method,
+            coverage: fulfillment.coverage_result,
+            distanceMeters: fulfillment.distance_meters_rounded === null ? null : Number(fulfillment.distance_meters_rounded),
+            earliestAt: fulfillment.earliest_at || null,
+            latestAt: fulfillment.latest_at || null,
+            eta: describeDeliveryEta({
+              method: fulfillment.delivery_method,
+              earliestAt: fulfillment.earliest_at || null,
+              latestAt: fulfillment.latest_at || null,
+              updatedAt: fulfillment.eta_updated_at || null,
+              quotedAt: fulfillment.quoted_at || null,
+              updatedByRole: fulfillment.updated_by_role || null,
+              modelVersion: fulfillment.model_version || null,
+              currentModelVersion: readEtaConfiguration().enabled ? readEtaConfiguration().modelVersion : null,
+              fulfillmentStatus: fulfillment.status,
+              progressAt: fulfillment.progress_at || null,
+              responsibilityChangedAt: fulfillment.responsibility_changed_at || null,
+              etaEventId: fulfillment.eta_event_id, progressEventId: fulfillment.progress_event_id,
+              responsibilityEventId: fulfillment.responsibility_event_id,
+              exceptionAt: fulfillment.exception_at || null, exceptionEventId: fulfillment.exception_event_id,
+              openExceptionCount: Number(fulfillment.open_delivery_exception_count || 0),
+            }),
+            openExceptionCount: Number(fulfillment.open_delivery_exception_count || 0),
+          } : null,
           status: fulfillment.status,
           acceptedAt: fulfillment.accepted_at,
           dispatchedAt: fulfillment.dispatched_at,

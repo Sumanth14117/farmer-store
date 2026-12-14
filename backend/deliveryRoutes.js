@@ -185,7 +185,17 @@ function normalizeFarmerSettings(value) {
   const fields = ["deliveryEnabled", "pickupEnabled", "coverageMode", "radiusMeters", "supportedPinCodes",
     "serviceLatitude", "serviceLongitude", "preparationMinMinutes", "preparationMaxMinutes",
     "pickupAddress", "pickupInstructions", "deliveryLocationConsent"];
-  if (!onlyKeys(value, fields) || fields.some((field) => !Object.hasOwn(value, field))) return null;
+  if (!value || typeof value !== "object" || Array.isArray(value) || !onlyKeys(value, fields)) return null;
+  // Pickup is only useful when a customer can be told where to collect the order and how.
+  // Validate the two private fields before the general presence check so a missing value
+  // identifies the exact field instead of a generic settings error.
+  if (value.pickupEnabled === true) {
+    const pickupAddress = typeof value.pickupAddress === "string" ? value.pickupAddress.trim() : "";
+    if (!pickupAddress) return { error: "Pickup address is required when pickup is enabled" };
+    const pickupInstructions = typeof value.pickupInstructions === "string" ? value.pickupInstructions.trim() : "";
+    if (!pickupInstructions) return { error: "Pickup instructions are required when pickup is enabled" };
+  }
+  if (fields.some((field) => !Object.hasOwn(value, field))) return null;
   if (typeof value.deliveryEnabled !== "boolean" || typeof value.pickupEnabled !== "boolean"
     || typeof value.deliveryLocationConsent !== "boolean"
     || (!value.deliveryEnabled && !value.pickupEnabled)
@@ -207,7 +217,6 @@ function normalizeFarmerSettings(value) {
     pins = [...new Set(value.supportedPinCodes.map(normalizePinCode))];
     if (pins.includes(null) || pins.length !== value.supportedPinCodes.length) return null;
   } else if (!Array.isArray(value.supportedPinCodes) || value.supportedPinCodes.length !== 0) return null;
-  if (value.pickupEnabled && !value.pickupAddress.trim() && !value.pickupInstructions.trim()) return null;
   return {
     ...value,
     pickupAddress: value.pickupAddress.trim(),
@@ -265,6 +274,7 @@ function createFarmerDeliverySettingsRouter({ db, auth }) {
   router.patch("/", writeLimit, requireCsrf(db), async (req, res) => {
     const settings = normalizeFarmerSettings(req.body);
     if (!settings) return res.status(400).json({ error: "Provide valid delivery coverage, preparation, pickup, and location-consent settings" });
+    if (settings.error) return res.status(400).json({ error: settings.error });
     let encrypted = null;
     const privatePayload = {
       latitude: settings.latitude,

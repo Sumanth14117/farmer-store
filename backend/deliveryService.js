@@ -42,7 +42,10 @@ async function loadFarmerProfile(db, farmerUserId) {
       authenticationTag: profile.location_payload_tag,
     }, { purpose: "farmer-profile" });
   }
-  return { ...profile, supportedPins: pins, privatePayload };
+  // Treat decrypted coordinates as untrusted persisted input too. This keeps
+  // malformed legacy/corrupt payloads from reaching distance calculations.
+  const serviceCoordinates = validateCoordinatePair(privatePayload.latitude, privatePayload.longitude);
+  return { ...profile, supportedPins: pins, privatePayload, serviceCoordinates };
 }
 
 async function buildDeliveryOptions(db, {
@@ -69,29 +72,34 @@ async function buildDeliveryOptions(db, {
     let isLegacyUnconfigured = !profile;
 
     if (profile) {
-      if (profile.location_payload_ciphertext) pickupPayload = profile.privatePayload;
+      const pickupAddress = typeof profile.privatePayload.pickupAddress === "string"
+        ? profile.privatePayload.pickupAddress.trim() : "";
+      const pickupInstructions = typeof profile.privatePayload.pickupInstructions === "string"
+        ? profile.privatePayload.pickupInstructions.trim() : "";
+      const hasPickupDetails = Boolean(pickupAddress && pickupInstructions);
+      if (hasPickupDetails) pickupPayload = { pickupAddress, pickupInstructions };
       if (profile.coverage_mode === "radius" && destinationCoordinates.available
-        && typeof profile.privatePayload.latitude === "number"
-        && typeof profile.privatePayload.longitude === "number") {
+        && profile.serviceCoordinates.available) {
         rawDistanceMeters = haversineDistanceMeters(
-          { latitude: profile.privatePayload.latitude, longitude: profile.privatePayload.longitude },
+          { latitude: profile.serviceCoordinates.latitude, longitude: profile.serviceCoordinates.longitude },
           { latitude: destinationCoordinates.latitude, longitude: destinationCoordinates.longitude },
         );
-        coverage = radiusCoverage(rawDistanceMeters, Number(profile.service_radius_meters)).covered ? "covered" : "outside";
+        const radiusResult = radiusCoverage(rawDistanceMeters, profile.service_radius_meters);
+        coverage = radiusResult.reason === "invalid_coverage_input"
+          ? "unknown"
+          : radiusResult.covered ? "covered" : "outside";
       } else if (profile.coverage_mode === "pincode") {
         const result = pinCoverage(destination?.pincode, profile.supportedPins);
         coverage = result.reason === "pincode_unavailable" ? "unknown" : result.covered ? "covered" : "outside";
-        if (destinationCoordinates.available
-          && typeof profile.privatePayload.latitude === "number"
-          && typeof profile.privatePayload.longitude === "number") {
+        if (destinationCoordinates.available && profile.serviceCoordinates.available) {
           rawDistanceMeters = haversineDistanceMeters(
-            { latitude: profile.privatePayload.latitude, longitude: profile.privatePayload.longitude },
+            { latitude: profile.serviceCoordinates.latitude, longitude: profile.serviceCoordinates.longitude },
             { latitude: destinationCoordinates.latitude, longitude: destinationCoordinates.longitude },
           );
         }
       }
       if (Number(profile.delivery_enabled) === 1 && coverage === "covered") availableMethods.push("delivery");
-      if (Number(profile.pickup_enabled) === 1) availableMethods.push("pickup");
+      if (Number(profile.pickup_enabled) === 1 && hasPickupDetails) availableMethods.push("pickup");
     } else {
       // Legacy farmers remain orderable during the separately-approved grace period.
       availableMethods = ["delivery"];

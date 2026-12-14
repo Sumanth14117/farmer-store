@@ -290,10 +290,11 @@ test("Google OAuth flow validates state, nonce, verified email, linking, and fir
     },
     generateAuthUrl(value) {
       options = value;
-      return "https://accounts.google.test/oauth";
+      return `https://accounts.google.test/oauth?state=${encodeURIComponent(value.state)}`;
     },
     async getToken(value) {
       assert.equal(value.codeVerifier, "verifier-for-tests");
+      assert.equal(value.redirect_uri, "http://localhost:4000/api/auth/google/callback");
       return {
         tokens: {
           id_token: "mock-id-token"
@@ -351,6 +352,18 @@ test("Google OAuth flow validates state, nonce, verified email, linking, and fir
     });
   }
   assert.equal((await request("/auth/google/status")).data.enabled, true);
+  const navigationCookies = jar();
+  const navigationStart = await request("/auth/google/start", { cookies: navigationCookies, redirect: "manual" });
+  assert.equal(navigationStart.response.status, 302);
+  assert.match(navigationStart.response.headers.get("location"), /^https:\/\/accounts\.google\.test\/oauth/);
+  assert.equal(navigationCookies.values.fs_oauth_state, options.state, "top-level start must set the state cookie");
+  assert.equal(new URL(navigationStart.response.headers.get("location")).searchParams.get("state"), options.state);
+  const navigationFlow = { cookies: navigationCookies, state: options.state, nonce: options.nonce };
+  const navigationResult = await callback(navigationFlow, {
+    identity: { sub: "google-navigation-user", email: "navigation@example.com", email_verified: true, nonce: options.nonce, name: "Navigation User" }
+  });
+  assert.equal(navigationResult.response.status, 302);
+  assert.match(navigationResult.response.headers.get("location"), /google=success/);
   let flow = await begin();
   let result = await callback(flow, {
     state: "forged-state",
