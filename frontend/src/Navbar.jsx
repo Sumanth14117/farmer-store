@@ -1,12 +1,22 @@
-import { useEffect, useReducer } from "react";
-import { Link, useLocation, useNavigate } from "react-router-dom";
+import { useEffect, useReducer, useRef } from "react";
+import { Link, NavLink, useLocation, useNavigate } from "react-router-dom";
 import { useAuth } from "./useAuth";
 import ThemeSelector from "./ThemeSelector";
+import { adminNavigationLinks, isAdminNavigationVisible } from "./adminNavigation.js";
 import {
   initialNavigationMenu,
   navigationMenuAfterKey,
   navigationMenuReducer,
 } from "./navigationMenu.js";
+
+// Shared active-route styling. NavLink also sets aria-current="page".
+function navigationLinkClass({ isActive }) {
+  return isActive ? "nav-link is-active" : "nav-link";
+}
+
+function NavItem({ to, children, onNavigate, ...rest }) {
+  return <NavLink to={to} onClick={onNavigate} className={navigationLinkClass} {...rest}>{children}</NavLink>;
+}
 
 export default function Navbar({
   cart
@@ -14,6 +24,8 @@ export default function Navbar({
   const navigate = useNavigate();
   const location = useLocation();
   const [menu, dispatch] = useReducer(navigationMenuReducer, initialNavigationMenu);
+  const toggleRef = useRef(null);
+  const panelRef = useRef(null);
   const {
     user,
     logout,
@@ -23,10 +35,20 @@ export default function Navbar({
   useEffect(() => {
     dispatch({ type: "close" });
   }, [location.pathname]);
+  // Move keyboard focus into the menu after React has rendered it open. The
+  // effect needs no timer: the links exist once the open state is committed.
+  useEffect(() => {
+    if (!menu.open) return;
+    panelRef.current?.querySelector(".nav-links a")?.focus();
+  }, [menu.open]);
   useEffect(() => {
     if (!menu.open) return undefined;
     const onKeyDown = (event) => {
-      if (navigationMenuAfterKey(menu, event.key) !== menu) dispatch({ type: "close" });
+      if (navigationMenuAfterKey(menu, event.key) !== menu) {
+        dispatch({ type: "close" });
+        // Escape returns focus to the control that opened the menu.
+        toggleRef.current?.focus();
+      }
     };
     document.addEventListener("keydown", onKeyDown);
     return () => document.removeEventListener("keydown", onKeyDown);
@@ -40,9 +62,11 @@ export default function Navbar({
     });
   }
   const closeOnNavigate = () => dispatch({ type: "close" });
+  const showAdminNavigation = isAdminNavigationVisible(user, unverified);
   return <header className="navbar">
     <Link className="brand" to="/store">🌾 Farmer Store</Link>
     <button
+      ref={toggleRef}
       type="button"
       className="nav-toggle"
       aria-expanded={menu.open}
@@ -51,15 +75,15 @@ export default function Navbar({
       onClick={() => dispatch({ type: "toggle" })}>
       <span aria-hidden="true">☰</span> Menu
     </button>
-    <div id="main-navigation" className={`nav-collapse${menu.open ? " is-open" : ""}`}>
+    <div ref={panelRef} id="main-navigation" className={`nav-collapse${menu.open ? " is-open" : ""}`}>
       <nav className="nav-links" aria-label="Main navigation">
-        <Link to="/store" onClick={closeOnNavigate}>Store</Link><Link to="/nearby" onClick={closeOnNavigate}>Nearby farmers</Link><Link to="/compare" onClick={closeOnNavigate}>Compare prices</Link>{user?.role === "customer" && <Link to="/orders" onClick={closeOnNavigate}>My orders</Link>}{user && <Link to="/notifications" onClick={closeOnNavigate}>Notifications</Link>}<Link to="/profile" onClick={closeOnNavigate}>Profile</Link>
-        {user?.role === "customer" && <><Link to="/wishlist" onClick={closeOnNavigate}>Wishlist</Link><Link to="/recently-viewed" onClick={closeOnNavigate}>Recently viewed</Link></>}
-        {user?.role === "customer" && <Link to="/farmer-application" onClick={closeOnNavigate}>Become a Farmer</Link>}
+        <NavItem to="/store" onNavigate={closeOnNavigate}>Store</NavItem><NavItem to="/nearby" onNavigate={closeOnNavigate}>Nearby farmers</NavItem><NavItem to="/compare" onNavigate={closeOnNavigate}>Compare prices</NavItem>{user?.role === "customer" && <NavItem to="/orders" onNavigate={closeOnNavigate}>My orders</NavItem>}{user && <NavItem to="/notifications" onNavigate={closeOnNavigate}>Notifications</NavItem>}<NavItem to="/profile" onNavigate={closeOnNavigate}>Profile</NavItem>
+        {user?.role === "customer" && <><NavItem to="/wishlist" onNavigate={closeOnNavigate}>Wishlist</NavItem><NavItem to="/recently-viewed" onNavigate={closeOnNavigate}>Recently viewed</NavItem></>}
+        {user?.role === "customer" && <NavItem to="/farmer-application" onNavigate={closeOnNavigate}>Become a Farmer</NavItem>}
         {/* Privileged links stay hidden while the offline identity is unverified. */}
-        {!unverified && user?.role === "farmer" && <><Link to="/farmer-application" onClick={closeOnNavigate}>Farmer status</Link><Link to="/farmer/products" onClick={closeOnNavigate}>My products</Link><Link to="/farmer/orders" onClick={closeOnNavigate}>Orders</Link><Link to="/farmer/analytics" onClick={closeOnNavigate}>Analytics</Link></>}
-        {!unverified && user?.role === "admin" && <><Link to="/dashboard" onClick={closeOnNavigate}>Admin dashboard</Link><Link to="/admin/products" onClick={closeOnNavigate}>Products</Link><Link to="/admin/coupons" onClick={closeOnNavigate}>Coupons</Link><Link to="/admin/order-requests" onClick={closeOnNavigate}>Order requests</Link><Link to="/admin/orders" onClick={closeOnNavigate}>Order oversight</Link><Link to="/admin/users" onClick={closeOnNavigate}>Users</Link><Link to="/admin/farmer-applications" onClick={closeOnNavigate}>Farmer applications</Link></>}
-        <Link to="/cart" onClick={closeOnNavigate} data-cart-target>Cart <span className="cart-count" aria-live="polite">{cartCount}</span></Link>
+        {!unverified && user?.role === "farmer" && <><NavItem to="/farmer-application" onNavigate={closeOnNavigate}>Farmer status</NavItem><NavItem to="/farmer/products" onNavigate={closeOnNavigate}>My products</NavItem><NavItem to="/farmer/orders" onNavigate={closeOnNavigate}>Orders</NavItem><NavItem to="/farmer/analytics" onNavigate={closeOnNavigate}>Analytics</NavItem></>}
+        {showAdminNavigation && adminNavigationLinks.map(link => <NavItem key={link.to} to={link.to} onNavigate={closeOnNavigate}>{link.label}</NavItem>)}
+        <NavItem to="/cart" onNavigate={closeOnNavigate} data-cart-target>Cart <span className="cart-count" aria-live="polite">{cartCount}</span></NavItem>
         {user
           ? <button type="button" className="nav-logout" onClick={handleLogout}>Sign out</button>
           : <Link className="nav-logout" to="/login" onClick={closeOnNavigate}>Sign in</Link>}
