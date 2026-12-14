@@ -296,6 +296,10 @@ async function main() {
       FRONTEND_BASE_URL: WEB,
       COOKIE_SECURE: "false",
       SESSION_COOKIE_SAME_SITE: "lax",
+      // M23 encrypts order address snapshots. This disposable key belongs to the
+      // throwaway E2E database only; production requires its own configured keyring.
+      ORDER_ADDRESS_ENCRYPTION_ACTIVE_KEY_VERSION: "1",
+      ORDER_ADDRESS_ENCRYPTION_KEY_V1: "dd".repeat(32),
       // The isolated browser journey signs up and logs in more than ten synthetic accounts
       // from one loopback client; keep the production default untouched and raise only this
       // disposable E2E server's authentication request budget.
@@ -471,6 +475,8 @@ async function main() {
     await customerPage.getByLabel("Postal code").fill("570001");
     await customerPage.getByRole("button", { name: "Check delivery and pickup options" }).click();
     await customerPage.getByText(/Coverage is unknown for this existing farmer/).waitFor();
+    // M23 requires an explicit method per farmer group; a legacy farmer offers delivery.
+    await customerPage.getByRole("radio", { name: "Delivery", exact: true }).check();
     await customerPage.getByRole("button", { name: "Place order" }).click();
     await customerPage.waitForURL(/\/success\?id=\d+/, { timeout: 20000 });
     await customerPage.getByRole("heading", { name: "Thank you!" }).waitFor();
