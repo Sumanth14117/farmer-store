@@ -15,11 +15,12 @@ function json(body, status = 200) {
 
 async function harness(t, url, fetchHandler) {
   const dom = new JSDOM("<!doctype html><html><body><div id='root'></div></body></html>", { url });
-  const old = { window: globalThis.window, document: globalThis.document, navigator: Object.getOwnPropertyDescriptor(globalThis, "navigator"), fetch: globalThis.fetch, BroadcastChannel: globalThis.BroadcastChannel, act: globalThis.IS_REACT_ACT_ENVIRONMENT };
+  const old = { window: globalThis.window, document: globalThis.document, navigator: Object.getOwnPropertyDescriptor(globalThis, "navigator"), fetch: globalThis.fetch, BroadcastChannel: globalThis.BroadcastChannel, Event: globalThis.Event, act: globalThis.IS_REACT_ACT_ENVIRONMENT };
   globalThis.window = dom.window;
   globalThis.document = dom.window.document;
   Object.defineProperty(globalThis, "navigator", { configurable: true, value: dom.window.navigator });
   globalThis.BroadcastChannel = undefined;
+  globalThis.Event = dom.window.Event;
   globalThis.IS_REACT_ACT_ENVIRONMENT = true;
   globalThis.fetch = fetchHandler;
   const { createRoot } = await import("react-dom/client");
@@ -33,6 +34,7 @@ async function harness(t, url, fetchHandler) {
     globalThis.window = old.window;
     globalThis.document = old.document;
     globalThis.BroadcastChannel = old.BroadcastChannel;
+    globalThis.Event = old.Event;
     globalThis.IS_REACT_ACT_ENVIRONMENT = old.act;
     if (old.navigator) Object.defineProperty(globalThis, "navigator", old.navigator);
     else delete globalThis.navigator;
@@ -131,13 +133,74 @@ test("Google-only password setup consumes the URL fragment and never persists it
   await act(async () => revokeOne.dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true })));
   assert.ok(calls.some(call => call.pathname.endsWith("/auth/sessions/s2") && call.method === "DELETE"));
   const setupMfa = [...dom.window.document.querySelectorAll("button")].find(button => button.textContent === "Setup MFA");
+  const mfaSetupPassword = [...dom.window.document.querySelectorAll("label")]
+    .find(label => label.textContent.includes("MFA setup current password")).querySelector("input");
+  await act(async () => setInput(mfaSetupPassword, "exact mfa setup password 123"));
   await act(async () => setupMfa.dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true })));
+  assert.equal(calls.find(call => call.pathname.endsWith("/auth/mfa/setup")).body.currentPassword, "exact mfa setup password 123");
+  assert.equal(mfaSetupPassword.value, "", "successful setup clears the dedicated password input");
+  assert.deepEqual(stored, [], "MFA setup credentials are never persisted through Web Storage");
+  assert.equal(dom.window.localStorage.length, 0);
+  assert.equal(dom.window.sessionStorage.length, 0);
   assert.match(dom.window.document.body.textContent, /TEST-SECRET/);
+  const disableForm = [...dom.window.document.querySelectorAll("form")].find(form => form.textContent.includes("Disable MFA"));
+  await act(async () => {
+    setInput(disableForm.querySelector('input[type="password"]'), "disable-only password 123");
+    setInput(disableForm.querySelector('input:not([type="password"])'), "123456");
+  });
+  await act(async () => disableForm.dispatchEvent(new dom.window.Event("submit", { bubbles: true, cancelable: true })));
+  assert.deepEqual(calls.find(call => call.pathname.endsWith("/auth/mfa/disable")).body,
+    { currentPassword: "disable-only password 123", code: "123456" });
   const confirmForm = [...dom.window.document.querySelectorAll("form")].find(candidate => candidate.textContent.includes("Confirm enable"));
   await act(async () => setInput(confirmForm.querySelector("input"), "123456"));
   await act(async () => confirmForm.dispatchEvent(new dom.window.Event("submit", { bubbles: true, cancelable: true })));
   assert.match(dom.window.document.body.textContent, /RECOVERY-CODE/);
   assert.ok(calls.some(call => call.pathname.endsWith("/auth/mfa/verify-enable") && call.method === "POST"));
+});
+
+test("MFA setup requires a password and does not submit an empty value", async (t) => {
+  const calls = [];
+  const { root, vite, dom } = await harness(t, "http://localhost/account-security", async (url, options = {}) => {
+    const pathname = new URL(String(url), "http://localhost").pathname;
+    calls.push({ pathname, body: options.body ? JSON.parse(options.body) : null });
+    if (pathname.endsWith("/auth/verification-status")) return json({ emailVerified: true, canSetPasswordWithGoogle: false, mfaEnabled: false });
+    if (pathname.endsWith("/auth/sessions")) return json({ sessions: [] });
+    if (pathname.endsWith("/auth/security-events")) return json({ events: [] });
+    return json({});
+  });
+  const { default: AccountSecurity } = await vite.ssrLoadModule("/src/AccountSecurity.jsx");
+  await act(async () => root.render(React.createElement(AccountSecurity)));
+  const input = [...dom.window.document.querySelectorAll("label")]
+    .find(label => label.textContent.includes("MFA setup current password")).querySelector("input");
+  assert.equal(input.required, true);
+  const setup = [...dom.window.document.querySelectorAll("button")].find(button => button.textContent === "Setup MFA");
+  await act(async () => setup.dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true })));
+  assert.match(dom.window.document.querySelector('[role="status"]').textContent, /Enter your current password to set up MFA/);
+  assert.equal(calls.some(call => call.pathname.endsWith("/auth/mfa/setup")), false);
+});
+
+test("MFA setup displays the backend error for an incorrect password without echoing the input", async (t) => {
+  const calls = [];
+  const wrongPassword = "incorrect mfa setup password 123";
+  const { root, vite, dom } = await harness(t, "http://localhost/account-security", async (url, options = {}) => {
+    const pathname = new URL(String(url), "http://localhost").pathname;
+    calls.push({ pathname, body: options.body ? JSON.parse(options.body) : null });
+    if (pathname.endsWith("/auth/verification-status")) return json({ emailVerified: true, canSetPasswordWithGoogle: false, mfaEnabled: false });
+    if (pathname.endsWith("/auth/sessions")) return json({ sessions: [] });
+    if (pathname.endsWith("/auth/security-events")) return json({ events: [] });
+    if (pathname.endsWith("/auth/mfa/setup")) return json({ error: "Current password is incorrect" }, 401);
+    return json({});
+  });
+  const { default: AccountSecurity } = await vite.ssrLoadModule("/src/AccountSecurity.jsx");
+  await act(async () => root.render(React.createElement(AccountSecurity)));
+  const input = [...dom.window.document.querySelectorAll("label")]
+    .find(label => label.textContent.includes("MFA setup current password")).querySelector("input");
+  await act(async () => setInput(input, wrongPassword));
+  const setup = [...dom.window.document.querySelectorAll("button")].find(button => button.textContent === "Setup MFA");
+  await act(async () => setup.dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true })));
+  assert.equal(calls.find(call => call.pathname.endsWith("/auth/mfa/setup")).body.currentPassword, wrongPassword);
+  assert.match(dom.window.document.querySelector('[role="status"]').textContent, /Current password is incorrect/);
+  assert.equal(dom.window.document.body.textContent.includes(wrongPassword), false);
 });
 
 test("email verification and password recovery components show generic, success, and expired-token states", async (t) => {
