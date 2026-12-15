@@ -1,5 +1,6 @@
-import { useRef, useState } from "react";
-import { Link } from "react-router-dom";
+import { useContext, useRef, useState } from "react";
+import { Link, useNavigate } from "react-router-dom";
+import { AuthContext } from "./authContext";
 import { getPriceComparison } from "./api";
 import { priceLabel } from "./marketplaceModel";
 import { farmerProfilePath } from "./farmerProfileModel";
@@ -26,6 +27,9 @@ function textField(value, onValue) {
 // price, stock figure and rating comes from the database, and the cart never keeps a client
 // price. The server revalidates the chosen offer again when the order is placed.
 export default function ComparePrices({ setCart }) {
+  const auth = useContext(AuthContext);
+  const user = auth?.user ?? null;
+  const navigate = useNavigate();
   const [filters, setFilters] = useState(EMPTY_FILTERS);
   const [groups, setGroups] = useState([]);
   const [total, setTotal] = useState(0);
@@ -88,6 +92,7 @@ export default function ComparePrices({ setCart }) {
   // The cart line is created from the product endpoint's current record, never from the offer
   // row on screen. If the listing changed, the customer is told instead of keeping a stale price.
   async function addOffer(offer, event) {
+    if (!user) { navigate(`/login?returnTo=${encodeURIComponent(window.location.pathname + window.location.search)}`); return; }
     if (!setCart || offer.available !== true) return;
     const source = captureAddSource(event?.currentTarget);
     setAddingId(offer.product_id);
@@ -250,6 +255,31 @@ export default function ComparePrices({ setCart }) {
             })}</tbody>
           </table>
         </div>
+        <ul className="offer-cards" aria-label={`Offers for ${group.name} on small screens`}>
+          {group.offers.map((offer) => {
+            const profileHref = offer.farmer_profile_available === true ? farmerProfilePath(offer.farmer_public_id) : "";
+            const purchasable = offer.available === true;
+            return <li key={offer.product_id} className={`offer-card${offer.is_cheapest && purchasable ? " is-cheapest" : ""}${purchasable ? "" : " offer-row-unavailable"}`}>
+              <div className="offer-card-head">
+                <p className="offer-card-farmer">{profileHref ? <Link className="farmer-name-link" to={profileHref}>{offer.farmer_name || "Farmer"}</Link> : (offer.farmer_name || "Farmer")}{offer.farmer_is_demo && <span className="demo-farm-badge">Demo</span>}</p>
+                {offer.is_cheapest && purchasable && <span className="cheapest-pill">Cheapest</span>}
+                {!purchasable && <span className="sold-out-pill">Sold out</span>}
+              </div>
+              <p className="offer-card-location">{offer.farmer_location || "Not listed"}</p>
+              <p className="offer-card-price"><strong>{priceLabel(offer.price, offer.unit)}</strong>{offer.unit !== group.unit && offer.base_unit && <span className="muted"> · per {offer.base_unit}</span>}{purchasable && offer.low_stock === true && <span className="stock-pill stock-pill-low">Low stock</span>}</p>
+              <dl className="offer-card-facts">
+                <div><dt>Price per {group.unit}</dt><dd>{unitPriceLabel(offer)}</dd></div>
+                <div><dt>Stock</dt><dd>{stockLabel(offer)}</dd></div>
+                <div><dt>Delivery</dt><dd>{offer.delivery_available ? (offer.preparation_min_minutes != null ? `Ready in ${offer.preparation_min_minutes}–${offer.preparation_max_minutes} min` : "Delivery available") : (offer.pickup_available ? "Pickup only" : "Not listed")}</dd></div>
+                <div><dt>Rating</dt><dd>{ratingLabel(offer)}</dd></div>
+              </dl>
+              <div className="offer-card-actions">
+                {purchasable ? <Link to={`/products/${offer.product_id}`}>View product</Link> : <span className="muted">No public listing page</span>}
+                {setCart && <button type="button" className="secondary-button" disabled={!purchasable || addingId === offer.product_id} onClick={(event) => addOffer(offer, event)}>{addingId === offer.product_id ? "Adding…" : (purchasable ? "Add to cart" : "Out of stock")}</button>}
+              </div>
+            </li>;
+          })}
+        </ul>
         {group.farmer_count === 1 && <p className="muted">Only one farmer currently offers this exact product and unit.</p>}
       </article>)}</div>
       <div className="farmer-pagination">

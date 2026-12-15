@@ -1,6 +1,8 @@
 import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { apiRequest } from "./api";
+import AuthExperience from "./AuthExperience";
+import ThemeSelector from "./ThemeSelector";
 
 // Credentials arrive in the URL fragment, which browsers never send to a server or
 // include in a Referer. Read it once, then immediately remove it from history.
@@ -33,11 +35,16 @@ export default function VerifyEmail() {
   }, [token, purpose]);
 
   return (
-    <div className="auth-page">
-      <h1>Email verification</h1>
-      <p role="status">{status === "loading" ? "Verifying…" : message}</p>
-      {status === "success" && <Link to="/login">Continue to sign in</Link>}
-      {status === "error" && <Link to="/login">Back to sign in</Link>}
-    </div>
+    <AuthExperience variant="signup">
+      <ThemeSelector className="theme-control--auth" />
+      <div className="auth-card">
+        <p className="auth-kicker">Account security</p>
+        <h1>Email verification</h1>
+        <p className="subtitle">Confirm your email address to protect your account.</p>
+        <p role="status">{status === "loading" ? "Verifying…" : message}</p>
+        {status === "success" && <p className="switch"><Link to="/login">Continue to sign in</Link></p>}
+        {status === "error" && <p className="switch"><Link to="/login">Back to sign in</Link></p>}
+      </div>
+    </AuthExperience>
   );
 }

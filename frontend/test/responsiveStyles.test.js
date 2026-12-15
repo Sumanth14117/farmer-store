@@ -68,9 +68,9 @@ test("long product categories and availability labels stay visually separate", (
 
 test("the navigation toggle exposes its expanded state and target", () => {
   const navbar = readFileSync(fileURLToPath(new URL("../src/Navbar.jsx", import.meta.url)), "utf8");
-  assert.match(navbar, /aria-expanded=\{menu\.open\}/);
+  assert.match(navbar, /aria-expanded=\{menuState\.open\}/);
   assert.match(navbar, /aria-controls="main-navigation"/);
-  assert.match(navbar, /aria-label=\{menu\.open \? "Close navigation" : "Open navigation"\}/);
+  assert.match(navbar, /aria-label=\{menuState\.open \? "Close navigation" : "Open navigation"\}/);
   assert.match(navbar, /id="main-navigation"/);
-  assert.match(navbar, /className=\{`nav-collapse\$\{menu\.open \? " is-open" : ""\}`\}/);
+  assert.match(navbar, /className=\{`nav-collapse\$\{menuState\.open \? " is-open" : ""\}`\}/);
 });

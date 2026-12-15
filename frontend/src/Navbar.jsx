@@ -1,7 +1,9 @@
-import { useEffect, useReducer, useRef } from "react";
+import { useEffect, useReducer, useRef, useState } from "react";
 import { Link, NavLink, useLocation, useNavigate } from "react-router-dom";
 import { useAuth } from "./useAuth";
 import ThemeSelector from "./ThemeSelector";
+import AppearanceOptions from "./AppearanceOptions";
+import UiIcon from "./components/UiIcon.jsx";
 import { adminNavigationLinks, isAdminNavigationVisible } from "./adminNavigation.js";
 import {
   initialNavigationMenu,
@@ -9,86 +11,201 @@ import {
   navigationMenuReducer,
 } from "./navigationMenu.js";
 
-// Shared active-route styling. NavLink also sets aria-current="page".
 function navigationLinkClass({ isActive }) {
   return isActive ? "nav-link is-active" : "nav-link";
 }
 
-function NavItem({ to, children, onNavigate, ...rest }) {
-  return <NavLink to={to} onClick={onNavigate} className={navigationLinkClass} {...rest}>{children}</NavLink>;
-}
-
-export default function Navbar({
-  cart
-}) {
+export default function Navbar({ cart }) {
   const navigate = useNavigate();
   const location = useLocation();
-  const [menu, dispatch] = useReducer(navigationMenuReducer, initialNavigationMenu);
+  const [scrolled, setScrolled] = useState(() => (typeof window !== "undefined" ? window.scrollY > 8 : false));
+  const [accountOpen, setAccountOpen] = useState(false);
   const toggleRef = useRef(null);
   const panelRef = useRef(null);
+  const accountRef = useRef(null);
+  const accountToggleRef = useRef(null);
   const {
     user,
     logout,
     unverified
   } = useAuth();
   const cartCount = cart.reduce((sum, item) => sum + (Number(item.qty) || 0), 0);
+  const [menuState, menuDispatch] = useReducer(navigationMenuReducer, initialNavigationMenu);
+
   useEffect(() => {
-    dispatch({ type: "close" });
+    menuDispatch({ type: "close" });
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    setAccountOpen(false);
   }, [location.pathname]);
-  // Move keyboard focus into the menu after React has rendered it open. The
-  // effect needs no timer: the links exist once the open state is committed.
+
   useEffect(() => {
-    if (!menu.open) return;
+    const onScroll = () => setScrolled(window.scrollY > 8);
+    window.addEventListener("scroll", onScroll, { passive: true });
+    return () => window.removeEventListener("scroll", onScroll);
+  }, []);
+
+  useEffect(() => {
+    if (!menuState.open) return;
     panelRef.current?.querySelector(".nav-links a")?.focus();
-  }, [menu.open]);
+  }, [menuState.open]);
+
   useEffect(() => {
-    if (!menu.open) return undefined;
+    if (!menuState.open) return undefined;
     const onKeyDown = (event) => {
-      if (navigationMenuAfterKey(menu, event.key) !== menu) {
-        dispatch({ type: "close" });
-        // Escape returns focus to the control that opened the menu.
+      if (navigationMenuAfterKey(menuState, event.key) !== menuState) {
+        menuDispatch({ type: "close" });
         toggleRef.current?.focus();
       }
     };
     document.addEventListener("keydown", onKeyDown);
     return () => document.removeEventListener("keydown", onKeyDown);
-  }, [menu]);
-  function handleLogout() {
-    dispatch({ type: "close" });
-    logout();
-    // The cart follows the new account or guest key after the user becomes null.
-    navigate("/login", {
-      replace: true
-    });
+  }, [menuState]);
+
+  useEffect(() => {
+    if (!accountOpen) return undefined;
+    const onClick = (event) => {
+      // The backdrop button closes the popover and restores focus itself.
+      if (event.target?.closest?.(".nav-account-backdrop")) return;
+      if (accountRef.current && !accountRef.current.contains(event.target)) setAccountOpen(false);
+    };
+    document.addEventListener("mousedown", onClick);
+    return () => document.removeEventListener("mousedown", onClick);
+  }, [accountOpen]);
+
+  useEffect(() => {
+    if (!accountOpen) return undefined;
+    const onKey = (event) => {
+      if (event.key !== "Escape") return;
+      event.stopImmediatePropagation();
+      accountToggleRef.current?.focus();
+      setAccountOpen(false);
+    };
+    document.addEventListener("keydown", onKey, true);
+    return () => document.removeEventListener("keydown", onKey, true);
+  }, [accountOpen]);
+
+  function closeAccountMenu(restoreFocus = false) {
+    if (restoreFocus) accountToggleRef.current?.focus();
+    setAccountOpen(false);
   }
-  const closeOnNavigate = () => dispatch({ type: "close" });
+
+  function handleLogout() {
+    menuDispatch({ type: "close" });
+    setAccountOpen(false);
+    logout();
+    navigate("/login", { replace: true });
+  }
+
+  const closeOnNavigate = () => menuDispatch({ type: "close" });
+
+  function openSearch() {
+    menuDispatch({ type: "close" });
+    if (location.pathname === "/store") {
+      window.setTimeout(() => document.getElementById("market-search")?.focus(), 30);
+    } else {
+      navigate("/store", { state: { focusSearch: true } });
+    }
+  }
+
   const showAdminNavigation = isAdminNavigationVisible(user, unverified);
-  return <header className="navbar">
-    <Link className="brand" to="/store">🌾 Farmer Store</Link>
-    <button
-      ref={toggleRef}
-      type="button"
-      className="nav-toggle"
-      aria-expanded={menu.open}
-      aria-controls="main-navigation"
-      aria-label={menu.open ? "Close navigation" : "Open navigation"}
-      onClick={() => dispatch({ type: "toggle" })}>
-      <span aria-hidden="true">☰</span> Menu
-    </button>
-    <div ref={panelRef} id="main-navigation" className={`nav-collapse${menu.open ? " is-open" : ""}`}>
-      <nav className="nav-links" aria-label="Main navigation">
-        <NavItem to="/store" onNavigate={closeOnNavigate}>Store</NavItem><NavItem to="/nearby" onNavigate={closeOnNavigate}>Nearby farmers</NavItem><NavItem to="/compare" onNavigate={closeOnNavigate}>Compare prices</NavItem>{user?.role === "customer" && <NavItem to="/orders" onNavigate={closeOnNavigate}>My orders</NavItem>}{user && <NavItem to="/notifications" onNavigate={closeOnNavigate}>Notifications</NavItem>}<NavItem to="/profile" onNavigate={closeOnNavigate}>Profile</NavItem>
-        {user?.role === "customer" && <><NavItem to="/wishlist" onNavigate={closeOnNavigate}>Wishlist</NavItem><NavItem to="/recently-viewed" onNavigate={closeOnNavigate}>Recently viewed</NavItem></>}
-        {user?.role === "customer" && <NavItem to="/farmer-application" onNavigate={closeOnNavigate}>Become a Farmer</NavItem>}
-        {/* Privileged links stay hidden while the offline identity is unverified. */}
-        {!unverified && user?.role === "farmer" && <><NavItem to="/farmer-application" onNavigate={closeOnNavigate}>Farmer status</NavItem><NavItem to="/farmer/products" onNavigate={closeOnNavigate}>My products</NavItem><NavItem to="/farmer/orders" onNavigate={closeOnNavigate}>Orders</NavItem><NavItem to="/farmer/analytics" onNavigate={closeOnNavigate}>Analytics</NavItem></>}
-        {showAdminNavigation && adminNavigationLinks.map(link => <NavItem key={link.to} to={link.to} onNavigate={closeOnNavigate}>{link.label}</NavItem>)}
-        <NavItem to="/cart" onNavigate={closeOnNavigate} data-cart-target>Cart <span className="cart-count" aria-live="polite">{cartCount}</span></NavItem>
-        {user
-          ? <button type="button" className="nav-logout" onClick={handleLogout}>Sign out</button>
-          : <Link className="nav-logout" to="/login" onClick={closeOnNavigate}>Sign in</Link>}
-      </nav>
-    </div>
-    <ThemeSelector className="theme-control--navbar" />
-  </header>;
+
+  return (
+    <>
+      {menuState.open && <button type="button" className="nav-backdrop" aria-label="Close navigation" onClick={() => menuDispatch({ type: "close" })} />}
+      {accountOpen && <button type="button" className="nav-account-backdrop" aria-label="Close account menu" onClick={() => closeAccountMenu(true)} />}
+      <header className={`navbar${scrolled ? " is-scrolled" : ""}${menuState.open ? " is-open" : ""}`}>
+        <Link className="brand" to="/" aria-label="Farmer Store home">
+          <span className="brand-mark"><img src="/images/farmer-store-logo.webp" alt="" /></span>
+          <span className="brand-name">Farmer Store</span>
+        </Link>
+        <button
+          ref={toggleRef}
+          type="button"
+          className="nav-toggle"
+          aria-expanded={menuState.open}
+          aria-controls="main-navigation"
+          aria-label={menuState.open ? "Close navigation" : "Open navigation"}
+          onClick={() => menuDispatch({ type: "toggle" })}>
+          <UiIcon name={menuState.open ? "close" : "menu"} />
+          <span>{menuState.open ? "Close" : "Menu"}</span>
+        </button>
+        <div ref={panelRef} id="main-navigation" className={`nav-collapse${menuState.open ? " is-open" : ""}`}>
+          <nav className="nav-links" aria-label="Main navigation">
+            <div className="nav-group nav-group--primary">
+              <span className="nav-group-label">Browse</span>
+              <NavLink to="/store" onClick={closeOnNavigate} className={navigationLinkClass}>Store</NavLink>
+              <NavLink to="/nearby" onClick={closeOnNavigate} className={navigationLinkClass}>Nearby farmers</NavLink>
+              <NavLink to="/compare" onClick={closeOnNavigate} className={navigationLinkClass}>Compare prices</NavLink>
+              <NavLink to="/cart" onClick={closeOnNavigate} className={navigationLinkClass} data-cart-target>
+                <UiIcon name="cart" /><span>Cart</span> <span className="cart-count" aria-live="polite">{cartCount}</span>
+              </NavLink>
+            </div>
+            {(user?.role === "customer" || (user && user.role !== "customer")) && <div className="nav-group nav-group--account-area">
+              <span className="nav-group-label">My account</span>
+              {user?.role === "customer" && <NavLink to="/orders" onClick={closeOnNavigate} className={navigationLinkClass}>My orders</NavLink>}
+              {user && <NavLink to="/notifications" onClick={closeOnNavigate} className={navigationLinkClass}>Notifications</NavLink>}
+              <NavLink to="/profile" onClick={closeOnNavigate} className={navigationLinkClass}>Profile</NavLink>
+              {user?.role === "customer" && <>
+                <NavLink to="/wishlist" onClick={closeOnNavigate} className={navigationLinkClass}>Wishlist</NavLink>
+                <NavLink to="/recently-viewed" onClick={closeOnNavigate} className={navigationLinkClass}>Recently viewed</NavLink>
+              </>}
+              {user?.role === "customer" && <NavLink to="/farmer-application" onClick={closeOnNavigate} className={navigationLinkClass}>Become a Farmer</NavLink>}
+            </div>}
+            {!unverified && user?.role === "farmer" && <div className="nav-group nav-group--farmer">
+              <span className="nav-group-label">Farmer tools</span>
+              <NavLink to="/farmer-application" onClick={closeOnNavigate} className={navigationLinkClass}>Farmer status</NavLink>
+              <NavLink to="/farmer/products" onClick={closeOnNavigate} className={navigationLinkClass}>My products</NavLink>
+              <NavLink to="/farmer/orders" onClick={closeOnNavigate} className={navigationLinkClass}>Orders</NavLink>
+              <NavLink to="/farmer/analytics" onClick={closeOnNavigate} className={navigationLinkClass}>Analytics</NavLink>
+            </div>}
+            {showAdminNavigation && <div className="nav-group nav-group--admin">
+              <span className="nav-group-label">Administration</span>
+              {adminNavigationLinks.map(link => <NavLink key={link.to} to={link.to} onClick={closeOnNavigate} className={navigationLinkClass}>{link.label}</NavLink>)}
+            </div>}
+          </nav>
+          <div className="nav-actions">
+            <button type="button" className="nav-icon-button" aria-label="Search products" title="Search products" onClick={openSearch}>
+              <UiIcon name="search" />
+            </button>
+            {user?.role === "customer" && (
+              <NavLink to="/wishlist" className="nav-icon-button" aria-label="Wishlist" title="Wishlist" onClick={closeOnNavigate}>
+                <UiIcon name="heart" />
+              </NavLink>
+            )}
+            {user ? (
+              <div className="nav-account" ref={accountRef}>
+                <button
+                  ref={accountToggleRef}
+                  type="button"
+                  className="nav-account-toggle"
+                  aria-expanded={accountOpen}
+                  aria-controls="account-popover"
+                  onClick={() => {
+                    if (accountOpen) closeAccountMenu(false);
+                    else setAccountOpen(true);
+                  }}>
+                  <span className="nav-account-avatar" aria-hidden="true">{(user.name || "A").trim().charAt(0).toUpperCase()}</span>
+                  <span className="nav-account-name">{user.name || "Account"}</span>
+                </button>
+                {accountOpen && (
+                  <div id="account-popover" className="nav-account-menu">
+                    <NavLink to="/profile" onClick={closeOnNavigate} className="nav-account-item">Profile</NavLink>
+                    <NavLink to="/account-security" onClick={closeOnNavigate} className="nav-account-item">Account security</NavLink>
+                    <AppearanceOptions />
+                    <button type="button" className="nav-account-item" onClick={handleLogout}>Sign out</button>
+                  </div>
+                )}
+              </div>
+            ) : (
+              <div className="nav-guest-actions">
+                <Link className="nav-logout" to="/login" onClick={closeOnNavigate}>Sign in</Link>
+                <Link className="nav-signup" to="/signup" onClick={closeOnNavigate}>Sign up</Link>
+              </div>
+            )}
+            <ThemeSelector className="theme-control--navbar" />
+          </div>
+        </div>
+      </header>
+    </>
+  );
 }

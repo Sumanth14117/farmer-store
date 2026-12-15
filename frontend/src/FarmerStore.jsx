@@ -1,8 +1,10 @@
-import { useEffect, useState } from "react";
-import { Link } from "react-router-dom";
+import { useContext, useEffect, useState } from "react";
+import { Link, useLocation, useNavigate } from "react-router-dom";
+import { AuthContext } from "./authContext";
 import { getProducts, getProductCategories } from "./api";
 import ProductCard from "./components/ProductCard";
 import { MarketplaceHighlights } from "./MarketplaceExperience";
+import CustomerHome from "./CustomerHome";
 import SearchAutocomplete from "./SearchAutocomplete";
 import { addCartLine, captureAddSource, flyToCart, validateOfferForCart } from "./cartFeedback";
 
@@ -26,6 +28,10 @@ function activeFilterCount(query) {
 }
 
 export default function FarmerStore({ cart, setCart }) {
+  const auth = useContext(AuthContext);
+  const user = auth?.user ?? null;
+  const navigate = useNavigate();
+  const location = useLocation();
   const [products, setProducts] = useState([]);
   const [categories, setCategories] = useState([]);
   const [total, setTotal] = useState(0);
@@ -54,6 +60,15 @@ export default function FarmerStore({ cart, setCart }) {
     getProductCategories().then(data => active && setCategories(data.categories || [])).catch(() => {});
     return () => { active = false; };
   }, []);
+
+  useEffect(() => {
+    if (!location.state?.focusSearch) return undefined;
+    const timer = window.setTimeout(() => {
+      document.getElementById("market-search")?.focus();
+      navigate(location.pathname, { replace: true, state: null });
+    }, 80);
+    return () => window.clearTimeout(timer);
+  }, [location.state, location.pathname, navigate]);
 
   useEffect(() => {
     let active = true;
@@ -109,6 +124,7 @@ export default function FarmerStore({ cart, setCart }) {
   }
 
   async function addToCart(product, options = {}) {
+    if (!user) { navigate(`/login?returnTo=${encodeURIComponent(window.location.pathname + window.location.search)}`); return; }
     const source = captureAddSource(options.source);
     const offer = await validateOfferForCart(product);
     setCart(current => addCartLine(current, offer));
@@ -129,7 +145,11 @@ export default function FarmerStore({ cart, setCart }) {
           ? "No matching products"
           : "No products available yet";
 
-  return <section className="store-page" aria-busy={loading}>
+  const isCustomer = user?.role === "customer";
+
+  return <>
+    <section className="store-page" aria-busy={loading}>
+    {isCustomer && <CustomerHome user={user} />}
     <div className="store-heading">
       <div>
         <p className="eyebrow">Fresh from local farms</p>
@@ -186,7 +206,8 @@ export default function FarmerStore({ cart, setCart }) {
     <div className="store-discovery">
       <MarketplaceHighlights onAdd={addToCart} />
     </div>
-  </section>;
+  </section>
+  </>;
 }
 
 function findTopLevelCategory(category, categories) {

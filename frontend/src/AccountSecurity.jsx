@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { getSecurityEvents, getSessions, getVerificationStatus, mfaDisable, mfaSetup, mfaVerifyEnable, requestEmailChange, resendVerification, revokeOtherSessions, revokeSession, startGoogleReauth, updatePassword } from "./api";
+import AuthPasswordField from "./AuthPasswordField";
 function initialGoogleReauthProof() {
   if (typeof window === "undefined") return "";
   return window.location.hash.match(/^#google-reauth=([A-Za-z0-9_-]{32,200})$/)?.[1] || "";
@@ -92,7 +93,7 @@ export default function AccountSecurity() {
   }
 
   return (
-    <div className="auth-page">
+    <div className="content-page account-security-page">
       <h1>Account security</h1>
       {msg && <p role="status">{msg}</p>}
       <section>
@@ -108,8 +109,8 @@ export default function AccountSecurity() {
           {googleReauthProof && <p role="status">Google verification complete. You can set a password now.</p>}
         </>}
         <form onSubmit={changePassword}>
-          {!status?.canSetPasswordWithGoogle && <label>Current password <input type="password" value={currentPassword} onChange={e => setCurrentPassword(e.target.value)} /></label>}
-          <label>New password <input type="password" value={newPassword} onChange={e => setNewPassword(e.target.value)} /></label>
+          {!status?.canSetPasswordWithGoogle && <AuthPasswordField id="security-current-password" label="Current password" autoComplete="current-password" value={currentPassword} onChange={e => setCurrentPassword(e.target.value)} />}
+          <AuthPasswordField id="security-new-password" label="New password" autoComplete="new-password" value={newPassword} onChange={e => setNewPassword(e.target.value)} />
           <button type="submit" disabled={Boolean(status?.canSetPasswordWithGoogle && !googleReauthProof)}>{status?.canSetPasswordWithGoogle ? "Set password" : "Change password"}</button>
         </form>
       </section>
@@ -117,7 +118,7 @@ export default function AccountSecurity() {
         <h2>Change email</h2>
         <form onSubmit={changeEmail}>
           <label>New email <input type="email" value={newEmail} onChange={e => setNewEmail(e.target.value)} /></label>
-          <label>Current password <input type="password" value={currentPassword} onChange={e => setCurrentPassword(e.target.value)} /></label>
+          <AuthPasswordField id="security-email-current-password" label="Current password" autoComplete="current-password" value={currentPassword} onChange={e => setCurrentPassword(e.target.value)} />
           <button type="submit">Change email</button>
         </form>
       </section>
@@ -132,8 +133,7 @@ export default function AccountSecurity() {
       </section>
       <section>
         <h2>MFA</h2>
-        <label>MFA setup current password <input type="password" autoComplete="current-password" required
-          value={mfaSetupPassword} onChange={e => setMfaSetupPassword(e.target.value)} /></label>
+        <AuthPasswordField id="security-mfa-setup-password" label="MFA setup current password" autoComplete="current-password" value={mfaSetupPassword} onChange={e => setMfaSetupPassword(e.target.value)} />
         <button onClick={setupMfa}>Setup MFA</button>
         {mfaSecret && <p>Secret: {mfaSecret}</p>}
         {mfaSecret && <button type="button" onClick={cancelMfaSetup}>Cancel MFA setup</button>}
@@ -142,7 +142,7 @@ export default function AccountSecurity() {
           <button type="submit">Confirm enable</button>
         </form>
         <form onSubmit={disableMfa}>
-          <label>Current password <input type="password" value={currentPassword} onChange={e => setCurrentPassword(e.target.value)} /></label>
+          <AuthPasswordField id="security-disable-password" label="Current password" autoComplete="current-password" value={currentPassword} onChange={e => setCurrentPassword(e.target.value)} />
           <label>Code <input value={mfaCode} onChange={e => setMfaCode(e.target.value)} /></label>
           <button type="submit">Disable MFA</button>
         </form>

@@ -270,8 +270,11 @@ export async function logoutUser() {
     if (!newerSignIn()) clearAccessToken();
   }
 }
+// A status check must not hang forever: a server that never answers leaves the
+// sign-in page stuck on "checking". A timeout is reported as a server problem.
 export const getGoogleStatus = () => apiRequest("/auth/google/status", {
-  auth: false
+  auth: false,
+  timeoutMs: 8000
 });
 export const startGoogleLogin = async () => {
   // Start through a top-level backend navigation so the OAuth state cookie is

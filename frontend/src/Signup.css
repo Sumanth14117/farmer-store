@@ -4,5 +4,5 @@
 .otp-card input { letter-spacing: 0.35em; font-size: 1.25rem; text-align: center; font-variant-numeric: tabular-nums; }
 .otp-intro { margin: 0 0 0.5rem; color: var(--color-text-muted, #475569); }
 .otp-help { margin: 0; font-size: 0.875rem; color: var(--color-text-muted, #475569); }
-.otp-secondary { background: transparent; color: var(--color-primary, #166534); border: 1px solid currentColor; }
+.otp-secondary { min-height: 44px; background: transparent; color: var(--color-primary, #166534); border: 1px solid currentColor; }
 .link-button { background: none; border: 0; padding: 0; color: inherit; text-decoration: underline; cursor: pointer; font: inherit; }

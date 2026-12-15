@@ -16,6 +16,7 @@ import path from "node:path";
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
+import { finalizeRun, removeDirectoryWithRetry, waitForProcessExit } from "./cleanup.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(HERE, "..");
@@ -37,6 +38,7 @@ const frontendDist = path.join(tempRoot, "frontend-dist");
 const artifacts = path.join(tempRoot, "artifacts");
 const children = [];
 let browser;
+let readDb;
 
 function log(step, detail = "") {
   console.log(`[e2e] ${step}${detail ? ` — ${detail}` : ""}`);
@@ -117,7 +119,7 @@ async function signup(name, email) {
 async function login(page, email) {
   await page.goto(`${WEB}/login`);
   await page.getByLabel("Email").fill(email);
-  await page.getByLabel("Password").fill(PASSWORD);
+  await page.locator("#login-password").fill(PASSWORD);
   await page.getByRole("button", { name: "Sign in" }).click();
   await page.waitForURL(/\/store$/, { timeout: 20000 });
 }
@@ -140,6 +142,10 @@ async function assertTheme(page, preference, theme) {
   ), { expectedPreference: preference, expectedTheme: theme });
 }
 
+async function clickTheme(page, mode) {
+  await page.getByRole("button", { name: mode === "dark" ? "Use dark theme" : "Use light theme" }).click();
+}
+
 async function verifyThemeBehavior({ customerPage, farmerPage, adminPage }) {
   log("theme selector follows system settings, persists choices and remains accessible");
   const guestContext = await browser.newContext({
@@ -149,37 +155,41 @@ async function verifyThemeBehavior({ customerPage, farmerPage, adminPage }) {
   try {
     const page = await guestContext.newPage();
     await page.goto(`${WEB}/login`);
-    const selector = page.getByLabel("Color theme");
-    assert.equal(await selector.inputValue(), "system");
+    const selector = page.getByRole("group", { name: "Color theme" });
+    assert.equal(await selector.getByRole("button").count(), 2, "Light and Dark stay visible in the compact theme control");
+    assert.equal(await selector.locator(".theme-control-option[aria-pressed='true']").getAttribute("aria-label"), "Use light theme");
     await assertTheme(page, "system", "light");
-    assert.deepEqual(await selector.locator("option").allTextContents(), ["Light", "Dark", "System"]);
 
-    await selector.selectOption("dark");
+    await clickTheme(page, "dark");
     await assertTheme(page, "dark", "dark");
     assert.equal(await page.evaluate(() => getComputedStyle(document.body).backgroundColor), "rgb(17, 26, 22)");
     assert.equal(await page.evaluate(() => localStorage.getItem("farmer-store-theme")), "dark");
     await page.reload();
-    assert.equal(await page.getByLabel("Color theme").inputValue(), "dark");
     await assertTheme(page, "dark", "dark");
     await page.goto(`${WEB}/signup`);
-    assert.equal(await page.getByLabel("Color theme").inputValue(), "dark", "preference persists across unauthenticated routes");
+    assert.equal(await page.locator(".theme-control-option[aria-pressed='true']").getAttribute("aria-label"), "Use dark theme", "preference persists across unauthenticated routes");
 
     await page.emulateMedia({ colorScheme: "light" });
     await assertTheme(page, "dark", "dark");
-    await page.getByLabel("Color theme").selectOption("light");
+    await clickTheme(page, "light");
     await page.emulateMedia({ colorScheme: "dark" });
     await assertTheme(page, "light", "light");
-    await page.getByLabel("Color theme").selectOption("system");
+    await page.evaluate(() => localStorage.removeItem("farmer-store-theme"));
+    await page.reload();
     await assertTheme(page, "system", "dark");
     await page.emulateMedia({ colorScheme: "light" });
     await assertTheme(page, "system", "light");
     assert.equal(await page.evaluate(() => getComputedStyle(document.body).backgroundColor), "rgb(247, 249, 245)");
 
+    // /signup uses the standalone AuthExperience and has no marketplace Navbar.
+    // Mobile navigation lives on the public marketplace routes.
+    await page.goto(`${WEB}/store`);
     await page.setViewportSize({ width: 768, height: 900 });
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth), true, "the theme control must not cause tablet overflow");
     await page.setViewportSize({ width: 390, height: 844 });
+    await page.locator(".nav-toggle").click();
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth), true, "the guest theme control must not cause mobile overflow");
-    const controlBounds = await page.getByLabel("Color theme").boundingBox();
+    const controlBounds = await page.getByRole("group", { name: "Color theme" }).boundingBox();
     assert.ok(controlBounds.x >= 0 && controlBounds.x + controlBounds.width <= 390, "theme selector must remain within the mobile viewport");
   } finally {
     await guestContext.close();
@@ -197,26 +207,40 @@ async function verifyThemeBehavior({ customerPage, farmerPage, adminPage }) {
       });
     });
     await page.goto(`${WEB}/login`);
-    await page.getByLabel("Color theme").selectOption("dark");
+    await clickTheme(page, "dark");
     await assertTheme(page, "dark", "dark");
   } finally {
     await restrictedContext.close();
   }
 
   await customerPage.goto(`${WEB}/store`);
-  await customerPage.getByLabel("Color theme").selectOption("dark");
+  await clickTheme(customerPage, "dark");
   await customerPage.goto(`${WEB}/cart`);
+  await assertTheme(customerPage, "dark", "dark");
+  await customerPage.locator(".nav-account-toggle").click();
+  const appearance = customerPage.getByRole("group", { name: "Appearance" });
+  await appearance.getByRole("button", { name: "System" }).click();
+  await assertTheme(customerPage, "system", "light");
+  assert.equal(await customerPage.evaluate(() => localStorage.getItem("farmer-store-theme")), "system");
+  await customerPage.emulateMedia({ colorScheme: "dark" });
+  await assertTheme(customerPage, "system", "dark");
+  await customerPage.emulateMedia({ colorScheme: "light" });
+  await assertTheme(customerPage, "system", "light");
+  await customerPage.keyboard.press("Escape");
+  assert.equal(await customerPage.locator("#account-popover").count(), 0, "Escape closes the account popover");
+  assert.equal(await customerPage.evaluate(() => document.activeElement?.classList.contains("nav-account-toggle")), true, "Escape returns focus to the account button");
+  await clickTheme(customerPage, "dark");
   await assertTheme(customerPage, "dark", "dark");
   await customerPage.setViewportSize({ width: 390, height: 844 });
   assert.equal(await customerPage.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth), true, "the mobile customer navigation must not overflow");
 
   await farmerPage.goto(`${WEB}/farmer/products`);
-  await farmerPage.getByLabel("Color theme").selectOption("light");
+  await clickTheme(farmerPage, "light");
   await farmerPage.goto(`${WEB}/farmer-application`);
   await assertTheme(farmerPage, "light", "light");
 
   await adminPage.goto(`${WEB}/admin/users`);
-  await adminPage.getByLabel("Color theme").selectOption("dark");
+  await clickTheme(adminPage, "dark");
   await adminPage.getByRole("heading", { name: "User management" }).waitFor();
   await assertTheme(adminPage, "dark", "dark");
 }
@@ -330,7 +354,6 @@ async function main() {
   assert.ok(defaultCategoryId, "E2E requires an active top-level product category");
   const db = new sqlite3.Database(dbPath);
   db.configure("busyTimeout", 5000);
-  let readDb;
   try {
     await sql(db, "UPDATE users SET role='farmer' WHERE id IN (?,?,?)", [farmer.user.id, farmer2.user.id, farmer3.user.id]);
     await sql(db, "UPDATE users SET role='admin', is_admin=1 WHERE id=?", [admin.user.id]);
@@ -685,6 +708,7 @@ async function main() {
     await customerPage.getByRole("button", { name: "Find farmers" }).click();
     await customerPage.getByRole("heading", { name: "E2E Farm" }).waitFor();
 
+    await customerPage.setViewportSize({ width: 1280, height: 900 });
     log("11/15 customer compares identical products and sees the cheapest offer");
     await customerPage.goto(`${WEB}/compare`);
     await customerPage.getByLabel("Product to compare").fill("E2E Compare Spinach");
@@ -810,7 +834,7 @@ async function main() {
     await customerPage.goto(`${WEB}/farmer/analytics`);
     await customerPage.waitForURL(/\/store$/, { timeout: 20000 });
 
-    await farmerPage.getByLabel("Color theme").selectOption("dark");
+    await clickTheme(farmerPage, "dark");
     await farmerPage.setViewportSize({ width: 390, height: 844 });
     await farmerPage.waitForFunction(() => document.documentElement.dataset.theme === "dark");
     const analyticsOverflow = await farmerPage.evaluate(() => ({
@@ -830,7 +854,7 @@ async function main() {
     assert.ok(analyticsWidth.x >= 0 && analyticsWidth.x + analyticsWidth.width <= 390, "charts must fit the mobile viewport");
     const mobileTable = await farmerPage.locator('details[data-chart-table="top-products"]').boundingBox();
     assert.ok(mobileTable.x >= 0 && mobileTable.x + mobileTable.width <= 390, "chart data tables must fit the mobile viewport");
-    await farmerPage.getByLabel("Color theme").selectOption("light");
+    await clickTheme(farmerPage, "light");
     await farmerPage.setViewportSize({ width: 1280, height: 900 });
 
     log("13/15 another farmer cannot see these analytics");
@@ -1047,22 +1071,28 @@ async function main() {
 
 const cleanup = async () => {
   await browser?.close().catch(() => {});
+  if (readDb) {
+    try { await new Promise((resolve) => readDb.close(() => resolve())); } catch {}
+    readDb = null;
+  }
   for (const child of children) {
-    if (child.exitCode === null) {
-      child.kill();
+    if (child.exitCode === null && child.signalCode === null) {
+      try { child.kill(); } catch {}
       if (process.platform === "win32" && child.pid) {
         spawnSync("taskkill", ["/pid", String(child.pid), "/T", "/F"], { stdio: "ignore" });
       }
+      await waitForProcessExit(child, 5000);
     }
   }
-  fs.rmSync(tempRoot, { recursive: true, force: true });
+  return removeDirectoryWithRetry(tempRoot, { attempts: 8, initialDelayMs: 100, maxDelayMs: 1000 });
 };
 
-main()
-  .then(async () => { await cleanup(); process.exit(0); })
-  .catch(async (error) => {
-    console.error(error);
-    console.error("[e2e] screenshots (if any) were written to", artifacts);
-    await cleanup();
-    process.exit(1);
-  });
+let mainError = null;
+try {
+  await main();
+} catch (error) {
+  mainError = error;
+}
+const cleanupResult = await cleanup();
+if (mainError) console.error("[e2e] screenshots (if any) were written to", artifacts);
+process.exit(finalizeRun({ mainError, cleanupResult }));

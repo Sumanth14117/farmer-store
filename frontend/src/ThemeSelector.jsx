@@ -1,26 +1,52 @@
 import { useTheme } from "./themeContext";
 
-function ThemeIcon({ preference }) {
-  if (preference === "light") {
-    return <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4" /><path d="M12 2v2m0 16v2M4.93 4.93l1.42 1.42m11.3 11.3 1.42 1.42M2 12h2m16 0h2M4.93 19.07l1.42-1.42m11.3-11.3 1.42-1.42" /></svg>;
-  }
-  if (preference === "dark") {
-    return <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20.2 15.1A8.5 8.5 0 0 1 8.9 3.8 8.5 8.5 0 1 0 20.2 15.1Z" /></svg>;
-  }
-  return <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="13" rx="2" /><path d="M8 21h8m-4-4v4" /></svg>;
+function SunIcon() {
+  return (
+    <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+      <circle cx="12" cy="12" r="3.6" />
+      <path d="M12 2.6v2.1M12 19.3v2.1M4.4 4.4l1.5 1.5M18.1 18.1l1.5 1.5M2.6 12h2.1M19.3 12h2.1M4.4 19.6l1.5-1.5M18.1 5.9l1.5-1.5" />
+    </svg>
+  );
 }
 
-export default function ThemeSelector({ className = "" }) {
-  const { preference, setPreference } = useTheme();
+function MoonIcon() {
   return (
-    <label className={`theme-control ${className}`.trim()}>
-      <ThemeIcon preference={preference} />
-      <span className="sr-only">Color theme</span>
-      <select aria-label="Color theme" value={preference} onChange={(event) => setPreference(event.target.value)}>
-        <option value="light">Light</option>
-        <option value="dark">Dark</option>
-        <option value="system">System</option>
-      </select>
-    </label>
+    <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+      <path d="M20.4 14.7A8.4 8.4 0 0 1 9.3 3.6a8.4 8.4 0 1 0 11.1 11.1Z" />
+    </svg>
+  );
+}
+
+// Compact two-icon theme control. The sliding circular highlight follows the
+// resolved theme. Clicking either icon sets an explicit light or dark
+// preference; "system" stays available as the stored/default preference.
+export default function ThemeSelector({ className = "" }) {
+  const { theme, setPreference } = useTheme();
+  return (
+    <div
+      className={`theme-control ${className}`.trim()}
+      role="group"
+      aria-label="Color theme"
+      data-active={theme}>
+      <span className="theme-control-thumb" aria-hidden="true" />
+      <button
+        type="button"
+        className="theme-control-option"
+        aria-label="Use light theme"
+        aria-pressed={theme === "light"}
+        title="Light theme"
+        onClick={() => setPreference("light")}>
+        <SunIcon />
+      </button>
+      <button
+        type="button"
+        className="theme-control-option"
+        aria-label="Use dark theme"
+        aria-pressed={theme === "dark"}
+        title="Dark theme"
+        onClick={() => setPreference("dark")}>
+        <MoonIcon />
+      </button>
+    </div>
   );
 }

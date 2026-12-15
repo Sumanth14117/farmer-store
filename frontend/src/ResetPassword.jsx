@@ -1,6 +1,9 @@
 import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { apiRequest } from "./api";
+import AuthExperience from "./AuthExperience";
+import ThemeSelector from "./ThemeSelector";
+import AuthPasswordField from "./AuthPasswordField";
 
 // The reset token is carried in the fragment so it is never sent to the frontend
 // server, proxy logs, or a third-party Referer. Remove it from history immediately.
@@ -33,18 +36,42 @@ export default function ResetPassword() {
     finally { setLoading(false); }
   }
 
-  if (!token) return <div className="auth-page"><p>Invalid or missing token.</p><Link to="/login">Back to sign in</Link></div>;
+  if (!token) {
+    return (
+      <AuthExperience variant="login">
+        <ThemeSelector className="theme-control--auth" />
+        <div className="auth-card">
+          <p className="auth-kicker">Account recovery</p>
+          <h1>Reset password</h1>
+          <p className="subtitle">This reset link is invalid or has expired.</p>
+          <p role="status">Invalid or missing token.</p>
+          <p className="switch"><Link to="/login">Back to sign in</Link></p>
+        </div>
+      </AuthExperience>
+    );
+  }
 
   return (
-    <div className="auth-page">
-      <h1>Reset password</h1>
-      {done ? <p>Password reset successfully. <Link to="/login">Sign in</Link></p> : (
-        <form onSubmit={submit}>
-          <label>New password <input type="password" value={password} onChange={(e)=>setPassword(e.target.value)} required minLength={15} /></label>
-          {error && <p role="alert">{error}</p>}
-          <button type="submit" disabled={loading}>{loading ? "Resetting…" : "Reset password"}</button>
-        </form>
-      )}
-    </div>
+    <AuthExperience variant="login">
+      <ThemeSelector className="theme-control--auth" />
+      <form className="auth-card" onSubmit={submit}>
+        <p className="auth-kicker">Account recovery</p>
+        <h1>Reset password</h1>
+        <p className="subtitle">Choose a new password for your account.</p>
+        {done ? (
+          <p role="status">Password reset successfully. <Link to="/login">Sign in</Link></p>
+        ) : (
+          <>
+            <div className="auth-form-fields">
+              <AuthPasswordField id="reset-password" label="New password" autoComplete="new-password" value={password} onChange={(event) => setPassword(event.target.value)} minLength={15} hint="Use at least 15 characters." />
+            </div>
+            {error && <p className="form-error" role="alert">{error}</p>}
+            <button className="auth-primary" type="submit" disabled={loading} aria-busy={loading}>
+              {loading && <span className="auth-spinner" aria-hidden="true" />}{loading ? "Resetting…" : "Reset password"}
+            </button>
+          </>
+        )}
+      </form>
+    </AuthExperience>
   );
 }

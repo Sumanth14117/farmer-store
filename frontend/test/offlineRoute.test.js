@@ -6,6 +6,7 @@ import { ApiError } from "../src/api.js";
 import {
   GOOGLE_DISABLED,
   GOOGLE_ENABLED,
+  GOOGLE_OFFLINE,
   GOOGLE_UNREACHABLE,
   googleStatusFromError,
   googleStatusFromResult,
@@ -47,12 +48,39 @@ test("Google status separates a disabled server from an unreachable one", () => 
   assert.equal(googleStatusFromResult({}), GOOGLE_DISABLED);
   assert.equal(googleStatusFromError(new TypeError("Failed to fetch")), GOOGLE_UNREACHABLE);
   assert.equal(googleStatusFromError(new ApiError("Bad gateway", 502, {})), GOOGLE_UNREACHABLE);
+  assert.equal(googleStatusFromError(new TypeError("Failed to fetch"), { online: false }), GOOGLE_OFFLINE);
+  assert.equal(googleStatusFromError(new ApiError("Bad gateway", 502, {}), { online: false }), GOOGLE_OFFLINE);
   assert.equal(googleStatusFromError(new ApiError("Forbidden", 403, {})), GOOGLE_DISABLED);
-  assert.equal(googleStatusLabel(GOOGLE_UNREACHABLE), "Google sign-in needs a connection");
+  assert.equal(googleStatusLabel(GOOGLE_OFFLINE), "Google sign-in needs a connection");
+  assert.equal(googleStatusLabel(GOOGLE_UNREACHABLE), "Google sign-in is not reachable");
   assert.equal(googleStatusLabel(GOOGLE_DISABLED), "Google sign-in unavailable");
   assert.equal(googleStatusLabel(GOOGLE_ENABLED), "Continue with Google");
-  assert.match(googleStatusHelp(GOOGLE_UNREACHABLE), /connect to the internet/i);
+  assert.match(googleStatusHelp(GOOGLE_OFFLINE), /connect to the internet/i);
   assert.equal(googleStatusHelp(GOOGLE_DISABLED), "");
+});
+
+// Regression: a stopped backend or a refused origin once showed "Google sign-in
+// needs a connection" and told an online user to connect to the internet.
+test("a failed Google status request is not reported as a missing internet connection", () => {
+  const online = googleStatusFromError(new TypeError("Failed to fetch"), { online: true });
+  assert.equal(online, GOOGLE_UNREACHABLE);
+  assert.doesNotMatch(googleStatusLabel(online), /internet|connection/i);
+  assert.doesNotMatch(googleStatusHelp(online), /internet/i);
+  assert.match(googleStatusHelp(online), /server/i);
+  // The default is online, so a caller that forgets the flag never claims the
+  // user is offline.
+  assert.equal(googleStatusFromError(new TypeError("Failed to fetch")), GOOGLE_UNREACHABLE);
+  // Only the browser offline flag produces the internet wording.
+  assert.match(googleStatusHelp(googleStatusFromError(new TypeError("Failed to fetch"), { online: false })), /internet/i);
+});
+
+
+test("the auth pages pass the browser online flag to the Google status check", () => {
+  for (const page of ["../src/Login.jsx", "../src/Signup.jsx"]) {
+    const source = read(page);
+    assert.match(source, /googleStatusFromError\(error, \{ online: isBrowserOnline\(\) \}\)/);
+    assert.match(source, /addEventListener\("online", checkGoogle\)/);
+  }
 });
 
 test("the auth context wires offline restore, connectivity revalidation and sign-out", () => {

@@ -4,6 +4,7 @@ import { BrowserRouter } from "react-router-dom";
 import App from "./App";
 import { registerServiceWorker } from "./pwa.js";
 import "./index.css";
+import "./marketplace.css";
 
 ReactDOM.createRoot(document.getElementById("root")).render(
   <BrowserRouter>

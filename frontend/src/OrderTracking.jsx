@@ -13,6 +13,8 @@ import {
   etaStaleReasonLabel,
   formatOrderTimestamp,
   getRefundIdempotencyKey,
+  orderNextStep,
+  orderProgressSteps,
   orderTimeline,
   trackingStatusLabel,
 } from "./orderTrackingModel";
@@ -127,6 +129,8 @@ export default function OrderTracking() {
   const { order, trackingStatus, events = [], fulfillments = [], deliveryQuotes = [], cancellationRequests = [], refundRequests = [] } = data;
   const timeline = orderTimeline(events);
   const progress = multiFarmerProgress(fulfillments);
+  const nextStep = orderNextStep(order, trackingStatus || order.status);
+  const progressSteps = orderProgressSteps(order, trackingStatus || order.status);
 
   return <main className="content-page tracking-page">
     <p className="eyebrow"><Link to="/orders">My orders</Link> / Order #{order.id}</p>
@@ -136,6 +140,31 @@ export default function OrderTracking() {
     </div>
     {notice && <p className="state-success" role="status">{notice}</p>}
     {error && <p className="state-error" role="alert">{error}</p>}
+
+    <section className={`tracking-section tracking-next-step tracking-next-step--${nextStep.tone}`} aria-labelledby="next-step-heading">
+      <h2 id="next-step-heading">{nextStep.title}</h2>
+      <p>{nextStep.body}</p>
+    </section>
+
+    <section className="tracking-section" aria-labelledby="order-progress-heading">
+      <h2 id="order-progress-heading">Order progress</h2>
+      <ol className="order-progress" aria-label="Order progress">
+        {progressSteps.map((step) => <li key={step.key} className={`step-${step.state}`} aria-current={step.state === "current" ? "step" : undefined}>
+          <span className="step-dot" aria-hidden="true" />
+          <span>{step.label}</span>
+          <span className="sr-only">{step.state === "complete" ? " (complete)" : step.state === "current" ? " (current)" : " (not reached)"}</span>
+        </li>)}
+      </ol>
+    </section>
+
+    <section className="tracking-section" aria-labelledby="ordered-items-heading">
+      <h2 id="ordered-items-heading">Ordered items</h2>
+      {Array.isArray(order.items) && order.items.length ? <ul className="tracking-items">
+        {order.items.map((item, index) => <li key={`${item.productId ?? item.name}-${index}`}>
+          <span>{item.name} × {item.qty}</span><strong>{money(Number(item.price || 0) * Number(item.qty || 0))}</strong>
+        </li>)}
+      </ul> : <p className="empty-state">Item details are unavailable for this order.</p>}
+    </section>
 
     <section className="tracking-section" aria-labelledby="tracking-timeline-heading">
       <h2 id="tracking-timeline-heading">Order timeline</h2>

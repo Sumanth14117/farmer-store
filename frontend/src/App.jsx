@@ -1,5 +1,5 @@
 import { lazy, Suspense, useEffect, useRef, useState } from "react";
-import { Routes, Route, Navigate } from "react-router-dom";
+import { Routes, Route, Navigate, useNavigate } from "react-router-dom";
 import Navbar from "./Navbar";
 import Login from "./Login";
 import AccountSecurity from "./AccountSecurity";
@@ -8,6 +8,7 @@ import ForgotPassword from "./ForgotPassword";
 import ResetPassword from "./ResetPassword";
 import Signup from "./Signup";
 import FarmerStore from "./FarmerStore";
+import LandingPage from "./LandingPage.jsx";
 import ProtectedRoute from "./ProtectedRoute";
 import Cart from "./Cart";
 import Checkout from "./Checkout";
@@ -24,6 +25,10 @@ import AdminUsers from "./AdminUsers";
 import FarmerApplication from "./FarmerApplication";
 import FarmerApplicationAdmin from "./FarmerApplicationAdmin";
 import FarmerProducts from "./FarmerProducts";
+import FarmerDeliverySettings from "./FarmerDeliverySettings";
+import FarmerOverview from "./FarmerOverview";
+import FarmerShell from "./FarmerShell";
+import AdminShell from "./AdminShell";
 import AdminProducts from "./AdminProducts";
 import AdminCoupons from "./AdminCoupons";
 import ProductDetail from "./ProductDetail";
@@ -51,6 +56,7 @@ function Shell({ children, cart, setCart, unverified }) {
 }
 function StoreApp() {
   const { user, unverified } = useAuth();
+  const navigate = useNavigate();
   const storageKey = cartStorageKey(user?.id);
   // The cart state carries its owner key. When the account changes, the state
   // is replaced before it can be written to the new account's key.
@@ -96,18 +102,21 @@ function StoreApp() {
     return () => { cancelled = true; window.removeEventListener("online", syncCart); };
   }, []);
   async function addToCart(product, options = {}) {
+    if (!user) { navigate(`/login?returnTo=${encodeURIComponent(window.location.pathname + window.location.search)}`); return; }
     const source = captureAddSource(options.source);
     const offer = await validateOfferForCart(product);
     setCart(current => addCartLine(current, offer));
     flyToCart(source, offer);
   }
   const page = (content, admin = false, allowedRoles) => <ProtectedRoute adminOnly={admin} allowedRoles={allowedRoles}><Shell cart={cart} setCart={setCart} unverified={unverified}>{content}</Shell></ProtectedRoute>;
-  return <Routes><Route path="/" element={<Navigate to="/store" replace />} /><Route path="/login" element={<Login />} /><Route path="/signup" element={<Signup />} />
+  const farmerPage = (content, allowedRoles = ["farmer"]) => <ProtectedRoute allowedRoles={allowedRoles}><FarmerShell unverified={unverified}>{content}</FarmerShell></ProtectedRoute>;
+  const adminPage = (content) => <ProtectedRoute adminOnly><AdminShell unverified={unverified}>{content}</AdminShell></ProtectedRoute>;
+  return <Routes><Route path="/" element={<LandingPage onAdd={addToCart} />} /><Route path="/login" element={<Login />} /><Route path="/signup" element={<Signup />} />
 <Route path="/verify-email" element={<VerifyEmail />} />
 <Route path="/forgot-password" element={<ForgotPassword />} />
-<Route path="/reset-password" element={<ResetPassword />} /><Route path="/auth/callback" element={<AuthCallback />} /><Route path="/store" element={page(<FarmerStore cart={cart} setCart={setCart} />)} /><Route path="/products/:id" element={page(<ProductDetail cart={cart} setCart={setCart} />)} /><Route path="/wishlist" element={page(<WishlistPage onAdd={addToCart} />, false, ["customer"])} /><Route path="/recently-viewed" element={page(<RecentlyViewedPage onAdd={addToCart} />, false, ["customer"])} /><Route path="/nearby" element={page(<NearbyFarmers />)} /><Route path="/compare" element={page(<ComparePrices cart={cart} setCart={setCart} />)} /><Route path="/farmers/:publicId" element={<Shell cart={cart} setCart={setCart} unverified={unverified}><FarmerProfile cart={cart} setCart={setCart} user={user} /></Shell>} /><Route path="/cart" element={page(<Cart cart={cart} setCart={setCart} notice={cartNotice} />)} /><Route path="/checkout" element={page(<Checkout cart={cart} setCart={setCart} />)} /><Route path="/success" element={page(<OrderSuccess />)} /><Route path="/orders" element={page(<OrderHistory />, false, ["customer"])} /><Route path="/orders/:id" element={page(<OrderTracking />, false, ["customer"])} /><Route path="/notifications" element={page(<Notifications />)} /><Route path="/profile" element={page(<Profile />)} />
-<Route path="/account-security" element={page(<AccountSecurity />)} /><Route path="/farmer-application" element={page(<FarmerApplication />, false, ["customer", "farmer"])} /><Route path="/farmer/products" element={page(<FarmerProducts />, false, ["farmer"])} /><Route path="/farmer/orders" element={page(<FarmerOrders />, false, ["farmer"])} /><Route path="/farmer/analytics" element={page(<Suspense fallback={<p className="page-state" role="status">Loading analytics…</p>}><FarmerAnalytics /></Suspense>, false, ["farmer"])} /><Route path="/dashboard" element={page(<Suspense fallback={<p className="page-state" role="status">Loading dashboard…</p>}><Dashboard /></Suspense>, true)} /><Route path="/admin/analytics" element={page(<Suspense fallback={<p className="page-state" role="status">Loading analytics…</p>}><Dashboard /></Suspense>, true)} /><Route path="/admin/users" element={page(<AdminUsers />, true)} /><Route path="/admin/products" element={page(<AdminProducts />, true)} /><Route path="/admin/coupons" element={page(<AdminCoupons />, true)} /><Route path="/admin/order-requests" element={page(<AdminOrderRequests />, true)} />
-<Route path="/admin/orders" element={page(<AdminOrderOversight />, true)} /><Route path="/admin/farmer-applications" element={page(<FarmerApplicationAdmin />, true)} /><Route path="*" element={<Navigate to="/store" replace />} /></Routes>;
+<Route path="/reset-password" element={<ResetPassword />} /><Route path="/auth/callback" element={<AuthCallback />} /><Route path="/store" element={<Shell cart={cart} setCart={setCart} unverified={unverified}><FarmerStore cart={cart} setCart={setCart} /></Shell>} /><Route path="/products/:id" element={<Shell cart={cart} setCart={setCart} unverified={unverified}><ProductDetail cart={cart} setCart={setCart} /></Shell>} /><Route path="/wishlist" element={page(<WishlistPage onAdd={addToCart} />, false, ["customer"])} /><Route path="/recently-viewed" element={page(<RecentlyViewedPage onAdd={addToCart} />, false, ["customer"])} /><Route path="/nearby" element={<Shell cart={cart} setCart={setCart} unverified={unverified}><NearbyFarmers /></Shell>} /><Route path="/compare" element={<Shell cart={cart} setCart={setCart} unverified={unverified}><ComparePrices cart={cart} setCart={setCart} /></Shell>} /><Route path="/farmers/:publicId" element={<Shell cart={cart} setCart={setCart} unverified={unverified}><FarmerProfile cart={cart} setCart={setCart} user={user} /></Shell>} /><Route path="/cart" element={page(<Cart cart={cart} setCart={setCart} notice={cartNotice} />)} /><Route path="/checkout" element={page(<Checkout cart={cart} setCart={setCart} />)} /><Route path="/success" element={page(<OrderSuccess />)} /><Route path="/orders" element={page(<OrderHistory />, false, ["customer"])} /><Route path="/orders/:id" element={page(<OrderTracking />, false, ["customer"])} /><Route path="/notifications" element={page(<Notifications />)} /><Route path="/profile" element={page(<Profile />)} />
+<Route path="/account-security" element={page(<AccountSecurity />)} /><Route path="/farmer-application" element={page(<FarmerApplication />, false, ["customer", "farmer"])} /><Route path="/farmer" element={farmerPage(<FarmerOverview />)} /><Route path="/farmer/products" element={farmerPage(<FarmerProducts />)} /><Route path="/farmer/orders" element={farmerPage(<FarmerOrders />)} /><Route path="/farmer/analytics" element={farmerPage(<Suspense fallback={<p className="page-state" role="status">Loading analytics…</p>}><FarmerAnalytics /></Suspense>)} /><Route path="/farmer/delivery-settings" element={farmerPage(<FarmerDeliverySettings />)} /><Route path="/dashboard" element={adminPage(<Suspense fallback={<p className="page-state" role="status">Loading dashboard…</p>}><Dashboard /></Suspense>)} /><Route path="/admin/analytics" element={adminPage(<Suspense fallback={<p className="page-state" role="status">Loading analytics…</p>}><Dashboard /></Suspense>)} /><Route path="/admin/users" element={adminPage(<AdminUsers />)} /><Route path="/admin/products" element={adminPage(<AdminProducts />)} /><Route path="/admin/coupons" element={adminPage(<AdminCoupons />)} /><Route path="/admin/order-requests" element={adminPage(<AdminOrderRequests />)} />
+<Route path="/admin/orders" element={adminPage(<AdminOrderOversight />)} /><Route path="/admin/farmer-applications" element={adminPage(<FarmerApplicationAdmin />)} /><Route path="*" element={<Navigate to="/store" replace />} /></Routes>;
 }
 export default function App() {
   return <ThemeProvider><AuthProvider><WishlistProvider><StoreApp /></WishlistProvider></AuthProvider></ThemeProvider>;

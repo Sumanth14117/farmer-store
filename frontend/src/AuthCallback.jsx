@@ -6,6 +6,10 @@ export default function AuthCallback() {
   const [params] = useSearchParams(),
     error = params.get("error"),
     linked = params.get("linked"),
+    rawReturnTo = params.get("returnTo"),
+    storedReturnTo = (() => { try { return window.sessionStorage.getItem("fs:returnTo"); } catch { return null; } })(),
+    candidate = rawReturnTo || storedReturnTo,
+    returnTo = (typeof candidate === "string" && candidate.startsWith("/") && !candidate.startsWith("//") && !candidate.includes("\\")) ? candidate : "/store",
     initial = error ? error === "link_from_account_settings" ? "An account already uses that email. Sign in and link Google from your profile." : "Google sign-in could not be completed." : linked ? "Google account linked." : "Finishing sign in…",
     [message, setMessage] = useState(initial),
     navigate = useNavigate(),
@@ -24,8 +28,9 @@ export default function AuthCallback() {
     initializeSession().then(data => {
       if (!active) return;
       if (data && !data.unavailable) {
+        try { window.sessionStorage.removeItem("fs:returnTo"); } catch { /* ignore */ }
         login(data.accessToken, data.user);
-        navigate("/store", {
+        navigate(returnTo, {
           replace: true
         });
       } else setMessage("No valid sign-in session was returned. Please try again.");
@@ -33,6 +38,6 @@ export default function AuthCallback() {
     return () => {
       active = false;
     };
-  }, [error, linked, navigate, login]);
+  }, [error, linked, navigate, login, returnTo]);
   return <main className="page-state" role="status">{message}</main>;
 }

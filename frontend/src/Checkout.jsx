@@ -209,62 +209,84 @@ export default function Checkout({ cart, setCart }) {
     finally { setBusy(false); }
   }
   if (!cart.length) return <section className="content-page"><h1>Checkout</h1><p className="empty-state">Your cart is empty.</p></section>;
-  return <section className="content-page checkout-page"><h1>Checkout</h1>
+  const checkoutStep = deliveryGroups ? (choicesReady ? 3 : 2) : (selectedAddressId || address.street ? 2 : 1);
+  return <section className="content-page checkout-page"><div className="store-heading"><div><p className="eyebrow">Secure checkout</p><h1>Checkout</h1><p>Confirm your address, choose delivery for each farmer, then place your order.</p></div></div>
     <form onSubmit={submit}>
-      <label>Saved delivery address<select value={selectedAddressId} onChange={selectedAddress}>
-        <option value="">Enter a one-off address</option>
-        {savedAddresses.map(saved => <option key={saved.id} value={saved.id}>{saved.name} — {saved.street}, {saved.city}{saved.isDefault ? " (default)" : ""}</option>)}
-      </select></label>
-      <fieldset className="address-form"><legend>Delivery address</legend>
-        <label>Full name<input name="name" autoComplete="name" value={address.name} onChange={handleChange} required maxLength={100} /></label>
-        <label>Phone number<input name="phone" autoComplete="tel" inputMode="tel" value={address.phone} onChange={handleChange} required maxLength={20} /></label>
-        <label>Street and house number<input name="street" autoComplete="street-address" value={address.street} onChange={handleChange} required maxLength={240} /></label>
-        <label>City<input name="city" autoComplete="address-level2" value={address.city} onChange={handleChange} required maxLength={100} /></label>
-        <label>Postal code<input name="pincode" autoComplete="postal-code" value={address.pincode} onChange={handleChange} required maxLength={12} /></label>
-        <label>Latitude (optional)<input type="number" step="any" min="-90" max="90" name="latitude" value={address.latitude} onChange={handleChange} /></label>
-        <label>Longitude (optional)<input type="number" step="any" min="-180" max="180" name="longitude" value={address.longitude} onChange={handleChange} /></label>
-      </fieldset>
-      {zeroCoordinates && <div className="state-warning">
-        <p>These coordinates are exactly 0,0. Confirm they are intentional; this location can be far from your actual address.</p>
-        <label><input type="checkbox" checked={zeroConfirmed} onChange={event => setZeroConfirmed(event.target.checked)} /> I confirm these coordinates are intentional.</label>
-      </div>}
-      <div className="tracking-actions">
-        <label><input type="checkbox" checked={defaultAddress} onChange={event => setDefaultAddress(event.target.checked)} /> Set as my default address</label>
-        <button type="button" className="secondary-button" disabled={addressBusy} onClick={saveAddress}>
-          {selectedAddressId ? "Save changes to address" : "Save address securely"}
-        </button>
-        {selectedAddressId && <button type="button" className="text-button" disabled={addressBusy} onClick={removeAddress}>Delete saved address</button>}
+      <div className="checkout-layout">
+        <div className="checkout-main">
+          <nav aria-label="Checkout steps"><ol className="checkout-steps"><li className={checkoutStep >= 1 ? "is-complete" : "is-current"}>Address</li><li className={checkoutStep === 2 ? "is-current" : checkoutStep > 2 ? "is-complete" : ""}>Delivery</li><li className={checkoutStep >= 3 ? "is-current" : ""}>Review and place order</li></ol></nav>
+          <section className="checkout-card" aria-labelledby="address-heading">
+            <div className="checkout-card-heading"><h2 id="address-heading">Delivery address</h2></div>
+            <label>Saved delivery address<select value={selectedAddressId} onChange={selectedAddress}>
+              <option value="">Enter a one-off address</option>
+              {savedAddresses.map(saved => <option key={saved.id} value={saved.id}>{saved.name} — {saved.street}, {saved.city}{saved.isDefault ? " (default)" : ""}</option>)}
+            </select></label>
+            <fieldset className="address-form"><legend>Address details</legend>
+              <label>Full name<input name="name" autoComplete="name" value={address.name} onChange={handleChange} required maxLength={100} /></label>
+              <label>Phone number<input name="phone" autoComplete="tel" inputMode="tel" value={address.phone} onChange={handleChange} required maxLength={20} /></label>
+              <label>Street and house number<input name="street" autoComplete="street-address" value={address.street} onChange={handleChange} required maxLength={240} /></label>
+              <label>City<input name="city" autoComplete="address-level2" value={address.city} onChange={handleChange} required maxLength={100} /></label>
+              <label>Postal code<input name="pincode" autoComplete="postal-code" value={address.pincode} onChange={handleChange} required maxLength={12} /></label>
+              <details className="checkout-advanced"><summary>Coordinates and advanced details</summary><div className="checkout-advanced-body">
+                <label>Latitude (optional)<input type="number" step="any" min="-90" max="90" name="latitude" value={address.latitude} onChange={handleChange} /></label>
+                <label>Longitude (optional)<input type="number" step="any" min="-180" max="180" name="longitude" value={address.longitude} onChange={handleChange} /></label>
+                <p className="muted">Coordinates are optional and are only used for delivery distance estimates.</p>
+              </div></details>
+            </fieldset>
+            {zeroCoordinates && <div className="state-warning">
+              <p>These coordinates are exactly 0,0. Confirm they are intentional; this location can be far from your actual address.</p>
+              <label><input type="checkbox" checked={zeroConfirmed} onChange={event => setZeroConfirmed(event.target.checked)} /> I confirm these coordinates are intentional.</label>
+            </div>}
+            <div className="checkout-address-actions">
+              <label><input type="checkbox" checked={defaultAddress} onChange={event => setDefaultAddress(event.target.checked)} /> Set as my default address</label>
+              <button type="button" className="secondary-button" disabled={addressBusy} onClick={saveAddress}>{selectedAddressId ? "Save changes to address" : "Save address securely"}</button>
+              {selectedAddressId && <button type="button" className="text-button" disabled={addressBusy} onClick={removeAddress}>Delete saved address</button>}
+            </div>
+            {addressBookError && <p className="muted" role="status">{addressBookError}</p>}
+            <button type="button" className="secondary-button checkout-delivery-cta" disabled={deliveryBusy || (zeroCoordinates && !zeroConfirmed)} onClick={checkDeliveryOptions}>{deliveryBusy ? "Checking delivery…" : "Check delivery and pickup options"}</button>
+          </section>
+
+          {deliveryGroups && <section className="checkout-card delivery-results" aria-labelledby="delivery-heading">
+            <div className="checkout-card-heading"><h2 id="delivery-heading">Delivery options by farmer</h2></div>
+            {deliveryGroups.map((group, index) => <fieldset className="delivery-group" key={`group-${index}`}>
+              <legend>{group.productIds.map((productId) => cart.find((item) => Number(item.productId ?? item.id) === Number(productId))?.name || "Product").join(", ")}</legend>
+              <ul className="delivery-group-items">{group.productIds.map((productId) => { const item = cart.find((entry) => Number(entry.productId ?? entry.id) === Number(productId)); return <li key={productId}>{item?.name || "Product"}{item?.qty ? ` × ${item.qty}` : ""}</li>; })}</ul>
+              {group.legacyUnconfigured && <p className="state-warning">Coverage is unknown for this existing farmer. You can still choose pickup if it is offered. Delivery distance and arrival time are not available.</p>}
+              {group.coverage === "outside" && <p className="state-warning">This address is outside delivery coverage. Select pickup if offered.</p>}
+              <div className="delivery-methods">{group.availableMethods.map(method => <label className="delivery-method-option" key={method}>
+                <input type="radio" name={`delivery-method-${index}`} checked={group.productIds.every(productId => deliveryChoices[productId] === method)} onChange={() => chooseMethod(group, method)} />
+                {method === "delivery" ? "Delivery" : "Pickup"}
+              </label>)}</div>
+              {group.distanceMeters !== null && <p className="delivery-fact">{(group.distanceMeters / 1000).toFixed(1)} km straight-line distance; this is not road distance.</p>}
+              {group.eta && <p className="delivery-fact">Approximate delivery window (not guaranteed): {new Date(group.eta.earliestAt).toLocaleString()} – {new Date(group.eta.latestAt).toLocaleString()}</p>}
+              {!group.eta && group.selectedMethod === "delivery" && <p className="delivery-fact delivery-fact--muted">Estimated delivery time is unavailable for this address.</p>}
+            </fieldset>)}
+          </section>}
+
+          <section className="checkout-card" aria-labelledby="coupon-heading">
+            <h2 id="coupon-heading">Coupon code</h2>
+            <div className="coupon-entry-row"><label htmlFor="checkout-coupon">Enter a coupon code</label><input id="checkout-coupon" value={couponCode} onChange={(event) => { setCouponCode(event.target.value); setCouponQuote(null); setCouponError(""); }} maxLength={40} autoComplete="off" disabled={couponBusy || busy} /><button type="button" className="secondary-button" onClick={applyCoupon} disabled={couponBusy || busy || !couponCode.trim()}>{couponBusy ? "Checking…" : "Apply"}</button>{couponQuote && <button type="button" className="text-button" onClick={removeCoupon} disabled={busy}>Remove</button>}</div>
+            <p className="muted">Coupons apply to eligible products only. Farmer-specific coupons exclude products from other farmers; final eligibility is checked again when you place the order.</p>
+            {couponError && <p className="form-error" role="alert">{couponError}</p>}
+            {couponQuote && <p className="farmer-notice" role="status">{couponQuote.code} applied. Eligible subtotal ₹{(couponQuote.eligibleSubtotalMinor / 100).toFixed(2)}; savings ₹{(couponQuote.discountMinor / 100).toFixed(2)}.</p>}
+          </section>
+        </div>
+
+        <aside className="checkout-summary">
+          <h2>Order summary</h2>
+          <ul className="checkout-summary-list">{cart.map((item, index) => <li key={`${item.productId ?? item.id ?? item.name}-${index}`}><span>{item.name} × {item.qty}</span><span>₹{(Number(item.price || 0) * Number(item.qty || 0)).toFixed(2)}</span></li>)}</ul>
+          {couponQuote ? <>
+            <div className="summary-line"><span>Subtotal (server preview)</span><span>₹{(couponQuote.subtotalMinor / 100).toFixed(2)}</span></div>
+            <div className="summary-line"><span>Coupon discount</span><span>−₹{(couponQuote.discountMinor / 100).toFixed(2)}</span></div>
+            <div className="summary-line summary-total"><span>Estimated payable</span><strong>₹{(couponQuote.payableMinor / 100).toFixed(2)}</strong></div>
+          </> : <div className="summary-line summary-total"><span>Estimated total</span><strong>₹{estimate.toFixed(2)}</strong></div>}
+          <p className="cart-summary-note">Final prices and coupon eligibility are confirmed by the server when your order is placed.</p>
+          <div className="payment-note"><strong>Payment</strong><span>Online payment is not available yet. No money is taken now; your order is saved and you can track it from your account.</span></div>
+          {error && <p className="form-error" role="alert">{error}</p>}
+          {!online && <p className="form-error" role="alert">You are offline. An order cannot be placed until the connection returns.</p>}
+          <button className="primary-button" type="submit" disabled={busy || !online}>{busy ? "Placing order…" : "Place order"}</button>
+        </aside>
       </div>
-      {addressBookError && <p className="muted" role="status">{addressBookError}</p>}
-      <button type="button" className="secondary-button" disabled={deliveryBusy || zeroCoordinates && !zeroConfirmed}
-        onClick={checkDeliveryOptions}>{deliveryBusy ? "Checking delivery…" : "Check delivery and pickup options"}</button>
-      {deliveryGroups && <section className="tracking-section" aria-label="Delivery choices">
-        <h2>Delivery options by farmer</h2>
-        {deliveryGroups.map((group, index) => <fieldset className="address-form" key={`group-${index}`}>
-          <legend>Products: {group.productIds.join(", ")}</legend>
-          {group.legacyUnconfigured && <p className="state-warning">Coverage is unknown for this existing farmer. The legacy delivery path remains available; distance and ETA are not inferred.</p>}
-          {group.coverage === "outside" && <p className="state-warning">This address is outside delivery coverage. Select pickup if offered.</p>}
-          {group.availableMethods.map(method => <label key={method}>
-            <input type="radio" name={`delivery-method-${index}`} checked={group.productIds.every(productId => deliveryChoices[productId] === method)}
-              onChange={() => chooseMethod(group, method)} />
-            {method === "delivery" ? "Delivery" : "Pickup"}
-          </label>)}
-          {group.distanceMeters !== null && <p>{(group.distanceMeters / 1000).toFixed(1)} km straight-line distance; this is not road distance.</p>}
-          {group.eta && <p>Approximate delivery window (not guaranteed): {new Date(group.eta.earliestAt).toLocaleString()} – {new Date(group.eta.latestAt).toLocaleString()}</p>}
-          {!group.eta && group.selectedMethod === "delivery" && <p className="muted">ETA unavailable; no delivery speed or distance was guessed.</p>}
-        </fieldset>)}
-      </section>}
-      <section className="coupon-entry" aria-labelledby="coupon-heading">
-        <h2 id="coupon-heading">Coupon code</h2>
-        <div className="coupon-entry-row"><label htmlFor="checkout-coupon">Enter a coupon code</label><input id="checkout-coupon" value={couponCode} onChange={(event) => { setCouponCode(event.target.value); setCouponQuote(null); setCouponError(""); }} maxLength={40} autoComplete="off" disabled={couponBusy || busy} /><button type="button" className="secondary-button" onClick={applyCoupon} disabled={couponBusy || busy || !couponCode.trim()}>{couponBusy ? "Checking…" : "Apply"}</button>{couponQuote && <button type="button" className="text-button" onClick={removeCoupon} disabled={busy}>Remove</button>}</div>
-        <p className="muted">Coupons apply to eligible products only. Farmer-specific coupons exclude products from other farmers; final eligibility is checked again when you place the order.</p>
-        {couponError && <p className="form-error" role="alert">{couponError}</p>}
-        {couponQuote && <p className="farmer-notice" role="status">{couponQuote.code} applied. Eligible subtotal ₹{(couponQuote.eligibleSubtotalMinor / 100).toFixed(2)}; savings ₹{(couponQuote.discountMinor / 100).toFixed(2)}.</p>}
-      </section>
-      <div className="order-summary"><h2>Order summary</h2>{cart.map((item, index) => <div className="summary-line" key={`${item.productId ?? item.id ?? item.name}-${index}`}><span>{item.name} × {item.qty}</span><span>₹{(Number(item.price || 0) * Number(item.qty || 0)).toFixed(2)}</span></div>)}{couponQuote ? <><div className="summary-line"><span>Subtotal (server preview)</span><span>₹{(couponQuote.subtotalMinor / 100).toFixed(2)}</span></div><div className="summary-line"><span>Coupon discount</span><span>−₹{(couponQuote.discountMinor / 100).toFixed(2)}</span></div><div className="summary-line summary-total"><span>Estimated payable</span><strong>₹{(couponQuote.payableMinor / 100).toFixed(2)}</strong></div></> : <div className="summary-line summary-total"><span>Estimated total</span><strong>₹{estimate.toFixed(2)}</strong></div>}<p className="muted">Final prices and coupon eligibility are confirmed by the server when your order is placed.</p></div>
-      {error && <p className="form-error" role="alert">{error}</p>}
-      {!online && <p className="form-error" role="alert">You are offline. An order cannot be placed until the connection returns.</p>}
-      <button className="primary-button" type="submit" disabled={busy || !online}>{busy ? "Placing order…" : "Place order"}</button>
     </form>
   </section>;
 }

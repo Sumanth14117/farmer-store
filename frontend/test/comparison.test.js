@@ -97,6 +97,7 @@ async function mountComparePrices() {
   };
   const vite = await createServer({ root: frontendRoot, server: { middlewareMode: true }, appType: "custom", logLevel: "silent" });
   const { default: ComparePrices } = await vite.ssrLoadModule("/src/ComparePrices.jsx");
+  const { AuthContext } = await vite.ssrLoadModule("/src/authContext.js");
   const { MemoryRouter } = await import("react-router-dom");
   const container = dom.window.document.createElement("div");
   dom.window.document.body.appendChild(container);
@@ -116,8 +117,10 @@ async function mountComparePrices() {
     cart.length = 0;
     cart.push(...next);
   };
+  const auth = { user: { id: 1, role: "customer" }, loading: false, unverified: false, login() {}, logout() {}, setUser() {} };
   await act(async () => {
-    root.render(React.createElement(MemoryRouter, null, React.createElement(ComparePrices, { setCart })));
+    root.render(React.createElement(AuthContext.Provider, { value: auth },
+      React.createElement(MemoryRouter, null, React.createElement(ComparePrices, { setCart }))));
   });
   const cleanup = async () => {
     await act(async () => { root.unmount(); });
@@ -415,9 +418,10 @@ test("M19 adds an offer to the cart only after the server revalidates it", async
   }
 });
 
-test("M19 keeps comparison behind the protected route and uses only theme tokens", () => {
+test("M19 keeps comparison public for guests and uses only theme tokens", () => {
   const app = source("App.jsx");
-  assert.match(app, /<Route path="\/compare" element=\{page\(<ComparePrices/, "comparison stays inside the protected shell");
+  assert.match(app, /<Route path="\/compare" element=\{<Shell/, "comparison is reachable by guests");
+  assert.doesNotMatch(app, /<Route path="\/compare" element=\{page\(<ComparePrices/, "comparison is not login-gated");
   assert.match(app, /<Route path="\/cart" element=\{page\(/);
   assert.match(app, /<Route path="\/checkout" element=\{page\(/);
   const component = source("ComparePrices.jsx");

@@ -1,22 +1,29 @@
 import { useEffect, useState } from "react";
-import { Link, useParams } from "react-router-dom";
-import { getProduct, getProductOffers, getRecentlyViewedToken, recordRecentlyViewed } from "./api";
+import { useContext } from "react";
+import { Link, useNavigate, useParams } from "react-router-dom";
+import { getProduct, getProductOffers, getProducts, getRecentlyViewedToken, recordRecentlyViewed } from "./api";
 import { galleryImageUrl, localProductImage } from "./productImages";
 import { activeGalleryImages } from "./imageUrlModel.js";
 import ImageAttribution from "./ImageAttribution";
-import { priceLabel } from "./marketplaceModel";
+import { availabilityState, conciseLocation } from "./marketplaceModel";
+import { farmerProfilePath } from "./farmerProfileModel";
 import { ratingLabel, stockLabel, unitPriceLabel } from "./comparisonModel";
-import { useAuth } from "./useAuth";
+import { AuthContext } from "./authContext";
 import { useWishlist } from "./useWishlist";
 import { captureAddSource, flyToCart, validateOfferForCart } from "./cartFeedback";
+import ProductCard from "./components/ProductCard";
 
 export default function ProductDetail({ cart, setCart }) {
   const { id } = useParams();
-  const { user } = useAuth();
+  const auth = useContext(AuthContext);
+  const user = auth?.user ?? null;
+  const navigate = useNavigate();
   const { savedIds, pending, toggle } = useWishlist();
   const [data, setData] = useState(null), [error, setError] = useState(null);
   const [offers, setOffers] = useState(null), [offerError, setOfferError] = useState(null);
+  const [related, setRelated] = useState([]);
   const [activeImage, setActiveImage] = useState(0);
+  const [quantity, setQuantity] = useState(1);
   const [adding, setAdding] = useState(false), [addError, setAddError] = useState("");
   const productId = data?.id;
 
@@ -28,6 +35,7 @@ export default function ProductDetail({ cart, setCart }) {
       const gallery = activeGalleryImages(result.product);
       setActiveImage(Math.max(0, gallery.findIndex(image => image.is_primary)));
       setError(null);
+      setQuantity(1);
     }).catch((requestError) => {
       if (!active) return;
       setData(null);
@@ -56,17 +64,30 @@ export default function ProductDetail({ cart, setCart }) {
     return () => { active = false; };
   }, [productId]);
 
+  useEffect(() => {
+    if (!data?.category) return undefined;
+    let active = true;
+    getProducts({ limit: 24 }).then((result) => {
+      if (!active) return;
+      const list = Array.isArray(result) ? result : result.products || [];
+      setRelated(list.filter((product) => product.category === data.category && String(product.id) !== String(data.id)).slice(0, 4));
+    }).catch(() => { if (active) setRelated([]); });
+    return () => { active = false; };
+  }, [data?.category, data?.id]);
+
   async function add(event) {
+    if (!user) { navigate(`/login?returnTo=${encodeURIComponent(window.location.pathname + window.location.search)}`); return; }
     const source = captureAddSource(event?.currentTarget);
     setAddError("");
     setAdding(true);
     try {
       const offer = await validateOfferForCart(data);
+      const selectedQuantity = Math.max(1, Number(quantity) || 1);
       setCart((current) => {
         const found = current.find((item) => Number(item.productId ?? item.id) === offer.id);
         return found
-          ? current.map((item) => Number(item.productId ?? item.id) === offer.id ? { ...item, ...offer, qty: (Number(item.qty) || 0) + 1 } : item)
-          : [...current, offer];
+          ? current.map((item) => Number(item.productId ?? item.id) === offer.id ? { ...item, ...offer, qty: (Number(item.qty) || 0) + selectedQuantity } : item)
+          : [...current, { ...offer, qty: selectedQuantity }];
       });
       flyToCart(source, offer);
     } catch (requestError) {
@@ -85,43 +106,99 @@ export default function ProductDetail({ cart, setCart }) {
   const currentOffers = offers?.productId === currentProduct.id ? offers.result : null;
   const currentOfferError = offerError?.productId === currentProduct.id ? offerError.message : "";
   const otherFarmers = currentOffers?.offers?.filter((offer) => offer.product_id !== currentProduct.id) || [];
-  // Only current photographs are gallery images; superseded rows stay in the database
-  // for provenance but must never appear in the active gallery.
   const gallery = activeGalleryImages(currentProduct);
   const selectedImage = gallery[activeImage] || currentProduct.primary_image;
   const mainImageSource = selectedImage ? galleryImageUrl(selectedImage) : localProductImage(currentProduct);
+  const availability = availabilityState(currentProduct);
+  const hasStock = availability.state !== "sold_out";
+  const unit = currentProduct.unit || "kg";
+  const profileHref = currentProduct.farmer_public_id ? farmerProfilePath(currentProduct.farmer_public_id) : "";
+  const farmerLocation = conciseLocation(currentProduct.farmer_location);
+  const saved = savedIds.has(Number(currentProduct.id));
+  const wishlistBusy = pending.has(Number(currentProduct.id));
+  const cartCount = cart.reduce((n, item) => n + (Number(item.qty) || 0), 0);
 
   return <section className="content-page">
     <Link to="/store">← Back to marketplace</Link>
-    <article className="product-detail">
+    <article className="product-detail pdp-section-card">
       <div className="product-gallery">
         <img className="product-gallery-main" src={mainImageSource} alt={currentProduct.name} onError={(event) => { event.currentTarget.src = "/images/fallback.svg"; }} />
-        {gallery.length > 1 && <div className="product-gallery-thumbnails" aria-label="Product photographs">{gallery.map((image,index)=><button type="button" className={index===activeImage?"selected":""} key={`${image.source_type}-${image.id}`} onClick={()=>setActiveImage(index)} aria-label={`Show product photograph ${index+1}`} aria-pressed={index===activeImage}><img src={galleryImageUrl(image)} alt="" loading="lazy" onError={event=>{event.currentTarget.src="/images/fallback.svg"}} /></button>)}</div>}
+        {gallery.length > 1 && <div className="product-gallery-thumbnails" aria-label="Product photographs">{gallery.map((image, index) => <button type="button" className={index === activeImage ? "selected" : ""} key={`${image.source_type}-${image.id}`} onClick={() => setActiveImage(index)} aria-label={`Show product photograph ${index + 1}`} aria-pressed={index === activeImage}><img src={galleryImageUrl(image)} alt="" loading="lazy" onError={event => { event.currentTarget.src = "/images/fallback.svg"; }} /></button>)}</div>}
         <ImageAttribution image={selectedImage || currentProduct.primary_image} />
       </div>
-      <div>
+      <div className="pdp-info">
         <p className="eyebrow">{currentProduct.category || "Farm fresh"}</p>
         <h1>{currentProduct.name}</h1>
-        <p>{currentProduct.description || "Freshly offered by a local grower."}</p>
-        {currentProduct.farmer_name && <p>Grown by {currentProduct.farmer_name}{currentProduct.farmer_location ? ` · ${currentProduct.farmer_location}` : ""}{currentProduct.farmer_is_demo ? <span className="demo-farm-badge">Demo farm</span> : null}</p>}
-        {Object.keys(currentProduct.attributes || {}).length > 0 && <dl className="product-attributes">{Object.entries(currentProduct.attributes).map(([key,value])=><div key={key}><dt>{currentProduct.category_attribute_schema?.find(field=>field.key===key)?.label||key}</dt><dd>{Array.isArray(value)?value.join(", "):typeof value==="boolean"?value?"Yes":"No":String(value)}</dd></div>)}</dl>}
-        <p className="product-price">₹{Number(currentProduct.price).toFixed(2)} <small>/ {currentProduct.unit || "kg"}</small></p>
-        <p className="status-pill">Available now</p>
-        {user?.role === "customer" && <button type="button" className={`wishlist-button${savedIds.has(Number(currentProduct.id)) ? " is-saved" : ""}`} disabled={pending.has(Number(currentProduct.id))} aria-pressed={savedIds.has(Number(currentProduct.id))} aria-label={savedIds.has(Number(currentProduct.id)) ? `Remove ${currentProduct.name} from wishlist` : `Save ${currentProduct.name} to wishlist`} onClick={() => toggle(currentProduct)}>{savedIds.has(Number(currentProduct.id)) ? "♥ Saved to wishlist" : "♡ Save to wishlist"}</button>}
-        <div><button className="primary-button" onClick={add} disabled={adding || Number(currentProduct.quantity) <= 0}>{adding ? "Adding…" : Number(currentProduct.quantity) > 0 ? "Add to cart" : "Out of stock"}</button> <Link to="/cart">View cart ({cart.reduce((n, item) => n + (Number(item.qty) || 0), 0)})</Link></div>
+        <p className="pdp-summary">{currentProduct.description || "Freshly offered by a local grower."}</p>
+        {currentProduct.farmer_name && <div className="pdp-farmer-card">
+          <p><span>Grown by</span> {profileHref ? <Link to={profileHref}>{currentProduct.farmer_name}</Link> : <span>{currentProduct.farmer_name}</span>}{currentProduct.farmer_is_demo ? <span className="demo-farm-badge">Demo farm</span> : null}</p>
+          {farmerLocation && <p className="muted">{farmerLocation}</p>}
+        </div>}
+        <div className="pdp-price-block">
+          <p className="product-price">₹{Number(currentProduct.price).toFixed(2)} <small>/ {unit}</small></p>
+          <span className={`status-pill availability-pill availability-pill--${availability.state}`}>{availability.label}</span>
+          {availability.detail && <span className="product-stock">{availability.detail}</span>}
+        </div>
+        {user?.role === "customer" && <button type="button" className={`wishlist-button pdp-wishlist${saved ? " is-saved" : ""}`} disabled={wishlistBusy} aria-pressed={savedIds.has(Number(currentProduct.id))} aria-label={saved ? `Remove ${currentProduct.name} from wishlist` : `Save ${currentProduct.name} to wishlist`} onClick={() => toggle(currentProduct)}>{saved ? "♥" : "♡"}</button>}
+        <div className="pdp-buy-row">
+          <div className="quantity-stepper" aria-label="Quantity">
+            <button type="button" aria-label="Decrease quantity" onClick={() => setQuantity((value) => Math.max(1, value - 1))} disabled={!hasStock}>−</button>
+            <span aria-live="polite">{quantity}</span>
+            <button type="button" aria-label="Increase quantity" onClick={() => setQuantity((value) => value + 1)} disabled={!hasStock}>+</button>
+          </div>
+          <button className="primary-button pdp-add-button" onClick={add} disabled={adding || !hasStock}>{adding ? "Adding…" : hasStock ? "Add to cart" : "Out of stock"}</button>
+          <Link className="secondary-button" to="/cart">View cart ({cartCount})</Link>
+        </div>
+        <p className="pdp-delivery-note"><strong>Delivery</strong> Delivery and pickup options are calculated at checkout using your address. No delivery date is promised before checkout.</p>
         {addError && <p className="form-error" role="alert">{addError}</p>}
+        <div className="pdp-accordions">
+          <details open>
+            <summary>Product details</summary>
+            <div className="pdp-accordion-body">
+              {Object.keys(currentProduct.attributes || {}).length > 0 ? <dl className="product-attributes">{Object.entries(currentProduct.attributes).map(([key, value]) => <div key={key}><dt>{currentProduct.category_attribute_schema?.find(field => field.key === key)?.label || key}</dt><dd>{Array.isArray(value) ? value.join(", ") : typeof value === "boolean" ? (value ? "Yes" : "No") : String(value)}</dd></div>)}</dl> : <p>No additional product details are available.</p>}
+            </div>
+          </details>
+          <details>
+            <summary>Farmer information</summary>
+            <div className="pdp-accordion-body">
+              <p>{currentProduct.farmer_name || "Farmer information is unavailable."}</p>
+              {farmerLocation && <p>{farmerLocation}</p>}
+              {profileHref && <p><Link to={profileHref}>View farmer profile</Link></p>}
+            </div>
+          </details>
+        </div>
       </div>
     </article>
 
-    <section className="detail-comparison" aria-labelledby="comparison-heading">
+    <div className="pdp-mobile-bar" role="region" aria-label="Add to cart">
+      <div className="pdp-mobile-price"><strong>₹{Number(currentProduct.price).toFixed(2)}</strong><span>per {unit}</span></div>
+      <button className="primary-button" onClick={add} disabled={adding || !hasStock}>{adding ? "Adding…" : hasStock ? "Add to cart" : "Out of stock"}</button>
+    </div>
+
+    <section className="pdp-section-card detail-comparison" aria-labelledby="comparison-heading">
       <h2 id="comparison-heading">Compare prices from other farmers</h2>
       {!currentOffers && !currentOfferError && <p className="muted" role="status">Loading comparable offers…</p>}
       {currentOfferError && <p className="muted">{currentOfferError}. The listed price above is still the current marketplace price.</p>}
       {currentOffers && <>
         <p className="muted">Same product name, category and unit: {currentOffers.comparison.name} · per {currentOffers.comparison.unit}. {currentOffers.comparison.farmer_count} {currentOffers.comparison.farmer_count === 1 ? "farmer" : "farmers"} currently offer it.</p>
         {currentOffers.offers_truncated && <p className="farmer-notice" role="status">This comparison reached its safety bound. Additional offers may exist; narrow the search from the comparison page to see them.</p>}
-        {otherFarmers.length === 0 ? <p className="empty-state">No other farmer currently offers this exact product and unit. Similar names or different units are not treated as equivalent.</p> : <div className="offer-table-wrap"><table className="offer-table"><caption className="sr-only">Comparable offers for {currentOffers.comparison.name}</caption><thead><tr><th scope="col">Farmer</th><th scope="col">Location</th><th scope="col">Price</th><th scope="col">Stock</th><th scope="col">Delivery</th><th scope="col">Rating</th><th scope="col"><span className="sr-only">Product</span></th></tr></thead><tbody>{currentOffers.offers.map((offer) => <tr key={offer.product_id} className={offer.is_cheapest ? "cheapest-row" : ""}><td>{offer.farmer_name || "Farmer"}{offer.farmer_is_demo && <span className="demo-farm-badge">Demo</span>}{offer.product_id === currentProduct.id ? " (this listing)" : ""}</td><td>{offer.farmer_location || "Not listed"}</td><td>{priceLabel(offer.price, offer.unit)}{offer.normalized && offer.base_unit !== offer.unit && <span className="muted"> · {unitPriceLabel(offer)}</span>}{offer.is_cheapest && <span className="cheapest-pill">Cheapest</span>}</td><td>{stockLabel(offer)}</td><td>{offer.delivery_available ? offer.preparation_min_minutes != null ? `Ready in ${offer.preparation_min_minutes}–${offer.preparation_max_minutes} min` : "Delivery available" : offer.pickup_available ? "Pickup only" : "Not listed"}</td><td>{ratingLabel(offer)}</td><td>{offer.product_id === currentProduct.id ? <Link to={`/products/${offer.product_id}`} aria-current="page">This product</Link> : <Link to={`/products/${offer.product_id}`}>View product</Link>}</td></tr>)}</tbody></table></div>}
+        {otherFarmers.length === 0 ? <p className="empty-state">No other farmer currently offers this exact product and unit. Similar names or different units are not treated as equivalent.</p> : <div className="offer-table-wrap"><table className="offer-table"><caption className="sr-only">Comparable offers for {currentOffers.comparison.name}</caption><thead><tr><th scope="col">Farmer</th><th scope="col">Location</th><th scope="col">Price</th><th scope="col">Stock</th><th scope="col">Delivery</th><th scope="col">Rating</th><th scope="col"><span className="sr-only">Product</span></th></tr></thead><tbody>{currentOffers.offers.map((offer) => <tr key={offer.product_id} className={offer.is_cheapest ? "cheapest-row" : ""}><td>{offer.farmer_name || "Farmer"}{offer.farmer_is_demo && <span className="demo-farm-badge">Demo</span>}{offer.product_id === currentProduct.id ? " (this listing)" : ""}</td><td>{offer.farmer_location || "Not listed"}</td><td>{Number(offer.price).toFixed(2) === Number(offer.price).toFixed(2) ? `₹${Number(offer.price).toFixed(2)}` : "Price unavailable"} / {offer.unit}{offer.normalized && offer.base_unit !== offer.unit && <span className="muted"> · {unitPriceLabel(offer)}</span>}{offer.is_cheapest && <span className="cheapest-pill">Cheapest</span>}</td><td>{stockLabel(offer)}</td><td>{offer.delivery_available ? offer.preparation_min_minutes != null ? `Ready in ${offer.preparation_min_minutes}–${offer.preparation_max_minutes} min` : "Delivery available" : offer.pickup_available ? "Pickup only" : "Not listed"}</td><td>{ratingLabel(offer)}</td><td>{offer.product_id === currentProduct.id ? <Link to={`/products/${offer.product_id}`} aria-current="page">This product</Link> : <Link to={`/products/${offer.product_id}`}>View product</Link>}</td></tr>)}</tbody></table></div>}
       </>}
     </section>
+
+    {related.length > 0 && <section className="pdp-section-card pdp-related" aria-labelledby="related-heading">
+      <h2 id="related-heading">Related products</h2>
+      <p className="muted">More from the same category.</p>
+      <div className="product-grid">{related.map((product) => <ProductCard key={product.id} product={product} onAdd={async (item, options) => {
+        if (!user) { navigate(`/login?returnTo=${encodeURIComponent(window.location.pathname + window.location.search)}`); return; }
+        const source = captureAddSource(options?.source);
+        const offer = await validateOfferForCart(item);
+        setCart((current) => {
+          const found = current.find((entry) => Number(entry.productId ?? entry.id) === offer.id);
+          return found ? current.map((entry) => Number(entry.productId ?? entry.id) === offer.id ? { ...entry, ...offer, qty: (Number(entry.qty) || 0) + 1 } : entry) : [...current, offer];
+        });
+        flyToCart(source, offer);
+      }} />)}</div>
+    </section>}
   </section>;
 }

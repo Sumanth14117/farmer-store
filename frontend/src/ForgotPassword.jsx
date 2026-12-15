@@ -1,6 +1,8 @@
 import { useState } from "react";
 import { Link } from "react-router-dom";
 import { apiRequest } from "./api";
+import AuthExperience from "./AuthExperience";
+import ThemeSelector from "./ThemeSelector";
 
 export default function ForgotPassword() {
   const [email, setEmail] = useState("");
@@ -19,16 +21,29 @@ export default function ForgotPassword() {
   }
 
   return (
-    <div className="auth-page">
-      <h1>Forgot password</h1>
-      {done ? <p>If an account exists, a reset link has been sent.</p> : (
-        <form onSubmit={submit}>
-          <label>Email <input type="email" value={email} onChange={(e)=>setEmail(e.target.value)} required /></label>
-          {error && <p role="alert">{error}</p>}
-          <button type="submit" disabled={loading}>{loading ? "Sending…" : "Send reset link"}</button>
-        </form>
-      )}
-      <Link to="/login">Back to sign in</Link>
-    </div>
+    <AuthExperience variant="login">
+      <ThemeSelector className="theme-control--auth" />
+      <form className="auth-card" onSubmit={submit}>
+        <p className="auth-kicker">Account recovery</p>
+        <h1>Forgot password</h1>
+        <p className="subtitle">Enter your email address and we will send a reset link.</p>
+        {done ? (
+          <p role="status">If an account exists, a reset link has been sent.</p>
+        ) : (
+          <>
+            <div className="auth-form-fields">
+              <label htmlFor="forgot-email">Email address
+                <input id="forgot-email" type="email" autoComplete="email" value={email} onChange={(e) => setEmail(e.target.value)} required maxLength={254} />
+              </label>
+            </div>
+            {error && <p className="form-error" role="alert">{error}</p>}
+            <button className="auth-primary" type="submit" disabled={loading} aria-busy={loading}>
+              {loading && <span className="auth-spinner" aria-hidden="true" />}{loading ? "Sending…" : "Send reset link"}
+            </button>
+          </>
+        )}
+        <p className="switch"><Link to="/login">Back to sign in</Link></p>
+      </form>
+    </AuthExperience>
   );
 }

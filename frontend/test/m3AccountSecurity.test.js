@@ -72,9 +72,9 @@ test("login component handles password login, MFA recovery code, loading, and in
   const inputs = dom.window.document.querySelectorAll("input");
   await act(async () => { setInput(inputs[0], "customer@example.test"); setInput(inputs[1], "correct password"); });
   await act(async () => dom.window.document.querySelector("form").dispatchEvent(new dom.window.Event("submit", { bubbles: true, cancelable: true })));
-  assert.match(dom.window.document.body.textContent, /MFA verification/);
+  assert.match(dom.window.document.body.textContent, /Verify it’s you/);
   assert.match(dom.window.document.body.textContent, /Authenticator code/);
-  const toggle = [...dom.window.document.querySelectorAll("button")].find(button => button.textContent.includes("Use recovery code"));
+  const toggle = [...dom.window.document.querySelectorAll("button")].find(button => button.textContent.includes("recovery code"));
   await act(async () => toggle.dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true })));
   await act(async () => setInput(dom.window.document.querySelector("input"), "A1B2-C3D4"));
   await act(async () => dom.window.document.querySelector("form").dispatchEvent(new dom.window.Event("submit", { bubbles: true, cancelable: true })));
@@ -85,6 +85,131 @@ test("login component handles password login, MFA recovery code, loading, and in
   assert.equal(logins.length, 1);
   assert.equal(logins[0][0], "short-lived-access");
   assert.equal(calls.filter(call => call.pathname.endsWith("/auth/login")).length, 1);
+});
+
+test("login page exposes labeled fields, password visibility, and an honest Google availability state", async (t) => {
+  const { root, vite, dom } = await harness(t, "http://localhost/login", async (url) => {
+    const pathname = new URL(String(url), "http://localhost").pathname;
+    if (pathname.endsWith("/auth/google/status")) return json({ enabled: false });
+    return json({});
+  });
+  const { default: Login } = await vite.ssrLoadModule("/src/Login.jsx");
+  const { AuthContext } = await vite.ssrLoadModule("/src/authContext.js");
+  const { ThemeProvider } = await vite.ssrLoadModule("/src/ThemeContext.jsx");
+  await act(async () => root.render(React.createElement(ThemeProvider, null, React.createElement(MemoryRouter, null, React.createElement(AuthContext.Provider, { value: { login() {} } }, React.createElement(Login))))));
+
+  const email = dom.window.document.querySelector("#login-email");
+  const password = dom.window.document.querySelector("#login-password");
+  assert.equal(email.type, "email");
+  assert.equal(email.required, true);
+  assert.equal(email.autocomplete, "email");
+  assert.equal(password.type, "password");
+  assert.equal(password.autocomplete, "current-password");
+  assert.ok(dom.window.document.querySelector('label[for="login-email"]'));
+  assert.ok(dom.window.document.querySelector('label[for="login-password"]'));
+  const reveal = dom.window.document.querySelector('button[aria-controls="login-password"]');
+  assert.equal(reveal.getAttribute("aria-label"), "Show password");
+  await act(async () => reveal.dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true })));
+  assert.equal(password.type, "text");
+  assert.equal(reveal.getAttribute("aria-pressed"), "true");
+  assert.match(dom.window.document.body.textContent, /Google sign-in unavailable/);
+  assert.equal(dom.window.document.querySelector(".auth-google-button").disabled, true);
+  assert.ok(dom.window.document.querySelector('a[href="/forgot-password"]'));
+  assert.ok(dom.window.document.querySelector('a[href="/signup"]'));
+});
+
+test("login keeps its submit button busy while the authentication request is pending", async (t) => {
+  let finishLogin;
+  const { root, vite, dom } = await harness(t, "http://localhost/login", async (url) => {
+    const pathname = new URL(String(url), "http://localhost").pathname;
+    if (pathname.endsWith("/auth/google/status")) return json({ enabled: false });
+    if (pathname.endsWith("/auth/login")) return new Promise((resolve) => { finishLogin = resolve; });
+    return json({});
+  });
+  const { default: Login } = await vite.ssrLoadModule("/src/Login.jsx");
+  const { AuthContext } = await vite.ssrLoadModule("/src/authContext.js");
+  const { ThemeProvider } = await vite.ssrLoadModule("/src/ThemeContext.jsx");
+  const element = React.createElement(ThemeProvider, null, React.createElement(MemoryRouter, null,
+    React.createElement(AuthContext.Provider, { value: { login() {} } }, React.createElement(Login))));
+  await act(async () => root.render(element));
+  await act(async () => {
+    setInput(dom.window.document.querySelector("#login-email"), "customer@example.test");
+    setInput(dom.window.document.querySelector("#login-password"), "example-password-123");
+  });
+  await act(async () => {
+    dom.window.document.querySelector("form").dispatchEvent(new dom.window.Event("submit", { bubbles: true, cancelable: true }));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  });
+  const submit = dom.window.document.querySelector(".auth-primary");
+  assert.equal(submit.disabled, true);
+  assert.equal(submit.getAttribute("aria-busy"), "true");
+  assert.match(submit.textContent, /Signing in/);
+  assert.ok(submit.querySelector(".auth-spinner"));
+  await act(async () => {
+    finishLogin(json({ accessToken: "short-lived-access", user: { id: 1, email: "customer@example.test" } }));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  });
+  assert.equal(submit.disabled, false);
+  assert.equal(submit.getAttribute("aria-busy"), "false");
+});
+
+test("signup preserves required fields, password confirmation, API payload, and email verification state", async (t) => {
+  const calls = [];
+  const { root, vite, dom } = await harness(t, "http://localhost/signup", async (url, options = {}) => {
+    const pathname = new URL(String(url), "http://localhost").pathname;
+    const body = options.body ? JSON.parse(options.body) : null;
+    calls.push({ pathname, body });
+    if (pathname.endsWith("/auth/google/status")) return json({ enabled: false });
+    if (pathname.endsWith("/auth/signup")) return json({ otpRequired: true, email: body.email, expiresAt: new Date(Date.now() + 600000).toISOString(), resendAfterSeconds: 60 });
+    return json({});
+  });
+  const { default: Signup } = await vite.ssrLoadModule("/src/Signup.jsx");
+  const { AuthContext } = await vite.ssrLoadModule("/src/authContext.js");
+  const { ThemeProvider } = await vite.ssrLoadModule("/src/ThemeContext.jsx");
+  await act(async () => root.render(React.createElement(ThemeProvider, null, React.createElement(MemoryRouter, null, React.createElement(AuthContext.Provider, { value: { login() {} } }, React.createElement(Signup))))));
+
+  const name = dom.window.document.querySelector("#signup-name");
+  const email = dom.window.document.querySelector("#signup-email");
+  const password = dom.window.document.querySelector("#signup-password");
+  const confirmation = dom.window.document.querySelector("#signup-confirm");
+  assert.ok(dom.window.document.querySelector('a[href="/login"]'));
+  assert.equal(name.required, true);
+  assert.equal(name.minLength, 2);
+  assert.equal(email.required, true);
+  assert.equal(email.type, "email");
+  assert.equal(password.required, true);
+  assert.equal(password.minLength, 15);
+  assert.equal(password.autocomplete, "new-password");
+  assert.equal(confirmation.required, true);
+  assert.equal(confirmation.minLength, 15);
+  const showPassword = dom.window.document.querySelector('button[aria-controls="signup-password"]');
+  const showConfirmation = dom.window.document.querySelector('button[aria-controls="signup-confirm"]');
+  await act(async () => showPassword.dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true })));
+  assert.equal(password.type, "text");
+  assert.equal(confirmation.type, "password", "revealing the new password leaves confirmation private");
+  await act(async () => showConfirmation.dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true })));
+  assert.equal(confirmation.type, "text");
+  await act(async () => showPassword.dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true })));
+  assert.equal(password.type, "password");
+  assert.equal(confirmation.type, "text", "each signup password visibility control is independent");
+
+  const inputs = { name: "Fresh Customer", email: "fresh@example.test", password: "fresh-password-123" };
+  await act(async () => {
+    setInput(name, inputs.name);
+    setInput(email, inputs.email);
+    setInput(password, inputs.password);
+    setInput(confirmation, "different-password-123");
+  });
+  const form = dom.window.document.querySelector("form");
+  await act(async () => form.dispatchEvent(new dom.window.Event("submit", { bubbles: true, cancelable: true })));
+  assert.match(dom.window.document.querySelector('[role="alert"]').textContent, /Passwords do not match/);
+  assert.equal(calls.some((call) => call.pathname.endsWith("/auth/signup")), false);
+
+  await act(async () => setInput(confirmation, inputs.password));
+  await act(async () => form.dispatchEvent(new dom.window.Event("submit", { bubbles: true, cancelable: true })));
+  assert.deepEqual(calls.find((call) => call.pathname.endsWith("/auth/signup")).body, inputs);
+  assert.match(dom.window.document.body.textContent, /Verify your email/);
+  assert.equal(dom.window.document.querySelector("#otp-help") !== null, true);
 });
 
 test("Google-only password setup consumes the URL fragment and never persists its proof", async (t) => {
@@ -133,8 +258,7 @@ test("Google-only password setup consumes the URL fragment and never persists it
   await act(async () => revokeOne.dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true })));
   assert.ok(calls.some(call => call.pathname.endsWith("/auth/sessions/s2") && call.method === "DELETE"));
   const setupMfa = [...dom.window.document.querySelectorAll("button")].find(button => button.textContent === "Setup MFA");
-  const mfaSetupPassword = [...dom.window.document.querySelectorAll("label")]
-    .find(label => label.textContent.includes("MFA setup current password")).querySelector("input");
+  const mfaSetupPassword = dom.window.document.querySelector("#security-mfa-setup-password");
   await act(async () => setInput(mfaSetupPassword, "exact mfa setup password 123"));
   await act(async () => setupMfa.dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true })));
   assert.equal(calls.find(call => call.pathname.endsWith("/auth/mfa/setup")).body.currentPassword, "exact mfa setup password 123");
@@ -170,8 +294,7 @@ test("MFA setup requires a password and does not submit an empty value", async (
   });
   const { default: AccountSecurity } = await vite.ssrLoadModule("/src/AccountSecurity.jsx");
   await act(async () => root.render(React.createElement(AccountSecurity)));
-  const input = [...dom.window.document.querySelectorAll("label")]
-    .find(label => label.textContent.includes("MFA setup current password")).querySelector("input");
+  const input = dom.window.document.querySelector("#security-mfa-setup-password");
   assert.equal(input.required, true);
   const setup = [...dom.window.document.querySelectorAll("button")].find(button => button.textContent === "Setup MFA");
   await act(async () => setup.dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true })));
@@ -193,8 +316,7 @@ test("MFA setup displays the backend error for an incorrect password without ech
   });
   const { default: AccountSecurity } = await vite.ssrLoadModule("/src/AccountSecurity.jsx");
   await act(async () => root.render(React.createElement(AccountSecurity)));
-  const input = [...dom.window.document.querySelectorAll("label")]
-    .find(label => label.textContent.includes("MFA setup current password")).querySelector("input");
+  const input = dom.window.document.querySelector("#security-mfa-setup-password");
   await act(async () => setInput(input, wrongPassword));
   const setup = [...dom.window.document.querySelectorAll("button")].find(button => button.textContent === "Setup MFA");
   await act(async () => setup.dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true })));
@@ -217,21 +339,91 @@ test("email verification and password recovery components show generic, success,
   const { default: VerifyEmail } = await vite.ssrLoadModule("/src/VerifyEmail.jsx");
   const { default: ForgotPassword } = await vite.ssrLoadModule("/src/ForgotPassword.jsx");
   const { default: ResetPassword } = await vite.ssrLoadModule("/src/ResetPassword.jsx");
+  const { ThemeProvider } = await vite.ssrLoadModule("/src/ThemeContext.jsx");
   dom.window.history.replaceState(null, "", "/verify-email#token=valid");
-  await act(async () => root.render(React.createElement(MemoryRouter, { initialEntries: ["/verify-email"] }, React.createElement(VerifyEmail))));
+  await act(async () => root.render(React.createElement(ThemeProvider, null, React.createElement(MemoryRouter, { initialEntries: ["/verify-email"] }, React.createElement(VerifyEmail)))));
   assert.match(dom.window.document.body.textContent, /Email verified successfully/);
   assert.equal(dom.window.location.hash, "", "verification token fragment is removed from history");
-  await act(async () => root.render(React.createElement(MemoryRouter, { initialEntries: ["/forgot-password"] }, React.createElement(ForgotPassword))));
+  await act(async () => root.render(React.createElement(ThemeProvider, null, React.createElement(MemoryRouter, { initialEntries: ["/forgot-password"] }, React.createElement(ForgotPassword)))));
   await act(async () => setInput(dom.window.document.querySelector("input[type=email]"), "person@example.test"));
   await act(async () => dom.window.document.querySelector("form").dispatchEvent(new dom.window.Event("submit", { bubbles: true, cancelable: true })));
   assert.match(dom.window.document.body.textContent, /If an account exists/);
   assert.deepEqual(calls.find(call => call.pathname.endsWith("/auth/forgot-password")).body, { email: "person@example.test" });
   dom.window.history.replaceState(null, "", "/reset-password#token=expired");
-  await act(async () => root.render(React.createElement(MemoryRouter, { initialEntries: ["/reset-password"] }, React.createElement(ResetPassword))));
+  await act(async () => root.render(React.createElement(ThemeProvider, null, React.createElement(MemoryRouter, { initialEntries: ["/reset-password"] }, React.createElement(ResetPassword)))));
   assert.equal(dom.window.location.hash, "", "reset token fragment is removed from history");
   await act(async () => setInput(dom.window.document.querySelector("input[type=password]"), "long-enough-password-12345"));
   await act(async () => dom.window.document.querySelector("form").dispatchEvent(new dom.window.Event("submit", { bubbles: true, cancelable: true })));
   assert.match(dom.window.document.querySelector('[role="alert"]').textContent, /Reset link expired/);
   assert.ok(calls.some(call => call.pathname.endsWith("/auth/verify-email") && call.body.token === "valid"));
   assert.ok(calls.some(call => call.pathname.endsWith("/auth/reset-password") && call.body.token === "expired"));
+});
+
+test("password visibility buttons stay outside the label so the field name stays clean", async (t) => {
+  const { root, vite, dom } = await harness(t, "http://localhost/login", async (url) => {
+    const pathname = new URL(String(url), "http://localhost").pathname;
+    if (pathname.endsWith("/auth/google/status")) return json({ enabled: true });
+    return json({});
+  });
+  const { default: Login } = await vite.ssrLoadModule("/src/Login.jsx");
+  const { AuthContext } = await vite.ssrLoadModule("/src/authContext.js");
+  const { ThemeProvider } = await vite.ssrLoadModule("/src/ThemeContext.jsx");
+  await act(async () => root.render(React.createElement(ThemeProvider, null, React.createElement(MemoryRouter, null, React.createElement(AuthContext.Provider, { value: { login() {} } }, React.createElement(Login))))));
+  const doc = dom.window.document;
+  const label = doc.querySelector('label[for="login-password"]');
+  const toggle = doc.querySelector('button[aria-controls="login-password"]');
+  assert.equal(label.textContent.trim(), "Password", "the label must not contain the Show button text");
+  assert.equal(label.querySelector("button"), null);
+  assert.equal(label.contains(toggle), false);
+  assert.equal(doc.querySelector("#login-password").getAttribute("aria-describedby"), null);
+});
+
+test("signup password guidance matches the backend minimum and is announced", async (t) => {
+  const { root, vite, dom } = await harness(t, "http://localhost/signup", async (url) => {
+    const pathname = new URL(String(url), "http://localhost").pathname;
+    if (pathname.endsWith("/auth/google/status")) return json({ enabled: true });
+    return json({});
+  });
+  const { default: Signup } = await vite.ssrLoadModule("/src/Signup.jsx");
+  const { AuthContext } = await vite.ssrLoadModule("/src/authContext.js");
+  const { ThemeProvider } = await vite.ssrLoadModule("/src/ThemeContext.jsx");
+  await act(async () => root.render(React.createElement(ThemeProvider, null, React.createElement(MemoryRouter, null, React.createElement(AuthContext.Provider, { value: { login() {} } }, React.createElement(Signup))))));
+  const doc = dom.window.document;
+  const password = doc.querySelector("#signup-password");
+  const hint = doc.querySelector("#signup-password-hint");
+  assert.equal(password.minLength, 15, "the client minimum must match the server policy for password-only accounts");
+  assert.equal(doc.querySelector("#signup-confirm").minLength, 15);
+  assert.ok(hint, "the password rule must be visible before the user submits");
+  assert.match(hint.textContent, /at least 15 characters/i);
+  assert.equal(password.getAttribute("aria-describedby"), "signup-password-hint");
+});
+
+test("forgot password screen renders the aligned recovery form", async (t) => {
+  const { root, vite, dom } = await harness(t, "http://localhost/forgot-password", async () => json({}));
+  const { default: ForgotPassword } = await vite.ssrLoadModule("/src/ForgotPassword.jsx");
+  const { ThemeProvider } = await vite.ssrLoadModule("/src/ThemeContext.jsx");
+  await act(async () => root.render(React.createElement(ThemeProvider, null, React.createElement(MemoryRouter, { initialEntries: ["/forgot-password"] }, React.createElement(ForgotPassword)))));
+  assert.match(dom.window.document.body.textContent, /Forgot password/);
+  assert.ok(dom.window.document.querySelector("#forgot-email"));
+  assert.ok(dom.window.document.querySelector('a[href="/login"]'));
+});
+
+test("reset password screen renders the aligned password form", async (t) => {
+  const { root, vite, dom } = await harness(t, "http://localhost/reset-password", async () => json({}));
+  dom.window.history.replaceState(null, "", "/reset-password#token=valid");
+  const { default: ResetPassword } = await vite.ssrLoadModule("/src/ResetPassword.jsx");
+  const { ThemeProvider } = await vite.ssrLoadModule("/src/ThemeContext.jsx");
+  await act(async () => root.render(React.createElement(ThemeProvider, null, React.createElement(MemoryRouter, { initialEntries: ["/reset-password"] }, React.createElement(ResetPassword)))));
+  assert.match(dom.window.document.body.textContent, /Reset password/);
+  assert.ok(dom.window.document.querySelector('input[type="password"]'));
+});
+
+test("verify email screen renders the aligned verification state", async (t) => {
+  const { root, vite, dom } = await harness(t, "http://localhost/verify-email", async () => json({ ok: true }));
+  dom.window.history.replaceState(null, "", "/verify-email#token=valid");
+  const { default: VerifyEmail } = await vite.ssrLoadModule("/src/VerifyEmail.jsx");
+  const { ThemeProvider } = await vite.ssrLoadModule("/src/ThemeContext.jsx");
+  await act(async () => root.render(React.createElement(ThemeProvider, null, React.createElement(MemoryRouter, { initialEntries: ["/verify-email"] }, React.createElement(VerifyEmail)))));
+  assert.match(dom.window.document.body.textContent, /Email verification/);
+  assert.ok(dom.window.document.querySelector('[role="status"]'));
 });

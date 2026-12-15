@@ -71,3 +71,35 @@ export function lowestPriceOffer(offers) {
 export function priceLabel(price, unit) {
   return Number.isFinite(Number(price)) ? `₹${Number(price).toFixed(2)} / ${unit}` : "Price unavailable";
 }
+
+// Products and farmers can carry a district that repeats the city (for example
+// "Mysuru, Mysuru, Karnataka"). Drop an adjacent repeat so customers read one place name.
+export function conciseLocation(value) {
+  if (value === null || value === undefined) return "";
+  const parts = String(value).split(/\s*(?:,|·)\s*/).map(part => part.trim()).filter(Boolean);
+  const unique = parts.filter((part, index) => index === 0 || part.toLowerCase() !== parts[index - 1].toLowerCase());
+  return unique.join(", ");
+}
+
+// Real listing state from the server record. No quantity is invented: a listing with
+// no numeric quantity is treated as in stock only when the server marks it available.
+export const LOW_STOCK_THRESHOLD = 5;
+
+export function availabilityState(product) {
+  const quantity = Number(product?.quantity);
+  const hasFiniteQuantity = Number.isFinite(quantity);
+  const unit = product?.unit || "kg";
+  if (product?.available === false || (hasFiniteQuantity && quantity <= 0)) {
+    return { state: "sold_out", label: "Sold out", detail: "Currently unavailable" };
+  }
+  if (!hasFiniteQuantity) return { state: "in_stock", label: "In stock", detail: "" };
+  if (quantity <= LOW_STOCK_THRESHOLD) {
+    return { state: "low_stock", label: "Low stock", detail: `Only ${quantity} ${unit} left` };
+  }
+  return { state: "in_stock", label: "In stock", detail: `${quantity} ${unit} available` };
+}
+
+// The cart keeps the product unit when it was added. Legacy rows may not have one.
+export function cartUnitLabel(item) {
+  return item?.unit ? `₹${Number(item.price || 0).toFixed(2)} / ${item.unit}` : null;
+}
