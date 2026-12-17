@@ -167,11 +167,13 @@
 .landing-footer { display:grid; grid-template-columns:minmax(220px,1fr) auto; gap:30px; padding:28px clamp(26px,8vw,120px) 24px; background:#132f23; color:#fff; }
 .landing-footer-brand > img { display:block; width:min(240px,65vw); height:auto; padding:6px; border-radius:8px; background:#fff; }
 .landing-footer-brand p { margin:12px 0 0; color:#dfe8d8; font-family:Georgia,serif; font-size:.9rem; letter-spacing:.035em; }
-.landing-footer-links { display:flex; gap:clamp(30px,7vw,100px); }
+.landing-footer-links { display:flex; flex-wrap:wrap; gap:clamp(30px,7vw,100px); }
 .landing-footer-links > div { display:grid; align-content:start; gap:11px; }
 .landing-footer-links span { margin-bottom:5px; color:#c5d394; font-size:.72rem; font-weight:800; letter-spacing:.1em; text-transform:uppercase; }
 .landing-footer-links a { color:#e9eee5; font-size:.82rem; text-decoration:none; }
 .landing-footer-links a:hover { text-decoration:underline; }
+.landing-footer-contact { max-width:260px; }
+.landing-footer-links p { margin:0; color:#c9d4c2; font-size:.76rem; line-height:1.5; }
 .landing-footer-note { grid-column:1/-1; padding-top:18px; border-top:1px solid #ffffff26; color:#c9d4c2; font-size:.7rem; line-height:1.5; }
 .landing-intro { position:fixed; z-index:10000; inset:0; overflow:hidden; background:#F8F5EA; animation:landing-intro-exit 1.3s ease-in 3.2s forwards; }
 .landing-intro-lockup { --intro-mark-width:clamp(86px,16vw,200px); --intro-word-width:clamp(150px,42vw,430px); --intro-word-half:clamp(75px,21vw,215px); --intro-gap-half:clamp(6px,1.5vw,18px); --intro-brand-gap:clamp(12px,3vw,36px); position:absolute; top:50%; left:50%; display:grid; grid-template-columns:var(--intro-mark-width) var(--intro-word-width); align-items:center; column-gap:var(--intro-brand-gap); width:max-content; transform:translate(-50%,-50%); }
@@ -274,6 +276,7 @@
  .landing-final-cta { min-height:490px; }
  .landing-footer { grid-template-columns:1fr; padding:36px 23px 20px; }
  .landing-footer-links { justify-content:space-between; gap:22px; }
+ .landing-footer-contact { max-width:240px; }
  .landing-footer-note { grid-column:auto; }
 }
 @media (max-width:420px) {

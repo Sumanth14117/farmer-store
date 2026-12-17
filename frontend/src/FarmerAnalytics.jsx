@@ -19,6 +19,7 @@ import {
   getFarmerAnalyticsSummary,
 } from "./api";
 import ProtectedProductImage from "./ProtectedProductImage";
+import { pluralize, pluralizeWord } from "./pluralize.js";
 import {
   PERIOD_OPTIONS,
   PRODUCT_PAGE_SIZE,
@@ -432,8 +433,8 @@ export default function FarmerAnalytics() {
                 <div className="analytics-pagination">
                   <p className="analytics-pagination-summary" aria-live="polite">
                     {productPage.showingTo > 0
-                      ? `Showing ${formatNumber(productPage.showingFrom)}–${formatNumber(productPage.showingTo)} of ${formatNumber(productPage.total)} products`
-                      : `${formatNumber(productPage.total)} products in total. This page is empty.`}
+                      ? `Showing ${formatNumber(productPage.showingFrom)}–${formatNumber(productPage.showingTo)} of ${formatNumber(productPage.total)} ${pluralizeWord(productPage.total, "product")}`
+                      : `${pluralize(productPage.total, "product")} in total. This page is empty.`}
                   </p>
                   <div className="analytics-pagination-actions">
                     <button

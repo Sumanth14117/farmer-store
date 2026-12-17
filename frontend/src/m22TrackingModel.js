@@ -1,6 +1,7 @@
 // M22 presentation helpers. Everything here is derived from server records:
 // no courier, tracking number, delivery promise or notification success is
 // invented in the browser.
+import { pluralize } from "./pluralize.js";
 
 export const FULFILLMENT_SEQUENCE = Object.freeze([
   "confirmed", "processing", "packed", "dispatched", "in_transit", "out_for_delivery", "delivered",
@@ -136,5 +137,5 @@ export function adminOrderQuery(filters = {}) {
 
 export function orderSearchSummary(total, returned) {
   if (!total) return "No orders match these filters.";
-  return `Showing ${returned} of ${total} matching orders.`;
+  return `Showing ${returned} of ${pluralize(total, "matching order")}.`;
 }

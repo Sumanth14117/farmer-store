@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
+import { pluralize } from "./pluralize.js";
 import { API_BASE } from "./api.js";
 import { FALLBACK_IMAGE, cartItemImage } from "./imageUrlModel.js";
 import { cartUnitLabel } from "./marketplaceModel";
@@ -56,7 +57,7 @@ export default function Cart({ cart, setCart, notice = "" }) {
       <div className="cart-layout">
         <div className="cart-list">
           {groups.map((group) => <section className="cart-group" key={group.name}>
-            <div className="cart-group-heading"><strong>{group.name}</strong><span>{group.items.reduce((count, item) => count + (Number(item.qty) || 0), 0)} items</span></div>
+            <div className="cart-group-heading"><strong>{group.name}</strong><span>{pluralize(group.items.reduce((count, item) => count + (Number(item.qty) || 0), 0), "item")}</span></div>
             {group.items.map((item) => {
               const productId = productIdOf(item);
               const key = rowKey(item);

@@ -1,4 +1,4 @@
-import { useEffect, useReducer, useRef, useState } from "react";
+import { useCallback, useEffect, useReducer, useRef, useState } from "react";
 import { Link, NavLink, useLocation, useNavigate } from "react-router-dom";
 import { useAuth } from "./useAuth";
 import ThemeSelector from "./ThemeSelector";
@@ -31,6 +31,10 @@ export default function Navbar({ cart }) {
   } = useAuth();
   const cartCount = cart.reduce((sum, item) => sum + (Number(item.qty) || 0), 0);
   const [menuState, menuDispatch] = useReducer(navigationMenuReducer, initialNavigationMenu);
+  const closeMenu = useCallback((restoreFocus = false) => {
+    menuDispatch({ type: "close" });
+    if (restoreFocus) toggleRef.current?.focus();
+  }, []);
 
   useEffect(() => {
     menuDispatch({ type: "close" });
@@ -52,14 +56,11 @@ export default function Navbar({ cart }) {
   useEffect(() => {
     if (!menuState.open) return undefined;
     const onKeyDown = (event) => {
-      if (navigationMenuAfterKey(menuState, event.key) !== menuState) {
-        menuDispatch({ type: "close" });
-        toggleRef.current?.focus();
-      }
+      if (navigationMenuAfterKey(menuState, event.key) !== menuState) closeMenu(true);
     };
     document.addEventListener("keydown", onKeyDown);
     return () => document.removeEventListener("keydown", onKeyDown);
-  }, [menuState]);
+  }, [menuState, closeMenu]);
 
   useEffect(() => {
     if (!accountOpen) return undefined;
@@ -96,7 +97,7 @@ export default function Navbar({ cart }) {
     navigate("/login", { replace: true });
   }
 
-  const closeOnNavigate = () => menuDispatch({ type: "close" });
+  const closeOnNavigate = () => closeMenu(false);
 
   function openSearch() {
     menuDispatch({ type: "close" });
@@ -111,7 +112,7 @@ export default function Navbar({ cart }) {
 
   return (
     <>
-      {menuState.open && <button type="button" className="nav-backdrop" aria-label="Close navigation" onClick={() => menuDispatch({ type: "close" })} />}
+      {menuState.open && <button type="button" className="nav-backdrop" aria-label="Close navigation" onClick={() => closeMenu(true)} />}
       {accountOpen && <button type="button" className="nav-account-backdrop" aria-label="Close account menu" onClick={() => closeAccountMenu(true)} />}
       <header className={`navbar${scrolled ? " is-scrolled" : ""}${menuState.open ? " is-open" : ""}`}>
         <Link className="brand" to="/" aria-label="Farmer Store home">
@@ -125,7 +126,7 @@ export default function Navbar({ cart }) {
           aria-expanded={menuState.open}
           aria-controls="main-navigation"
           aria-label={menuState.open ? "Close navigation" : "Open navigation"}
-          onClick={() => menuDispatch({ type: "toggle" })}>
+          onClick={() => (menuState.open ? closeMenu(true) : menuDispatch({ type: "open" }))}>
           <UiIcon name={menuState.open ? "close" : "menu"} />
           <span>{menuState.open ? "Close" : "Menu"}</span>
         </button>

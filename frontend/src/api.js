@@ -85,14 +85,15 @@ export const setAccessToken = (v, {
   }
 };
 export const clearAccessToken = ({
-  broadcast = true
+  broadcast = true,
+  advanceGeneration = true
 } = {}) => {
   accessToken = null;
   csrfToken = null;
   sessionTrust = "anonymous";
   // The generation moves forward and any refresh in flight belongs to the
   // session that just ended. A later refresh starts a new request.
-  sessionGeneration += 1;
+  if (advanceGeneration) sessionGeneration += 1;
   refreshPromise = null;
   if (broadcast) {
     authChannel?.postMessage({
@@ -138,7 +139,14 @@ async function refresh({ timeoutMs = AUTH_TIMEOUT_MS } = {}) {
       timeoutMs
     });
     if (generation !== sessionGeneration) throw new StaleSessionError();
-    csrfToken = csrf.csrfToken;
+    csrfToken = csrf.csrfToken || null;
+    // The backend only issues a CSRF token for a refresh session. Without one,
+    // this browser is anonymous and POST /auth/refresh would be a guaranteed 403.
+    if (!csrfToken) {
+      accessToken = null;
+      sessionTrust = "anonymous";
+      return null;
+    }
     const data = await raw("/auth/refresh", {
       method: "POST",
       body: "{}",
@@ -152,6 +160,11 @@ async function refresh({ timeoutMs = AUTH_TIMEOUT_MS } = {}) {
   // One refresh at a time per tab. The lock serializes tabs that share cookies.
   const started = (async () => globalThis.navigator?.locks?.request ? globalThis.navigator.locks.request("farmer-store-session-refresh", rotate) : rotate())().then(data => {
     if (generation !== sessionGeneration) throw new StaleSessionError();
+    if (!data) {
+      accessToken = null;
+      sessionTrust = "anonymous";
+      return null;
+    }
     sessionTrust = "verified";
     return data;
   }).catch(e => {
@@ -164,7 +177,10 @@ async function refresh({ timeoutMs = AUTH_TIMEOUT_MS } = {}) {
     // Drop this tab's token only: the session is not confirmed expired, so
     // other tabs must not be signed out.
     else if (isRefreshRejection(e)) clearAccessToken({
-      broadcast: false
+      broadcast: false,
+      // A 403 is not a confirmed expiry. Keep the restore generation stable so
+      // session restoration still clears the rejected cached identity.
+      advanceGeneration: false
     });
     throw e;
   });
@@ -206,7 +222,8 @@ export async function apiRequest(path, options = {}) {
   } catch (e) {
     if (e.status === 401 && auth && retry && !["/auth/login", "/auth/signup", "/auth/refresh", "/auth/logout", "/auth/csrf"].some(endpoint => path.startsWith(endpoint)) && typeof window !== "undefined") {
       try {
-        await refresh();
+        const refreshed = await refresh();
+        if (!refreshed) throw e;
         return await apiRequest(path, {
           ...options,
           retry: false

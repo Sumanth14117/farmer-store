@@ -17,8 +17,10 @@ import {
   updateAdminPlatformFulfillment,
   updateAdminRefundRequest,
   reassignAdminFulfillmentResponsibility,
+  getAdminUsers,
 } from "./api";
 import { FULFILLMENT_NEXT_STATUSES, formatOrderTimestamp, trackingStatusLabel } from "./orderTrackingModel";
+import { pluralize } from "./pluralize.js";
 
 const refundNext = {
   requested: ["under_review", "rejected"],
@@ -31,12 +33,35 @@ function money(amount, currency) {
   return new Intl.NumberFormat(undefined, { style: "currency", currency: currency || "INR" }).format(Number(amount || 0) / 100);
 }
 
+async function loadAdminUserDirectory() {
+  const directory = {};
+  let offset = 0;
+  for (let page = 0; page < 20; page += 1) {
+    const data = await getAdminUsers(100, offset);
+    const batch = Array.isArray(data.users) ? data.users : [];
+    for (const user of batch) directory[user.id] = user;
+    offset += batch.length;
+    if (!batch.length || offset >= Number(data.total || 0)) break;
+  }
+  return directory;
+}
+
+function directoryIdentity(directory, userId, fallback) {
+  const user = directory?.[userId] ?? directory?.[String(userId)];
+  if (!user) return fallback;
+  const name = String(user.name || "").trim();
+  const email = String(user.email || "").trim();
+  if (name && email && name !== email) return `${name} (${email})`;
+  return name || email || fallback;
+}
+
 export default function AdminOrderRequests() {
   const [cancellations, setCancellations] = useState([]);
   const [refunds, setRefunds] = useState([]);
   const [platformFulfillments, setPlatformFulfillments] = useState([]);
   const [reassignableFulfillments, setReassignableFulfillments] = useState([]);
   const [approvedFarmers, setApprovedFarmers] = useState([]);
+  const [userDirectory, setUserDirectory] = useState({});
   const [assignmentFarmers, setAssignmentFarmers] = useState({});
   const [exceptionState, setExceptionState] = useState("open");
   const [exceptionFilters, setExceptionFilters] = useState({ farmerUserId: "", orderId: "" });
@@ -63,12 +88,14 @@ export default function AdminOrderRequests() {
     setError("");
     try {
       const cancellationStatus = ["pending", "approved", "rejected"].includes(status) ? status : "all";
-      const [cancellationData, refundData, platformData, reassignableData] = await Promise.all([
+      const [cancellationData, refundData, platformData, reassignableData, directory] = await Promise.all([
         getAdminOrderCancellations(cancellationStatus),
         getAdminRefundRequests(status === "all" ? "all" : status === "pending" ? "requested" : status),
         getAdminPlatformFulfillments(),
         getAdminReassignableFulfillments(),
+        loadAdminUserDirectory().catch(() => ({})),
       ]);
+      setUserDirectory(directory);
       setCancellations(["all", "pending", "approved", "rejected"].includes(status) ? cancellationData.requests || [] : []);
       setRefunds(refundData.requests || []);
       setPlatformFulfillments(platformData.fulfillments || []);
@@ -186,7 +213,7 @@ export default function AdminOrderRequests() {
                     onChange={event => setAssignmentFarmers(current => ({ ...current, [fulfillment.id]: event.target.value }))}>
                     <option value="">Select a farmer</option>
                     {approvedFarmers.map(farmer => <option key={farmer.id} value={farmer.id}>
-                      {farmer.farm_name} (#{farmer.id})
+                      {farmer.farm_name}
                     </option>)}
                   </select>
                 </label>
@@ -217,7 +244,7 @@ export default function AdminOrderRequests() {
                 <select value={assignmentFarmers[`responsible-${fulfillment.fulfillmentId}`] || ""}
                   onChange={event => setAssignmentFarmers(current => ({ ...current, [`responsible-${fulfillment.fulfillmentId}`]: event.target.value }))}>
                   <option value="">Select a PIN-covered farmer</option>
-                  {fulfillment.eligibleFarmers.map(farmer => <option key={farmer.id} value={farmer.id}>{farmer.farmName} (#{farmer.id})</option>)}
+                  {fulfillment.eligibleFarmers.map(farmer => <option key={farmer.id} value={farmer.id}>{farmer.farmName}</option>)}
                 </select>
               </label>
               <label>Reassignment reason
@@ -262,7 +289,7 @@ export default function AdminOrderRequests() {
         </div>
         {exceptionLoading ? <p className="page-state" role="status">Loading delivery exceptions…</p> :
           exceptionQueue.exceptions.length === 0 ? <p className="empty-state">No delivery exceptions match this view.</p> : <>
-          <p>Page {exceptionQueue.pagination.page} of {exceptionQueue.pagination.pageCount} · {exceptionQueue.pagination.total} exception(s)</p>
+          <p>Page {exceptionQueue.pagination.page} of {exceptionQueue.pagination.pageCount} · {pluralize(exceptionQueue.pagination.total, "exception")}</p>
           <div className="order-list">{exceptionQueue.exceptions.map(exception => <article className="request-review-row" key={exception.id}>
             <h3>Order #{exception.orderId} · Fulfillment #{exception.fulfillmentId} · <span className="status-pill">{trackingStatusLabel(exception.state)}</span></h3>
             <p>{trackingStatusLabel(exception.selectedMethod)} · {trackingStatusLabel(exception.fulfillmentStatus)} · Cycle {exception.lifecycleCycle} · Responsible: {exception.responsibleFarmName || "unassigned"}</p>
@@ -330,7 +357,7 @@ export default function AdminOrderRequests() {
               {exceptionDetails[exception.id].actionHistory.length === 0 ? <p className="empty-state">No actions recorded.</p> :
                 <ul>{exceptionDetails[exception.id].actionHistory.map(entry => <li key={`action-${entry.id}`}>
                   {formatOrderTimestamp(entry.createdAt)} · {trackingStatusLabel(entry.action)} · cycle {entry.lifecycleCycle} · {entry.fromState || "–"} → {entry.toState}
-                  {entry.note ? ` · ${entry.note}` : ""} · user #{entry.actorUserId}
+                  {entry.note ? ` · ${entry.note}` : ""} · {entry.actorRole === "admin" ? "Administrator" : (entry.actorRole || "Account")} {directoryIdentity(userDirectory, entry.actorUserId, "")}
                 </li>)}</ul>}
               <h4>Fulfillment progress</h4>
               {exceptionDetails[exception.id].progressHistory.length === 0 ? <p className="empty-state">No progress events recorded.</p> :
@@ -350,7 +377,7 @@ export default function AdminOrderRequests() {
         {cancellations.length === 0 ? <p className="empty-state">No cancellation requests in this view.</p> :
           <div className="order-list">{cancellations.map(request => <article className="request-review-row" key={`cancel-${request.id}`}>
             <div><h3>Order #{request.order_id} · Fulfillment #{request.fulfillment_id}</h3>
-              <p>Customer #{request.customer_user_id} · Farmer #{request.farmer_user_id || "platform"}</p>
+              <p>Customer: {directoryIdentity(userDirectory, request.customer_user_id, "Customer account")} · Farmer: {request.farmer_user_id ? directoryIdentity(userDirectory, request.farmer_user_id, "Farmer account") : "Platform"}</p>
               <p>Request: {request.reason || "No reason provided"}</p>
               <p>Fulfillment status: {trackingStatusLabel(request.fulfillment_status)} · Request: {trackingStatusLabel(request.status)}</p>
               <time>{formatOrderTimestamp(request.created_at)}</time>

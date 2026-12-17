@@ -30,7 +30,8 @@ function displaySettings(value) {
   };
 }
 
-export default function FarmerDeliverySettings() {
+export default function FarmerDeliverySettings({ standalone = false } = {}) {
+  const Heading = standalone ? "h1" : "h2";
   const [settings, setSettings] = useState(blankSettings);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -105,12 +106,12 @@ export default function FarmerDeliverySettings() {
   const zeroCoordinates = settings.serviceLatitude !== "" && settings.serviceLongitude !== ""
     && Number(settings.serviceLatitude) === 0 && Number(settings.serviceLongitude) === 0;
 
-  return <section className="tracking-section farmer-delivery-settings">
-    <h2>Delivery and pickup settings</h2>
+  return <section className={`tracking-section farmer-delivery-settings${standalone ? " farmer-delivery-settings--standalone" : ""}`}>
+    <Heading>Delivery and pickup settings</Heading>
     <p>These private settings are used only to validate checkout and share the destination with your assigned orders. Existing farmers remain unconfigured until they save settings.</p>
-    {loading ? <p className="page-state" role="status">Loading delivery settings…</p> : <form onSubmit={submit}>
-      <label><input type="checkbox" name="deliveryEnabled" checked={settings.deliveryEnabled} onChange={change} /> Offer delivery</label>
-      <label><input type="checkbox" name="pickupEnabled" checked={settings.pickupEnabled} onChange={change} /> Offer customer pickup</label>
+    {loading ? <p className="page-state" role="status">Loading delivery settings…</p> : <form className="farmer-delivery-form" onSubmit={submit}>
+      <label className="checkbox-row"><input type="checkbox" name="deliveryEnabled" checked={settings.deliveryEnabled} onChange={change} /> Offer delivery</label>
+      <label className="checkbox-row"><input type="checkbox" name="pickupEnabled" checked={settings.pickupEnabled} onChange={change} /> Offer customer pickup</label>
       {settings.deliveryEnabled && <>
         <label>Coverage method<select name="coverageMode" value={settings.coverageMode} onChange={change}>
           <option value="radius">Service radius</option><option value="pincode">Supported PIN codes</option>
@@ -128,7 +129,7 @@ export default function FarmerDeliverySettings() {
       </>}
       {zeroCoordinates && <div className="state-warning">
         <p>The coordinates are 0,0. Confirm these are intentional before saving.</p>
-        <label><input type="checkbox" checked={zeroConfirmed} onChange={event => setZeroConfirmed(event.target.checked)} /> I confirm these coordinates are intentional.</label>
+        <label className="checkbox-row"><input type="checkbox" checked={zeroConfirmed} onChange={event => setZeroConfirmed(event.target.checked)} /> I confirm these coordinates are intentional.</label>
       </div>}
       <label>Minimum preparation time (minutes)<input type="number" min="1" max="10080" step="1" name="preparationMinMinutes" value={settings.preparationMinMinutes} onChange={change} required /></label>
       <label>Maximum preparation time (minutes)<input type="number" min="1" max="10080" step="1" name="preparationMaxMinutes" value={settings.preparationMaxMinutes} onChange={change} required /></label>
@@ -138,7 +139,7 @@ export default function FarmerDeliverySettings() {
         <label>Pickup instructions<textarea maxLength="500" name="pickupInstructions" value={settings.pickupInstructions} onChange={change} aria-required="true" aria-invalid={pickupAttempted && Boolean(pickupErrors.pickupInstructions)} /></label>
         {pickupAttempted && pickupErrors.pickupInstructions && <p className="state-error" role="alert">{pickupErrors.pickupInstructions}</p>}
       </>}
-      <label><input type="checkbox" name="deliveryLocationConsent" checked={settings.deliveryLocationConsent} onChange={change} required />
+      <label className="checkbox-row"><input type="checkbox" name="deliveryLocationConsent" checked={settings.deliveryLocationConsent} onChange={change} required />
         I consent to using this private location to validate delivery coverage and provide order estimates.
       </label>
       {error && <p className="state-error" role="alert">{error}</p>}

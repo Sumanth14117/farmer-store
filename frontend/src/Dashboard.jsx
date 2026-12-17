@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { Bar, BarChart, CartesianGrid, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import { getAdminAnalytics, getAdminAudit, getAdminReport } from "./api";
+import { pluralize } from "./pluralize.js";
 
 const todayUtc = () => new Date().toISOString().slice(0, 10);
 const daysAgoUtc = days => { const date = new Date(); date.setUTCDate(date.getUTCDate() - days); return date.toISOString().slice(0, 10); };
@@ -85,12 +86,12 @@ export default function Dashboard() {
         <article className="stat-card"><span>Products</span><strong>{overview.products}</strong><small>{overview.purchasableProducts} purchasable · {overview.unavailableProducts} unavailable · {overview.soldOutProducts} sold out</small></article>
         <article className="stat-card"><span>Orders in range</span><strong>{overview.totalOrders}</strong><small>Placed INR order value: {money(overview.placedOrderValue)}</small></article>
         <article className="stat-card"><span>Net realized revenue (INR)</span><strong>{money(overview.inr.netRealizedRevenue)}</strong><small>Eligible paid: {overview.inr.eligibleOrders} · Refunds: {money(overview.inr.refunds)}</small></article>
-        <article className="stat-card"><span>Pending payment (INR)</span><strong>{overview.pendingPaymentOrders} orders</strong><small>Order value, not revenue: {money(overview.pendingPaymentOrderValue)}</small></article>
+        <article className="stat-card"><span>Pending payment (INR)</span><strong>{pluralize(overview.pendingPaymentOrders, "order")}</strong><small>Order value, not revenue: {money(overview.pendingPaymentOrderValue)}</small></article>
         <article className="stat-card"><span>Average eligible order value (INR)</span><strong>{money(overview.inr.averageNetEligibleOrderValue)}</strong><small>Net realized revenue divided by eligible paid orders</small></article>
         <article className="stat-card"><span>Repeat customers</span><strong>{overview.repeatCustomers}</strong><small>Customers with more than one eligible paid order in range</small></article>
       </div>
       <p className="admin-analytics-definition">Revenue is captured order value less recorded refund-ledger amounts for non-legacy paid orders outside excluded lifecycle states. Order value includes unpaid orders and is not revenue.</p>
-      {overview.unsupportedCurrencyOrders > 0 && <p role="status" className="admin-analytics-definition">{overview.unsupportedCurrencyOrders} order(s) use a currency not supported by current analytics and are excluded from INR monetary totals.</p>}
+      {overview.unsupportedCurrencyOrders > 0 && <p role="status" className="admin-analytics-definition">{pluralize(overview.unsupportedCurrencyOrders, "order")} {overview.unsupportedCurrencyOrders === 1 ? "uses" : "use"} a currency not supported by current analytics and are excluded from INR monetary totals.</p>}
       <div className="dashboard-charts admin-analytics-charts">
         <article className="chart-card"><h2>Net realized revenue by day (INR)</h2>{analytics.trends.revenue.length ? <><p className="sr-only">Line chart of daily net realized revenue in Indian rupees.</p><div className="chart-area"><ResponsiveContainer width="100%" height="100%"><LineChart data={analytics.trends.revenue}><CartesianGrid strokeDasharray="3 3" stroke="var(--chart-grid)"/><XAxis dataKey="day" stroke="var(--chart-label)" tick={{ fill: "var(--chart-label)" }}/><YAxis stroke="var(--chart-label)" tick={{ fill: "var(--chart-label)" }}/><Tooltip formatter={value => [money(value), "Net realized"]}/><Line dataKey="net_revenue" name="Net realized" stroke="var(--chart-series-one)" dot={false}/></LineChart></ResponsiveContainer></div></> : <p>No eligible paid sales in this date range.</p>}</article>
         <article className="chart-card"><h2>Orders by day</h2>{analytics.trends.orders.length ? <><p className="sr-only">Bar chart of orders placed per day.</p><div className="chart-area"><ResponsiveContainer width="100%" height="100%"><BarChart data={analytics.trends.orders}><CartesianGrid strokeDasharray="3 3" stroke="var(--chart-grid)"/><XAxis dataKey="day" stroke="var(--chart-label)" tick={{ fill: "var(--chart-label)" }}/><YAxis allowDecimals={false} stroke="var(--chart-label)" tick={{ fill: "var(--chart-label)" }}/><Tooltip/><Bar dataKey="orders" name="Orders" fill="var(--chart-series-two)"/></BarChart></ResponsiveContainer></div></> : <p>No orders in this date range.</p>}</article>

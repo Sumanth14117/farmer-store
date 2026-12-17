@@ -14,6 +14,7 @@ import {
   trackingEventExplanation,
 } from "./m22TrackingModel";
 import { etaSourceLabel, etaStateLabel, etaStaleReasonLabel, formatOrderTimestamp, trackingStatusLabel } from "./orderTrackingModel";
+import { pluralize } from "./pluralize.js";
 
 const EMPTY_FILTERS = { query: "", status: "all", paymentStatus: "all", from: "", to: "" };
 const ORDER_STATUS_OPTIONS = ["all", "pending_payment", "confirmed", "fulfilled", "cancelled", "expired"];
@@ -195,8 +196,8 @@ export default function AdminOrderOversight() {
                 const eta = fulfillment.delivery?.eta;
                 return <li key={fulfillment.id}>
                   <strong>Fulfillment #{fulfillment.id}</strong> · {trackingStatusLabel(fulfillment.status)}
-                  <div>Original seller: {fulfillment.farmName || (fulfillment.farmerUserId ? "farmer #" + fulfillment.farmerUserId : "platform")}</div>
-                  <div>Current responsible farmer: {fulfillment.responsibleFarmName || (fulfillment.responsibleFarmerUserId ? "farmer #" + fulfillment.responsibleFarmerUserId : "unassigned")}</div>
+                  <div>Original seller: {fulfillment.farmName || (fulfillment.farmerUserId ? "Farmer account" : "Platform")}</div>
+                  <div>Current responsible farmer: {fulfillment.responsibleFarmName || (fulfillment.responsibleFarmerUserId ? "Farmer account" : "Unassigned")}</div>
                   <div>Ownership: {fulfillment.ownershipStatus || "unknown"} · Updated {formatOrderTimestamp(fulfillment.updatedAt)}</div>
                   {fulfillment.delivery && <div className="request-review-row">
                     <strong>{fulfillment.delivery.method === "delivery" ? "Delivery estimate" : "Pickup"} · {etaStateLabel(eta?.state)}</strong>
@@ -206,7 +207,7 @@ export default function AdminOrderOversight() {
                         : " · no reliable current window"}</p>}
                     {eta?.lastUpdatedAt && <p>Last updated {formatOrderTimestamp(eta.lastUpdatedAt)}</p>}
                     {eta?.state === "stale" && <p>{etaStaleReasonLabel(eta.staleReason)}</p>}
-                    {fulfillment.delivery.openExceptionCount > 0 && <p>{fulfillment.delivery.openExceptionCount} open delivery exception(s)</p>}
+                    {fulfillment.delivery.openExceptionCount > 0 && <p>{pluralize(fulfillment.delivery.openExceptionCount, "open delivery exception")}</p>}
                   </div>}
                 </li>;
               })}</ul>}

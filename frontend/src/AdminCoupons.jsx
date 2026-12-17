@@ -7,6 +7,7 @@ import {
   updateAdminCoupon,
 } from "./api";
 import { draftFromCoupon, payloadFromDraft, statusFor } from "./couponModel";
+import { pluralize } from "./pluralize.js";
 
 const emptyDraft = {
   code: "", discountType: "percentage", value: "10", minimum: "0", maximum: "",
@@ -112,7 +113,7 @@ export default function AdminCoupons() {
         {coupons.map((coupon) => <tr key={coupon.id}>
           <td><strong>{coupon.code}</strong></td>
           <td>{coupon.discountType === "percentage" ? `${(coupon.value / 100).toFixed(2)}%` : `₹${(coupon.value / 100).toFixed(2)}`}{coupon.maximumDiscountMinor !== null && <small> · max ₹{(coupon.maximumDiscountMinor / 100).toFixed(2)}</small>}</td>
-          <td>{coupon.farmerName || "All farmers"}{coupon.categoryIds.length > 0 && <small>{coupon.categoryIds.length} category restriction(s)</small>}{coupon.productIds.length > 0 && <small>{coupon.productIds.length} product restriction(s)</small>}</td>
+          <td>{coupon.farmerName || "All farmers"}{coupon.categoryIds.length > 0 && <small>{pluralize(coupon.categoryIds.length, "category restriction")}</small>}{coupon.productIds.length > 0 && <small>{pluralize(coupon.productIds.length, "product restriction")}</small>}</td>
           <td>{coupon.usage.consumed} consumed · {coupon.usage.reserved} reserved{coupon.maxRedemptions !== null && <small> of {coupon.maxRedemptions}</small>}</td>
           <td><span className="status-pill">{statusFor(coupon)}</span></td>
           <td><div className="action-cell"><button className="secondary-button" onClick={() => startEdit(coupon)} disabled={Boolean(coupon.archivedAt)}>Edit</button>{!coupon.archivedAt && <button className="danger-button" onClick={() => archive(coupon)}>Archive</button>}</div></td>

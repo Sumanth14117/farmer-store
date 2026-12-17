@@ -25,6 +25,7 @@ import {
   multiFarmerProgress,
   trackingEventExplanation,
 } from "./m22TrackingModel";
+import { pluralize } from "./pluralize.js";
 
 function money(value) {
   return `₹${Number(value || 0).toFixed(2)}`;
@@ -181,7 +182,7 @@ export default function OrderTracking() {
     <section className="tracking-section" aria-labelledby="tracking-items-heading">
       <h2 id="tracking-items-heading">Items and fulfillment</h2>
       {fulfillments.length > 1 && <p className="fulfillment-progress-summary">
-        {progress.farmerCount} farmer fulfillments · {progress.delivered} delivered · {progress.active} in progress
+        {pluralize(progress.farmerCount, "farmer fulfillment")} · {progress.delivered} delivered · {progress.active} in progress
         {progress.cancelled > 0 ? ` · ${progress.cancelled} cancelled or rejected` : ""}
       </p>}
       {fulfillments.map(fulfillment => <article className="fulfillment-card" key={fulfillment.id}>

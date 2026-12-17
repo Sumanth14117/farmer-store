@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { getFarmerAnalyticsSummary, getFarmerOrders, getMyProducts } from "./api";
+import { pluralize } from "./pluralize.js";
 
 function money(value) {
   return `₹${Number(value || 0).toFixed(2)}`;
@@ -93,7 +94,7 @@ export default function FarmerOverview() {
                   </div>
                   {fulfillment?.status && <span className="status-pill">{fulfillment.status}</span>}
                 </header>
-                <p className="muted">{Array.isArray(items) ? items.length : 0} item(s)</p>
+                <p className="muted">{pluralize(Array.isArray(items) ? items.length : 0, "item")}</p>
               </article>
             ))}
           </div>

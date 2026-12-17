@@ -892,8 +892,14 @@ async function main() {
     const couponCustomerPage = customerTwoSession.page;
     await couponCustomerPage.goto(`${WEB}/products/${tomatoes.data.product.id}`);
     await couponCustomerPage.getByRole("heading", { name: "E2E Tomatoes" }).waitFor();
-    await couponCustomerPage.getByRole("button", { name: "Add to cart" }).click();
+    const couponProductDetail = couponCustomerPage.getByRole("article").filter({ has: couponCustomerPage.getByRole("heading", { name: "E2E Tomatoes", level: 1 }) });
+    await couponProductDetail.getByRole("button", { name: "Add to cart" }).click();
     await couponCustomerPage.getByRole("link", { name: /View cart/ }).click();
+    await couponCustomerPage.getByRole("heading", { name: "Your cart" }).waitFor();
+    const couponCartRow = couponCustomerPage.locator(".cart-row").filter({ hasText: "E2E Tomatoes" });
+    await couponCartRow.waitFor();
+    assert.equal(await couponCustomerPage.locator(".cart-row").count(), 1, "the cart must contain only the selected primary product");
+    assert.match(await couponCartRow.textContent(), /E2E Tomatoes/);
     await couponCustomerPage.getByRole("button", { name: "Continue to checkout" }).click();
     await couponCustomerPage.setViewportSize({ width: 390, height: 844 });
     assert.equal(await couponCustomerPage.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth), true, "coupon checkout must not overflow at 390px");

@@ -1,6 +1,7 @@
 // Pure presentation helpers for the farmer analytics page. Every authoritative
 // figure comes from the API; these functions only format, describe and rank what
 // the server already calculated, so they can be unit tested without a DOM.
+import { pluralize, pluralizeWord } from "./pluralize.js";
 
 export const PERIOD_OPTIONS = Object.freeze([
   { value: "7d", label: "Last 7 days", short: "7 days" },
@@ -120,18 +121,18 @@ export function rankByValue(products, limit = 8) {
 
 export function describeQuantityRanking(rows) {
   if (!Array.isArray(rows) || rows.length === 0) return "No products sold in this period.";
-  return `Ranked by units sold, led by ${rows[0].name} at ${formatNumber(rows[0].units)} units. ${rows.length} product${rows.length === 1 ? "" : "s"} shown.`;
+  return `Ranked by units sold, led by ${rows[0].name} at ${formatNumber(rows[0].units)} units. ${pluralize(rows.length, "product")} shown.`;
 }
 
 export function describeValueRanking(rows) {
   if (!Array.isArray(rows) || rows.length === 0) return "No product sales to compare in this period.";
   const total = Math.round(totalOfSeries(rows, "salesValue") * 100) / 100;
-  return `Sales value by product, highest first, led by ${rows[0].name} at ${formatCurrency(rows[0].salesValue)}. ${formatCurrency(total)} across ${rows.length} product${rows.length === 1 ? "" : "s"}.`;
+  return `Sales value by product, highest first, led by ${rows[0].name} at ${formatCurrency(rows[0].salesValue)}. ${formatCurrency(total)} across ${pluralize(rows.length, "product")}.`;
 }
 
 export function describeStatusRows(rows) {
   if (!Array.isArray(rows) || rows.length === 0) return "No order statuses in this period.";
-  return `Order statuses: ${rows.map(row => `${row.status}, ${formatNumber(row.count)} order${Number(row.count) === 1 ? "" : "s"}`).join("; ")}.`;
+  return `Order statuses: ${rows.map(row => `${row.status}, ${formatNumber(row.count)} ${pluralizeWord(row.count, "order")}`).join("; ")}.`;
 }
 
 export function statusChartRows(statuses) {

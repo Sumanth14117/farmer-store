@@ -23,6 +23,7 @@ import {
 import { localProductImage } from "./productImages";
 import ProtectedProductImage from "./ProtectedProductImage";
 import ImageAttribution from "./ImageAttribution";
+import { pluralize } from "./pluralize.js";
 
 export default function AdminProducts() {
   const [data, setData] = useState([]);
@@ -183,7 +184,7 @@ export default function AdminProducts() {
 
   async function deleteCategory(category) {
       if (category.product_count || category.child_count) {
-        setError(`Cannot delete ${category.name}: ${category.product_count} product(s) and ${category.child_count} child category(ies) are assigned.`);
+        setError(`Cannot delete ${category.name}: ${pluralize(category.product_count, "product")} and ${pluralize(category.child_count, "child category", "child categories")} are assigned.`);
         return;
       }
       if (!window.confirm(`Delete category "${category.name}"?`)) return;
@@ -371,7 +372,7 @@ export default function AdminProducts() {
         {categoryEditing&&<label className="image-rights-confirmation"><input type="checkbox" checked={categoryDraft.active} onChange={event=>setCategoryDraft({...categoryDraft,active:event.target.checked})}/> Category active for farmer listings</label>}
         <div className="farmer-form-actions"><button className="primary-button">Save category</button><button type="button" className="secondary-button" onClick={()=>{setCategoryDraft(null);setCategoryEditing(null);}}>Cancel</button></div>
       </form>}
-      {categories.map(category => <div className="category-row" key={category.id}><span>{"— ".repeat(category.depth||0)}<strong>{category.name}</strong><small>{category.product_count} product(s) · {category.child_count} child category(ies)</small></span><span className="muted">{category.active ? "Active" : "Inactive"}</span><div className="action-cell"><button className="secondary-button" onClick={()=>startCategory(category)}>Edit</button><button className="secondary-button" onClick={()=>moveCategory(category,-1)} aria-label={`Move ${category.name} earlier`}>Earlier</button><button className="secondary-button" onClick={()=>moveCategory(category,1)} aria-label={`Move ${category.name} later`}>Later</button><button className="secondary-button" onClick={()=>toggleCategory(category)}>{category.active ? "Deactivate" : "Activate"}</button><button className="danger-button" disabled={Boolean(category.product_count||category.child_count)} onClick={()=>deleteCategory(category)}>Delete</button></div></div>)}
+      {categories.map(category => <div className="category-row" key={category.id}><span>{"— ".repeat(category.depth||0)}<strong>{category.name}</strong><small>{pluralize(category.product_count, "product")} · {pluralize(category.child_count, "child category", "child categories")}</small></span><span className="muted">{category.active ? "Active" : "Inactive"}</span><div className="action-cell"><button className="secondary-button" onClick={()=>startCategory(category)}>Edit</button><button className="secondary-button" onClick={()=>moveCategory(category,-1)} aria-label={`Move ${category.name} earlier`}>Earlier</button><button className="secondary-button" onClick={()=>moveCategory(category,1)} aria-label={`Move ${category.name} later`}>Later</button><button className="secondary-button" onClick={()=>toggleCategory(category)}>{category.active ? "Deactivate" : "Activate"}</button><button className="danger-button" disabled={Boolean(category.product_count||category.child_count)} onClick={()=>deleteCategory(category)}>Delete</button></div></div>)}
     </section>
 
     <section className="category-admin farmer-queue"><h2>Licensed product photography</h2>

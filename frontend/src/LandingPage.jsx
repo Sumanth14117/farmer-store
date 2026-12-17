@@ -4,6 +4,7 @@ import { getFeaturedProducts, getNearbyFarmers, getProductCategories } from "./a
 import { locationSummary, proximityExplanation, proximityLabel, validateDiscoveryInput } from "./marketplaceModel.js";
 import { farmerProfilePath } from "./farmerProfileModel.js";
 import { localProductImage } from "./productImages.js";
+import { pluralize } from "./pluralize.js";
 import "./LandingPage.css";
 
 const INTRO_KEY = "farmer-store-landing-intro-shown";
@@ -160,7 +161,7 @@ function CategoryTile({ category, index }) {
   const name = String(category.name || "").toLowerCase();
   const photo = /fruit|citrus/.test(name) ? (index % 2 ? PHOTOS.apples : PHOTOS.citrus) : /green|leaf|salad/.test(name) ? PHOTOS.greens : /tomato|pepper/.test(name) ? PHOTOS.tomatoes : PHOTOS.harvest;
   return <Link className={`landing-category-tile landing-category-tile--${index + 1} landing-reveal`} to="/store">
-    <Photo src={photo} alt="" /><span className="landing-category-shade" /><span className="landing-category-copy"><strong>{category.name}</strong><small>{Number(category.product_count) || 0} listings <b aria-hidden="true">↗</b></small></span>
+    <Photo src={photo} alt="" /><span className="landing-category-shade" /><span className="landing-category-copy"><strong>{category.name}</strong><small>{pluralize(Number(category.product_count) || 0, "listing")} <b aria-hidden="true">↗</b></small></span>
   </Link>;
 }
 
@@ -197,7 +198,7 @@ export default function LandingPage({ onAdd }) {
     }).catch(() => { if (active) setFeaturedState("error"); });
     getProductCategories().then(data => {
       if (!active) return;
-      const results = Array.isArray(data.categories) ? data.categories.slice(0, 6) : [];
+      const results = Array.isArray(data.categories) ? data.categories.filter(category => Number(category.product_count) > 0).slice(0, 6) : [];
       setCategories(results);
       setCategoryState(results.length ? "ready" : "empty");
     }).catch(() => { if (active) setCategoryState("error"); });
@@ -296,7 +297,7 @@ export default function LandingPage({ onAdd }) {
 
       <section className="landing-final-cta"><Photo className="landing-final-photo" src={PHOTOS.tomatoes} alt="Fresh tomatoes and peppers in a harvest basket" /><span className="landing-final-shade" /><div className="landing-final-copy landing-reveal"><span className="landing-kicker">From our farms, fresh to you</span><h2>Find something<br /><em>good today.</em></h2><p>Explore current products and farmer listings in the marketplace.</p><Link className="landing-button landing-button--primary" to="/store">Explore Fresh Produce <span aria-hidden="true">↗</span></Link></div></section>
     </main>
-    <footer className="landing-footer"><div className="landing-footer-brand"><img src="/images/farmer-store-logo.webp" alt="Farmer Store — From Our Farms, Fresh to You." /><p>From Our Farms, Fresh to You.</p></div><div className="landing-footer-links"><div><span>Explore</span><Link to="/store">Explore Store</Link><Link to="/nearby">Nearby Farmers</Link><a href="#how-it-works">How It Works</a></div><div><span>Your account</span><Link to="/login">Login</Link><Link to="/signup">Sign Up</Link><Link to="/farmer-application">Become a Farmer</Link></div></div><small className="landing-footer-note">Farm and produce photographs are representative stock images; public farmer information comes from the directory.</small></footer>
+    <footer className="landing-footer"><div className="landing-footer-brand"><img src="/images/farmer-store-logo.webp" alt="Farmer Store — From Our Farms, Fresh to You." /><p>From Our Farms, Fresh to You.</p></div><div className="landing-footer-links"><div><span>Explore</span><Link to="/store">Explore Store</Link><Link to="/nearby">Nearby Farmers</Link><a href="#how-it-works">How It Works</a></div><div><span>Your account</span><Link to="/login">Login</Link><Link to="/signup">Sign Up</Link><Link to="/farmer-application">Become a Farmer</Link></div><div className="landing-footer-contact"><span>Contact</span><Link to="/orders">Order help</Link><Link to="/profile">Account help</Link><p>For help with an order or account, sign in and open the order or account page.</p></div></div><small className="landing-footer-note">Farm and produce photographs are representative stock images; public farmer information comes from the directory.</small></footer>
     </div>
   </div>;
 }
