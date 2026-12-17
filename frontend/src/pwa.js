@@ -1,9 +1,40 @@
 let registrationRef = null;
+const FARMER_STORE_CACHE_PREFIX = "farmer-store-";
 
-// Registers the service worker and keeps the registration for the update banner.
-// A new worker waits until the page sends SKIP_WAITING.
-export async function registerServiceWorker() {
+function isProductionBuild() {
+  return typeof import.meta !== "undefined" && Boolean(import.meta.env && import.meta.env.PROD);
+}
+
+// Development servers serve live modules and must never be intercepted by a
+// service worker. Older sessions may still have a worker registered, so remove
+// it and only the Farmer Store caches when running in development.
+export async function unregisterDevelopmentServiceWorkers() {
+  if (typeof navigator === "undefined" || !navigator.serviceWorker) return false;
+  try {
+    const registrations = (await navigator.serviceWorker.getRegistrations?.()) || [];
+    for (const registration of registrations) await registration.unregister?.();
+  } catch {
+    // Cleanup is best effort; the app still works without it.
+  }
+  try {
+    if (typeof caches !== "undefined" && typeof caches.keys === "function") {
+      const keys = await caches.keys();
+      await Promise.all(keys.filter((key) => String(key).startsWith(FARMER_STORE_CACHE_PREFIX)).map((key) => caches.delete(key)));
+    }
+  } catch {
+    // Cache cleanup is best effort.
+  }
+  return true;
+}
+
+// Registers the service worker in production and keeps the registration for the
+// update banner. A new worker waits until the page sends SKIP_WAITING.
+export async function registerServiceWorker({ enabled = isProductionBuild() } = {}) {
   if (typeof navigator === "undefined" || !("serviceWorker" in navigator)) return null;
+  if (!enabled) {
+    await unregisterDevelopmentServiceWorkers();
+    return null;
+  }
   try {
     registrationRef = await navigator.serviceWorker.register("/sw.js", { scope: "/" });
     return registrationRef;

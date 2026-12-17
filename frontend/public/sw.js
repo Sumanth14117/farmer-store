@@ -38,9 +38,17 @@ function isPublicApiPath(pathname) {
   return /^\/api\/products\/(\d+)(?:\/reviews)?\/?$/.test(pathname);
 }
 
+// Development-only paths from Vite and its dependency optimizer. They are never
+// production assets and must never be intercepted or cached.
+function isDevelopmentResource(pathname) {
+  return /^\/(?:@vite|@react-refresh|@id|@fs|@framer)(?:\/|$)/.test(pathname) ||
+    /^\/(src|node_modules)\//.test(pathname);
+}
+
 function isStaticAsset(url) {
   if (!isSameOrigin(url)) return false;
   if (url.pathname.startsWith("/api/")) return false;
+  if (isDevelopmentResource(url.pathname)) return false;
   if (/^\/(assets|icons|images)\//.test(url.pathname)) return true;
   return /\.(?:css|js|mjs|png|jpg|jpeg|webp|svg|ico|woff2?|ttf)$/.test(url.pathname);
 }
@@ -143,9 +151,9 @@ async function networkFirst(request, cacheName, fallbackToShell) {
   const cache = await caches.open(cacheName);
   try {
     const response = await fetch(request);
-    if (isCacheableResponse(response)) cache.put(request, response.clone());
+    if (isCacheableResponse(response)) cache.put(request, response.clone()).catch(() => {});
     return response;
-  } catch (error) {
+  } catch {
     const cached = await cache.match(request);
     if (cached) {
       await notifyStale();
@@ -159,7 +167,8 @@ async function networkFirst(request, cacheName, fallbackToShell) {
         return staleResponse(fallback);
       }
     }
-    throw error;
+    // Return a valid error Response instead of rejecting respondWith.
+    return Response.error();
   }
 }
 
@@ -168,12 +177,14 @@ async function staleWhileRevalidate(request, cacheName) {
   const cached = await cache.match(request);
   const network = fetch(request)
     .then((response) => {
-      if (isCacheableResponse(response)) cache.put(request, response.clone());
+      if (isCacheableResponse(response)) cache.put(request, response.clone()).catch(() => {});
       return response;
     })
     .catch(() => null);
   if (cached) return cached;
-  return network || Response.error();
+  const response = await network;
+  // A failed uncached fetch resolves to null. Never pass null to respondWith.
+  return response || Response.error();
 }
 
 self.addEventListener("fetch", (event) => {

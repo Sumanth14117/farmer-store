@@ -204,7 +204,7 @@ test("OTP form verifies, reports wrong and expired codes, and resends once until
 
 test("Farmer and admin shells expose collapsing desktop sidebars, mobile drawers and theme selectors", () => {
   for (const [file, expected] of [
-    ["FarmerShell.jsx", ["Overview", "Products", "Orders", "Analytics", "Delivery settings", "Profile", "Storefront"]],
+    ["FarmerShell.jsx", ["Overview", "Products", "Orders", "Analytics", "Delivery settings", "Profile", "Farm profile"]],
     ["AdminShell.jsx", ["Dashboard", "Analytics", "Users", "Products", "Coupons", "Order requests", "Order oversight", "Farmer applications"]]
   ]) {
     const source = readFileSync(path.join(frontendRoot, "src", file), "utf8");

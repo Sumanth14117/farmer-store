@@ -39,7 +39,7 @@ const navGroups = [
     label: "Settings",
     items: [
       { to: "/farmer/delivery-settings", label: "Delivery settings", icon: "delivery" },
-      { to: "/farmer-application", label: "Storefront", icon: "store" },
+      { to: "/farmer-application", label: "Farm profile", icon: "store" },
       { to: "/profile", label: "Profile", icon: "profile" },
     ],
   },
@@ -132,10 +132,11 @@ export default function FarmerShell({ children, unverified }) {
     navigate("/login", { replace: true });
   }
 
-  const pageTitle = allItems.find((item) => item.to === location.pathname)?.label || "Overview";
+  const pageTitle = allItems.find((item) => item.to === location.pathname)?.label || "Farmer workspace";
 
   return (
     <div className={`farmer-shell${collapsed ? " is-collapsed" : ""}`}>
+      <a className="skip-link" href="#farmer-main">Skip to main content</a>
       <aside
         ref={sidebarRef}
         id="farmer-sidebar"
@@ -208,7 +209,7 @@ export default function FarmerShell({ children, unverified }) {
             <ThemeSelector className="theme-control--navbar" />
           </div>
         </header>
-        <main className="farmer-shell-content">{children}</main>
+        <main id="farmer-main" className="farmer-shell-content" tabIndex={-1}>{children}</main>
       </div>
     </div>
   );

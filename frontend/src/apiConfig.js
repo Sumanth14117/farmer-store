@@ -1,4 +1,4 @@
-export const LOCAL_DEVELOPMENT_API_BASE = "http://localhost:4000/api";
+export const LOCAL_DEVELOPMENT_API_BASE = "http://127.0.0.1:4000/api";
 
 // Resolves the API base URL at build time.
 // - Development: defaults to the local backend, but only when running `vite dev`.

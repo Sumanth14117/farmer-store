@@ -474,6 +474,7 @@ async function main() {
     const recentStatus = await apiRequest("/customer-experience/recently-viewed", { token: customer.accessToken });
     assert.equal(recentStatus.status, 200);
     assert.ok(recentStatus.data.products.some(product => product.id === tomatoes.data.product.id));
+    await customerPage.locator(".nav-more-toggle").click();
     await customerPage.getByRole("link", { name: "Recently viewed", exact: true }).first().click();
     await customerPage.getByRole("heading", { name: "Recently viewed" }).waitFor();
     await customerPage.getByRole("heading", { name: "E2E Tomatoes" }).waitFor();

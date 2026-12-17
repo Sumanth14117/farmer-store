@@ -41,7 +41,7 @@ Copy `backend/.env.example` to `backend/.env` and replace the JWT placeholder wi
 | `JWT_SECRET` | Required signing key; startup fails if missing or shorter than 32 characters. |
 | `PORT` | Backend port; defaults to `4000`. |
 | `DB_FILE` | SQLite path; defaults to `backend/db.sqlite`. Relative paths resolve from `backend/`. |
-| `CORS_ALLOWED_ORIGINS` | Comma-separated exact browser origins; development defaults to `http://localhost:5173`. |
+| `CORS_ALLOWED_ORIGINS` | Comma-separated exact browser origins; development defaults to `http://127.0.0.1:5173`. |
 | `AUTH_RATE_LIMIT_MAX` | Login/signup requests allowed per IP per window; defaults to `10`. |
 | `AUTH_RATE_LIMIT_WINDOW_MS` | Rate-limit window in milliseconds; defaults to `900000`. |
 | `RATE_LIMIT_MAX_BUCKETS` | Maximum process-local rate-limit buckets; defaults to `10000` and is bounded to `100`–`1000000`. Expired buckets are pruned. If the table is full, new client keys are rejected rather than evicting active counters. |
@@ -50,7 +50,7 @@ Copy `backend/.env.example` to `backend/.env` and replace the JWT placeholder wi
 | `ORDER_RATE_LIMIT_MAX` / `ORDER_RATE_LIMIT_WINDOW_MS` | Checkout requests allowed per authenticated user; defaults to `30` per `300000` ms. |
 | `REVIEW_RATE_LIMIT_MAX` / `REVIEW_RATE_LIMIT_WINDOW_MS` | Review submissions allowed per authenticated customer; defaults to `10` per `3600000` ms. |
 | `PRODUCT_WRITE_RATE_LIMIT_MAX` / `PRODUCT_WRITE_RATE_LIMIT_WINDOW_MS` | Farmer product writes (create, edit, resubmit, archive, image changes) per farmer; defaults to `60` per `3600000` ms. |
-| `VITE_API_BASE_URL` | Frontend build-time API base. `vite dev` falls back to `http://localhost:4000/api`; production builds use the configured absolute URL or, when omitted, the documented same-origin `/api`. Invalid values fail the build. |
+| `VITE_API_BASE_URL` | Frontend build-time API base. `vite dev` (bound to `127.0.0.1:5173`) falls back to `http://127.0.0.1:4000/api`; production builds use the configured absolute URL or, when omitted, the documented same-origin `/api`. Invalid values fail the build. |
 | Access token lifetime | Fixed to ten minutes. |
 | `REFRESH_TOKEN_LIFETIME_MS` | Absolute session lifetime; defaults to 30 days. |
 | `COOKIE_SECURE` / `SESSION_COOKIE_SAME_SITE` | Refresh/CSRF cookie settings; production requires secure HTTPS cookies. |
@@ -62,7 +62,7 @@ Copy `backend/.env.example` to `backend/.env` and replace the JWT placeholder wi
 | `EMAIL_PROVIDER` | `none`, `resend`, `smtp`, `dev` or `test`. Production requires `resend` or `smtp`; `none` is development/test-only because password registration depends on email OTP delivery. |
 | `SMTP_HOST` / `SMTP_PORT` / `SMTP_SECURE` / `SMTP_USER` / `SMTP_PASS` | SMTP delivery settings used when `EMAIL_PROVIDER=smtp`. |
 | `OTP_EXPIRY_MINUTES` / `OTP_MAX_ATTEMPTS` / `OTP_RESEND_COOLDOWN_SECONDS` / `PENDING_REGISTRATION_TTL_HOURS` / `OTP_HASH_SECRET` | M15 registration OTP controls (defaults 10 min, 5 attempts, 60 s, 24 h). |
-| `FRONTEND_BASE_URL` | Frontend origin used after OAuth callback; defaults to `http://localhost:5173`. |
+| `FRONTEND_BASE_URL` | Frontend origin used after OAuth callback; defaults to `http://127.0.0.1:5173`. |
 | `UPLOAD_DIR` | Private directory for product images; defaults to `~/.farmer-store/uploads`. Production uses a mounted volume. |
 | `UPLOAD_MAX_BYTES_PER_FARMER` | Aggregate stored image bytes allowed per farmer; defaults to `104857600` (100 MiB). |
 | `UPLOAD_MAX_UPLOADS_PER_HOUR` | Upload requests accepted per farmer per hour; defaults to `30`. |
@@ -331,7 +331,7 @@ The API issues a ten-minute HS256 access JWT returned in the response body; the 
 
 ### Google OAuth setup
 
-In Google Cloud Console, create an OAuth client of type **Web application**, add the deployed API callback URL (for local Compose: `http://localhost:4000/api/auth/google/callback`) as an authorized redirect URI, and configure the approved web origin. Put the client ID and secret only in `backend/.env` or a deployment secret manager. Set `GOOGLE_CALLBACK_URL`, `FRONTEND_BASE_URL`, and the exact browser origin in `CORS_ALLOWED_ORIGINS`. `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET` are optional; without them, the UI shows Google sign-in as unavailable and email/password continues to work. For cross-site frontend/API deployments, set `SESSION_COOKIE_SAME_SITE=none` and `COOKIE_SECURE=true`; use HTTPS. Never put the client secret in a `VITE_` variable.
+In Google Cloud Console, create an OAuth client of type **Web application**, add the deployed API callback URL (for local development: `http://127.0.0.1:4000/api/auth/google/callback`; Compose uses port 4000) as an authorized redirect URI, and configure the approved web origin. Put the client ID and secret only in `backend/.env` or a deployment secret manager. Set `GOOGLE_CALLBACK_URL`, `FRONTEND_BASE_URL`, `VITE_API_BASE_URL`, and the exact browser origin in `CORS_ALLOWED_ORIGINS` with one consistent hostname (`127.0.0.1` for local development). The state cookie is host-only, so mixing `localhost` and `127.0.0.1` between start and callback causes `invalid_state`. Change the Google Cloud redirect URI only if you change `GOOGLE_CALLBACK_URL`, and keep both identical. `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET` are optional; without them, the UI shows Google sign-in as unavailable and email/password continues to work. For cross-site frontend/API deployments, set `SESSION_COOKIE_SAME_SITE=none` and `COOKIE_SECURE=true`; use HTTPS. Never put the client secret in a `VITE_` variable.
 
 The server uses authorization code exchange with state, nonce, and PKCE S256, then verifies the ID token, audience, issuer/signature, expiry, nonce, and verified-email claim through `google-auth-library`. OAuth state/code-verifier data expires after ten minutes; verifier data is AES-GCM encrypted at rest using a key derived from `JWT_SECRET`.
 

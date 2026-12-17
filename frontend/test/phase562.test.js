@@ -152,7 +152,7 @@ test("Shells render a non-heading topbar title and each Farmer/Admin page owns o
     ["Dashboard.jsx", /<h1 id="admin-dashboard-title">/],
     ["AdminOrderOversight.jsx", /<h1>Order oversight<\/h1>/],
     ["FarmerApplicationAdmin.jsx", /<h1>Farmer applications<\/h1>/],
-    ["FarmerOverview.jsx", /<h1>Overview<\/h1>/],
+    ["FarmerOverview.jsx", /<h1>Your farm at a glance<\/h1>/],
     ["FarmerProducts.jsx", /<h1>Product management<\/h1>/],
     ["FarmerOrders.jsx", /<h1>Farmer order management<\/h1>/],
     ["FarmerAnalytics.jsx", /<h1>Analytics and insights<\/h1>/],

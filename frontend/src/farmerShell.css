@@ -212,3 +212,31 @@
 
 @keyframes farmer-backdrop-in { from { opacity: 0; } to { opacity: 1; } }
 .farmer-sidebar-backdrop { animation-name: farmer-backdrop-in; }
+
+.skip-link {
+  position: absolute;
+  left: -9999px;
+  top: auto;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  z-index: 1000;
+}
+.skip-link:focus {
+  left: 16px;
+  top: 16px;
+  width: auto;
+  height: auto;
+  padding: 8px 12px;
+  background: var(--surface);
+  color: var(--text-primary);
+  border: 1px solid var(--border-default);
+  border-radius: 8px;
+  box-shadow: var(--shadow-raised, 0 4px 12px rgba(0,0,0,.15));
+}
+
+.farmer-product-toolbar { display: flex; flex-wrap: wrap; gap: 0.75rem; align-items: end; margin: 1rem 0; }
+.farmer-product-toolbar .farmer-field { min-width: 180px; flex: 1 1 180px; }
+.farmer-stock-quick { display: flex; flex-wrap: wrap; gap: 0.5rem; align-items: center; margin-top: 0.5rem; }
+.farmer-stock-quick input[type="number"] { width: 5rem; }
+.product-image-cell img { display: block; }

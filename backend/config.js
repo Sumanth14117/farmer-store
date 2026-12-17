@@ -12,7 +12,7 @@ const jwtSecret = process.env.JWT_SECRET || "";
 if (jwtSecret.length < 32 || /^(replace_with|your_jwt|change_me)/i.test(jwtSecret)) {
   throw new Error("Startup blocked: configure JWT_SECRET with a random value of at least 32 characters in backend/.env or the deployment environment.");
 }
-const allowedOrigins = (process.env.CORS_ALLOWED_ORIGINS || (isProduction ? "" : "http://localhost:5173"))
+const allowedOrigins = (process.env.CORS_ALLOWED_ORIGINS || (isProduction ? "" : "http://127.0.0.1:5173"))
   .split(",").map((value) => value.trim()).filter(Boolean);
 const sameSite = (process.env.SESSION_COOKIE_SAME_SITE || "lax").toLowerCase();
 if (!["lax", "strict", "none"].includes(sameSite)) throw new Error("SESSION_COOKIE_SAME_SITE must be Lax, Strict, or None.");
@@ -165,10 +165,10 @@ module.exports = Object.freeze({
   cookieSecure,
   cookieSameSite: sameSite,
   cookieDomain: process.env.COOKIE_DOMAIN || undefined,
-  frontendBaseUrl: (process.env.FRONTEND_BASE_URL || "http://localhost:5173").replace(/\/$/, ""),
+  frontendBaseUrl: (process.env.FRONTEND_BASE_URL || "http://127.0.0.1:5173").replace(/\/$/, ""),
   googleClientId: process.env.GOOGLE_CLIENT_ID || "",
   googleClientSecret: process.env.GOOGLE_CLIENT_SECRET || "",
-  googleCallbackUrl: process.env.GOOGLE_CALLBACK_URL || `http://localhost:${Number(process.env.PORT || 4000)}/api/auth/google/callback`,
+  googleCallbackUrl: process.env.GOOGLE_CALLBACK_URL || `http://127.0.0.1:${Number(process.env.PORT) > 0 ? Number(process.env.PORT) : 4000}/api/auth/google/callback`,
   pexelsApiKey: process.env.PEXELS_API_KEY || "",
   uploadMaxBytesPerFarmer,
   uploadMaxUploadsPerHour,

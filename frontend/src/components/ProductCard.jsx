@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { localProductImage } from "../productImages";
 import ImageAttribution from "../ImageAttribution";
@@ -7,26 +7,71 @@ import { useAuth } from "../useAuth";
 import { useWishlist } from "../useWishlist";
 import { availabilityState, conciseLocation } from "../marketplaceModel";
 import { farmerProfilePath } from "../farmerProfileModel";
+import UiIcon from "./UiIcon.jsx";
 
 const fallbackImage = "/images/fallback.svg";
+const addedStateDuration = 1400;
 
 export default function ProductCard({ product, onAdd, showReviews = false, showAttribution = false, addLabel = "Add to cart" }) {
   const { user } = useAuth();
   const { savedIds, pending, toggle } = useWishlist();
   const [imageFailed, setImageFailed] = useState(false);
-  const [adding, setAdding] = useState(false);
+  const [addState, setAddState] = useState("idle");
   const [addError, setAddError] = useState("");
+  const addingRef = useRef(false);
+  const addedTimerRef = useRef(null);
+  const mountedRef = useRef(true);
   const saved = savedIds.has(Number(product.id));
   const busy = pending.has(Number(product.id));
   const availability = availabilityState(product);
   const hasStock = availability.state !== "sold_out";
+  const adding = addState === "adding";
+  const added = addState === "added";
   const unit = product.unit || "kg";
   const imageSource = imageFailed ? fallbackImage : localProductImage(product);
   const profileHref = product.farmer_public_id ? farmerProfilePath(product.farmer_public_id) : "";
   const farmerLocation = conciseLocation(product.farmer_location);
   const stockClass = `product-stock${availability.state === "low_stock" ? " product-stock--low" : ""}`;
 
-  return <article className={`product-card product-card--${availability.state}`}>
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      if (addedTimerRef.current) window.clearTimeout(addedTimerRef.current);
+    };
+  }, []);
+
+  async function handleAdd(event) {
+    if (!onAdd || !hasStock || addingRef.current) return;
+    addingRef.current = true;
+    if (addedTimerRef.current) window.clearTimeout(addedTimerRef.current);
+    setAddError("");
+    setAddState("adding");
+    try {
+      // Only a resolved backend validation counts as a successful add. A handler that
+      // returns false redirected the guest to sign in and did not add an offer.
+      const result = await onAdd(product, { source: event.currentTarget });
+      if (!mountedRef.current) return;
+      if (result === false) {
+        setAddState("idle");
+        return;
+      }
+      setAddState("added");
+      addedTimerRef.current = window.setTimeout(() => {
+        if (mountedRef.current) setAddState("idle");
+      }, addedStateDuration);
+    } catch (error) {
+      if (!mountedRef.current) return;
+      setAddError(error?.message || "Unable to add this offer");
+      setAddState("idle");
+    } finally {
+      addingRef.current = false;
+    }
+  }
+
+  const addButtonLabel = adding ? "Adding…" : !hasStock ? "Out of stock" : added ? "Added to cart" : addLabel;
+
+  return <article className={`product-card product-card--${availability.state}${added ? " is-just-added" : ""}`}>
     <Link className="product-card-image-link" to={`/products/${product.id}`} aria-label={`View ${product.name}`}>
       <img className={`product-image${imageFailed ? " product-image-fallback" : ""}`} src={imageSource} alt={product.name} loading="lazy" decoding="async" onError={() => { if (imageSource !== fallbackImage) setImageFailed(true); }} />
     </Link>
@@ -50,8 +95,17 @@ export default function ProductCard({ product, onAdd, showReviews = false, showA
       {showAttribution && <ImageAttribution image={product.primary_image} compact />}
       <div className="product-card-actions">
         {user?.role === "customer" && <button className={`wishlist-button${saved ? " is-saved" : ""}`} type="button" disabled={busy} aria-pressed={saved} aria-label={saved ? `Remove ${product.name} from wishlist` : `Save ${product.name} to wishlist`} onClick={() => toggle(product)}>{saved ? "♥ Saved" : "♡ Save"}</button>}
-        {onAdd && <button className="primary-button" type="button" disabled={adding || !hasStock} onClick={async (event) => { setAddError(""); setAdding(true); try { await onAdd(product, { source: event.currentTarget }); } catch (error) { setAddError(error.message || "Unable to add this offer"); } finally { setAdding(false); } }}>{adding ? "Adding…" : hasStock ? addLabel : "Out of stock"}</button>}
+        {onAdd && <button
+          className={`primary-button add-to-cart-button${adding ? " is-loading" : ""}${added ? " is-added" : ""}`}
+          type="button"
+          disabled={adding || !hasStock}
+          aria-busy={adding}
+          onClick={handleAdd}>
+          {adding ? <span className="add-to-cart-spinner" aria-hidden="true" /> : <UiIcon name={added ? "check" : "cart"} />}
+          <span>{addButtonLabel}</span>
+        </button>}
       </div>
+      {onAdd && <span className="sr-only" role="status" aria-live="polite">{added ? `${product.name} added to cart.` : ""}</span>}
       {addError && <p className="form-error" role="alert">{addError}</p>}
       <Link className="product-details-link" to={`/products/${product.id}`}>Product details <span aria-hidden="true">→</span></Link>
       {showReviews && <ReviewBox productId={product.id} productName={product.name} />}

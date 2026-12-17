@@ -1,43 +1,59 @@
 import { useEffect, useState } from "react";
-import { useNavigate, useSearchParams } from "react-router-dom";
+import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { initializeSession } from "./api";
 import { useAuth } from "./useAuth";
+import { authCallbackErrorMessage, safeCallbackReturnTo } from "./oauthCallbackModel";
+
 export default function AuthCallback() {
-  const [params] = useSearchParams(),
-    error = params.get("error"),
-    linked = params.get("linked"),
-    rawReturnTo = params.get("returnTo"),
-    storedReturnTo = (() => { try { return window.sessionStorage.getItem("fs:returnTo"); } catch { return null; } })(),
-    candidate = rawReturnTo || storedReturnTo,
-    returnTo = (typeof candidate === "string" && candidate.startsWith("/") && !candidate.startsWith("//") && !candidate.includes("\\")) ? candidate : "/store",
-    initial = error ? error === "link_from_account_settings" ? "An account already uses that email. Sign in and link Google from your profile." : "Google sign-in could not be completed." : linked ? "Google account linked." : "Finishing sign in…",
-    [message, setMessage] = useState(initial),
-    navigate = useNavigate(),
-    {
-      login
-    } = useAuth();
+  const [params] = useSearchParams();
+  const error = params.get("error");
+  const linked = params.get("linked");
+  const rawReturnTo = params.get("returnTo");
+  const storedReturnTo = (() => { try { return window.sessionStorage.getItem("fs:returnTo"); } catch { return null; } })();
+  const returnTo = safeCallbackReturnTo(rawReturnTo || storedReturnTo);
+  const initial = error ? authCallbackErrorMessage(error) : linked ? "Google account linked." : "Completing your Google sign-in...";
+  const [message, setMessage] = useState(initial);
+  const [failed, setFailed] = useState(Boolean(error));
+  const navigate = useNavigate();
+  const { login } = useAuth();
+
   useEffect(() => {
     let active = true;
+    // An error callback shows its message immediately and never restores a session.
     if (error) return;
     if (linked) {
-      const timer = setTimeout(() => navigate("/profile", {
-        replace: true
-      }), 1000);
+      const timer = setTimeout(() => navigate("/profile", { replace: true }), 1000);
       return () => clearTimeout(timer);
     }
-    initializeSession().then(data => {
+    // The google=success query parameter is never proof of sign-in. Only a
+    // backend-confirmed session from the refresh endpoint can set the user.
+    initializeSession().then((data) => {
       if (!active) return;
-      if (data && !data.unavailable) {
+      if (data && !data.unavailable && data.accessToken && data.user) {
         try { window.sessionStorage.removeItem("fs:returnTo"); } catch { /* ignore */ }
         login(data.accessToken, data.user);
-        navigate(returnTo, {
-          replace: true
-        });
-      } else setMessage("No valid sign-in session was returned. Please try again.");
+        navigate(returnTo, { replace: true });
+      } else {
+        setFailed(true);
+        setMessage(data?.unavailable
+          ? "The sign-in service could not be reached. Please try again."
+          : "No valid sign-in session was returned. Please try again.");
+      }
+    }).catch(() => {
+      if (!active) return;
+      setFailed(true);
+      setMessage("Google sign-in could not be completed. Please try again.");
     });
-    return () => {
-      active = false;
-    };
+    return () => { active = false; };
   }, [error, linked, navigate, login, returnTo]);
-  return <main className="page-state" role="status">{message}</main>;
+
+  const shownMessage = error ? authCallbackErrorMessage(error) : message;
+  const shownFailed = Boolean(error) || failed;
+
+  return (
+    <main className="page-state" role={shownFailed ? "alert" : "status"} data-oauth-callback={shownFailed ? "error" : "loading"}>
+      <p>{shownMessage}</p>
+      {shownFailed && <p><Link to="/login">Return to sign in</Link></p>}
+    </main>
+  );
 }

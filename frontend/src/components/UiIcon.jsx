@@ -5,6 +5,7 @@ const PATHS = {
   cart: <><path d="M3 4h2.2l2.3 10.6h9.8L19 7H6" /><circle cx="9" cy="19" r="1.4" /><circle cx="16.5" cy="19" r="1.4" /></>,
   menu: <path d="M4 7h16M4 12h16M4 17h16" />,
   close: <path d="m6 6 12 12M18 6 6 18" />,
+  check: <path d="m5 12.5 4.5 4.5L19 7" />,
   home: <><path d="M3.5 10.5 12 3.5l8.5 7" /><path d="M5.5 9.5V20h13V9.5" /><path d="M9.5 20v-5.5h5V20" /></>,
   dashboard: <><rect x="3.5" y="3.5" width="7" height="7" rx="1.4" /><rect x="13.5" y="3.5" width="7" height="4.5" rx="1.4" /><rect x="13.5" y="10.5" width="7" height="10" rx="1.4" /><rect x="3.5" y="13.5" width="7" height="7" rx="1.4" /></>,
   products: <><path d="M4.5 8.5h15L18 20H6L4.5 8.5Z" /><path d="M8.5 8.5a3.5 3.5 0 0 1 7 0" /></>,

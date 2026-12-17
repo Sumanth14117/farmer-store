@@ -117,8 +117,8 @@ test("removes a legacy row that has no product id", async () => {
   try {
     assert.deepEqual(names(view.container), ["Heirloom Tomatoes"]);
     assert.match(view.container.textContent, new RegExp(legacyMessage.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")));
-    assert.equal(button(view.container, "Decrease Heirloom Tomatoes").disabled, true);
-    assert.equal(button(view.container, "Increase Heirloom Tomatoes").disabled, true);
+    assert.equal(button(view.container, "Decrease quantity for Heirloom Tomatoes").disabled, true);
+    assert.equal(button(view.container, "Increase quantity for Heirloom Tomatoes").disabled, true);
 
     await click(button(view.container, "Remove Heirloom Tomatoes from cart"));
     await finishRemoval();
@@ -135,8 +135,8 @@ test("removes a legacy row whose product id is malformed", async () => {
   try {
     assert.deepEqual(names(view.container), ["Broken Listing"]);
     assert.match(view.container.textContent, new RegExp(legacyMessage.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")));
-    assert.equal(button(view.container, "Decrease Broken Listing").disabled, true);
-    assert.equal(button(view.container, "Increase Broken Listing").disabled, true);
+    assert.equal(button(view.container, "Decrease quantity for Broken Listing").disabled, true);
+    assert.equal(button(view.container, "Increase quantity for Broken Listing").disabled, true);
 
     await click(button(view.container, "Remove Broken Listing from cart"));
     await finishRemoval();
@@ -173,13 +173,13 @@ test("allows normal quantity changes for valid product rows", async () => {
   try {
     const quantity = () => rows(view.container)[0].querySelector(".quantity-control span").textContent;
     assert.equal(quantity(), "2");
-    assert.equal(button(view.container, "Increase Milk").disabled, false);
-    assert.equal(button(view.container, "Decrease Milk").disabled, false);
+    assert.equal(button(view.container, "Increase quantity for Milk").disabled, false);
+    assert.equal(button(view.container, "Decrease quantity for Milk").disabled, false);
 
-    await click(button(view.container, "Increase Milk"));
+    await click(button(view.container, "Increase quantity for Milk"));
     assert.equal(quantity(), "3");
 
-    await click(button(view.container, "Decrease Milk"));
+    await click(button(view.container, "Decrease quantity for Milk"));
     assert.equal(quantity(), "2");
   } finally {
     await view.cleanup();

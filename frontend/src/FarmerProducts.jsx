@@ -51,6 +51,19 @@ function AttributeField({ field, value, onChange }) {
   </div>;
 }
 
+function statusLabel(status) {
+  if (status === "approved") return "Approved";
+  if (status === "pending") return "Pending review";
+  if (status === "rejected") return "Rejected";
+  return status || "Unknown";
+}
+
+function primaryImageFor(product) {
+  if (product?.primary_storage_key) return { storage_key: product.primary_storage_key };
+  if (product?.primary_external_image_url) return { source_type: "provider", image_url: product.primary_external_image_url };
+  return null;
+}
+
 export default function FarmerProducts() {
   const [products, setProducts] = useState([]);
   const [summary, setSummary] = useState({ total: 0, approved: 0, pending: 0, rejected: 0, unavailable: 0 });
@@ -69,6 +82,13 @@ export default function FarmerProducts() {
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
+
+  const [search, setSearch] = useState("");
+  const [categoryFilter, setCategoryFilter] = useState("");
+  const [statusFilter, setStatusFilter] = useState("");
+  const [availabilityFilter, setAvailabilityFilter] = useState("");
+  const [stockSavingId, setStockSavingId] = useState(null);
+  const [stockDrafts, setStockDrafts] = useState({});
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -254,29 +274,158 @@ export default function FarmerProducts() {
     }
   }
 
+  function clearFilters() {
+    setSearch("");
+    setCategoryFilter("");
+    setStatusFilter("");
+    setAvailabilityFilter("");
+  }
+
+  function stockDraft(product) {
+    return stockDrafts[product.id] || { quantity: product.quantity, available: Boolean(product.available) };
+  }
+
+  async function saveStock(product) {
+    if (stockSavingId !== null) return;
+    const draft = stockDraft(product);
+    const quantity = Number(draft.quantity);
+    if (!Number.isFinite(quantity) || quantity < 0) {
+      setError("Stock quantity must be zero or greater.");
+      return;
+    }
+    setStockSavingId(product.id);
+    setError("");
+    setNotice("");
+    try {
+      await updateProduct(product.id, { quantity, available: Boolean(draft.available) });
+      setNotice("Stock updated.");
+      setStockDrafts(current => {
+        const next = { ...current };
+        delete next[product.id];
+        return next;
+      });
+      await load();
+    } catch (requestError) {
+      setError(requestError.message || "Unable to update stock");
+    } finally {
+      setStockSavingId(null);
+    }
+  }
+
   const selectedCategory = categories.find(category => Number(category.id) === Number(form.category_id));
   const attributeSchema = selectedCategory?.effective_attribute_schema || [];
+
+  const filteredProducts = products.filter(product => {
+    const query = search.trim().toLowerCase();
+    if (query && !String(product.name || "").toLowerCase().includes(query)) return false;
+    if (categoryFilter && String(product.category_id ?? product.category) !== categoryFilter) return false;
+    if (statusFilter && product.approval_status !== statusFilter) return false;
+    if (availabilityFilter === "available" && !product.available) return false;
+    if (availabilityFilter === "unavailable" && product.available) return false;
+    return true;
+  });
+
+  const hasActiveFilters = Boolean(search.trim() || categoryFilter || statusFilter || availabilityFilter);
 
   return <section className="content-page farmer-products">
     <p className="eyebrow">Your farm catalogue</p>
     <h1>Product management</h1>
     <p className="farmer-intro">Add and maintain your listings. New products and important edits go to the admin review queue before appearing in the marketplace.</p>
-    <div className="stats-grid farmer-summary">
-      <article className="stat-card"><span>Total</span><strong>{summary.total}</strong></article>
-      <article className="stat-card"><span>Approved</span><strong>{summary.approved}</strong></article>
-      <article className="stat-card"><span>Pending</span><strong>{summary.pending}</strong></article>
-      <article className="stat-card"><span>Rejected</span><strong>{summary.rejected}</strong></article>
-      <article className="stat-card"><span>Unavailable</span><strong>{summary.unavailable}</strong></article>
-    </div>
+
+    {loading ? (
+      <p className="page-state" role="status">Loading product summary…</p>
+    ) : (
+      <div className="stats-grid farmer-summary">
+        <article className="stat-card"><span>Total</span><strong>{summary.total}</strong></article>
+        <article className="stat-card"><span>Approved</span><strong>{summary.approved}</strong></article>
+        <article className="stat-card"><span>Pending</span><strong>{summary.pending}</strong></article>
+        <article className="stat-card"><span>Rejected</span><strong>{summary.rejected}</strong></article>
+        <article className="stat-card"><span>Unavailable</span><strong>{summary.unavailable}</strong></article>
+      </div>
+    )}
+
     {error && <p className="state-error" role="alert">{error}</p>}
     {notice && <p className="farmer-notice" role="status">{notice}</p>}
-    {!editing && <div className="section-heading"><h2>Your products</h2><button className="primary-button" onClick={() => { reset(); document.getElementById("product-editor")?.scrollIntoView({ behavior: "smooth" }); }}>Add product</button></div>}
-    {loading ? <p className="page-state" role="status">Loading your products…</p> : products.length === 0 && !editing ? <p className="empty-state">Your catalogue is empty. Add a product to get started.</p> : !editing && <>
-      <div className="farmer-table-wrap"><table className="farmer-table"><thead><tr><th>Product</th><th>Price / unit</th><th>Stock</th><th>Status</th><th>Actions</th></tr></thead><tbody>
-        {products.map(product => <tr key={product.id}><td><strong>{product.name}</strong><small>{product.category || "Uncategorized"}</small>{product.moderation_reason && <small className="product-reason">Feedback: {product.moderation_reason}</small>}</td><td>₹{Number(product.price).toFixed(2)} / {product.unit}</td><td>{product.quantity}{product.available ? "" : " · unavailable"}</td><td><span className={`status-pill status-pill-${product.approval_status}`}>{product.approval_status}</span></td><td className="action-cell"><button className="secondary-button" onClick={() => edit(product.id)}>Edit</button><button className="danger-button" onClick={() => remove(product.id)}>Delete</button>{product.approval_status === "rejected" && <button className="secondary-button" onClick={() => resubmit(product.id)}>Resubmit</button>}</td></tr>)}
+
+    {!editing && (
+      <div className="section-heading"><h2>Your products</h2><button className="primary-button" onClick={() => { reset(); document.getElementById("product-editor")?.scrollIntoView({ behavior: "smooth" }); }}>Add product</button></div>
+    )}
+
+    {!editing && (
+      <div className="farmer-product-toolbar" role="search" aria-label="Product search and filters">
+        <label className="farmer-field">Search products
+          <input type="search" value={search} onChange={event => setSearch(event.target.value)} placeholder="Search by name" />
+        </label>
+        <label className="farmer-field">Filter by type
+          <select value={categoryFilter} onChange={event => setCategoryFilter(event.target.value)}>
+            <option value="">All categories</option>
+            {categories.map(category => <option key={category.id} value={String(category.id)}>{category.name}</option>)}
+          </select>
+        </label>
+        <label className="farmer-field">Status
+          <select value={statusFilter} onChange={event => setStatusFilter(event.target.value)}>
+            <option value="">All statuses</option>
+            <option value="approved">Approved</option>
+            <option value="pending">Pending review</option>
+            <option value="rejected">Rejected</option>
+          </select>
+        </label>
+        <label className="farmer-field">Availability
+          <select value={availabilityFilter} onChange={event => setAvailabilityFilter(event.target.value)}>
+            <option value="">All availability</option>
+            <option value="available">Available</option>
+            <option value="unavailable">Unavailable</option>
+          </select>
+        </label>
+        <button type="button" className="secondary-button" onClick={clearFilters} disabled={!hasActiveFilters}>Clear filters</button>
+      </div>
+    )}
+
+    {!editing && <p className="page-state" role="status" aria-live="polite">{loading ? "Loading your products…" : `${filteredProducts.length} of ${products.length} products shown`}</p>}
+
+    {!editing && (loading ? <p className="page-state" role="status">Loading your products…</p> : products.length === 0 ? <p className="empty-state">Your catalogue is empty. Add a product to get started.</p> : filteredProducts.length === 0 ? <p className="empty-state">No products match these filters. <button type="button" className="text-button" onClick={clearFilters}>Clear filters</button></p> : <>
+      <div className="farmer-table-wrap"><table className="farmer-table"><thead><tr><th>Image</th><th>Product</th><th>Price / unit</th><th>Stock</th><th>Status</th><th>Actions</th></tr></thead><tbody>
+        {filteredProducts.map(product => {
+          const draft = stockDraft(product);
+          const primaryImage = primaryImageFor(product);
+          return <tr key={product.id}>
+            <td className="product-image-cell">
+              {primaryImage ? <ProtectedProductImage image={primaryImage} alt={product.name} onError={event => { event.currentTarget.src = "/images/fallback.svg"; }} style={{ width: 48, height: 48, objectFit: "cover", borderRadius: 8 }} /> : <img src="/images/fallback.svg" alt="" style={{ width: 48, height: 48, objectFit: "cover", borderRadius: 8 }} />}
+            </td>
+            <td>
+              <strong>{product.name}</strong>
+              <small>{product.category || "Uncategorized"}</small>
+              {product.moderation_reason && <small className="product-reason">Feedback: {product.moderation_reason}</small>}
+              {product.updated_at && <small className="muted">Updated {product.updated_at}</small>}
+            </td>
+            <td>₹{Number(product.price).toFixed(2)} / {product.unit}</td>
+            <td>
+              {product.quantity}{product.available ? "" : " · unavailable"}
+              <div className="farmer-stock-quick">
+                <label>Quantity
+                  <input type="number" min="0" max="100000000" step="1" value={draft.quantity} disabled={stockSavingId === product.id}
+                    onChange={event => setStockDrafts(current => ({ ...current, [product.id]: { ...stockDraft(product), quantity: event.target.value } }))} />
+                </label>
+                <label><input type="checkbox" checked={Boolean(draft.available)} disabled={stockSavingId === product.id}
+                  onChange={event => setStockDrafts(current => ({ ...current, [product.id]: { ...stockDraft(product), available: event.target.checked } }))} /> Available</label>
+                <button type="button" className="secondary-button" onClick={() => saveStock(product)} disabled={stockSavingId === product.id}>
+                  {stockSavingId === product.id ? "Saving…" : "Update stock"}
+                </button>
+              </div>
+            </td>
+            <td><span className={`status-pill status-pill-${product.approval_status}`}>{statusLabel(product.approval_status)}</span></td>
+            <td className="action-cell">
+              <button className="secondary-button" onClick={() => edit(product.id)}>Edit</button>
+              <button className="danger-button" onClick={() => remove(product.id)}>Delete</button>
+              {product.approval_status === "rejected" && <button className="secondary-button" onClick={() => resubmit(product.id)}>Resubmit</button>}
+            </td>
+          </tr>;
+        })}
       </tbody></table></div>
       <div className="farmer-pagination"><span>{total ? `Page ${page + 1} of ${total} products` : "No products"}</span><button type="button" className="secondary-button" disabled={page === 0} onClick={() => setPage(value => value - 1)}>Previous</button><button type="button" className="secondary-button" disabled={(page + 1) * 25 >= total} onClick={() => setPage(value => value + 1)}>Next</button></div>
-    </>}
+    </>)}
+
+    {!editing && <div className="section-heading"><h2>Add a product</h2><button className="primary-button" onClick={() => { reset(); document.getElementById("product-editor")?.scrollIntoView({ behavior: "smooth" }); }}>Add your first product</button></div>}
 
     <form id="product-editor" className="product-editor farmer-form-section" onSubmit={save}>
       <div className="section-heading"><div><h2>{editing ? "Edit product" : "Add a product"}</h2><p className="muted">Fields marked required must be filled in.</p></div>{editing && <button type="button" className="text-button" onClick={reset}>Cancel</button>}</div>

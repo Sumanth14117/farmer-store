@@ -201,3 +201,36 @@ test("navigation falls back to the cached shell when the network fails", async (
   assert.ok(response, "navigation fallback returned");
   assert.equal(response.headers.get("X-Farmer-Store-Cache"), "stale");
 });
+
+test("a failed uncached asset fetch returns a valid error Response, never null", async () => {
+  const harness = buildHarness(async () => { throw new Error("connection refused"); });
+  await harness.install();
+  const response = await harness.fetch(request("/assets/missing-abc.js"));
+  assert.ok(response instanceof Response, "respondWith must receive a Response object");
+  assert.equal(response.type, "error");
+  assert.equal(response.ok, false);
+});
+
+test("a failed navigation with no cached shell returns a valid error Response", async () => {
+  const harness = buildHarness(async () => { throw new Error("connection refused"); });
+  await harness.install();
+  harness.stores.delete("farmer-store-shell-v1");
+  const response = await harness.fetch(request("/auth/callback?google=success", { mode: "navigate" }));
+  assert.ok(response instanceof Response);
+  assert.equal(response.type, "error");
+});
+
+test("development server resources are never intercepted or cached", async () => {
+  let fetched = 0;
+  const harness = buildHarness(async () => {
+    fetched += 1;
+    return new Response("module", { headers: { "Cache-Control": "no-cache" } });
+  });
+  await harness.install();
+  for (const path of ["/@vite/client", "/@react-refresh", "/src/main.jsx", "/src/api.js", "/node_modules/.vite/deps/react.js"]) {
+    const response = await harness.fetch(request(path));
+    assert.equal(response, null, `${path} must bypass the service worker`);
+  }
+  assert.equal(fetched, 0, "the worker must not fetch or cache development resources");
+  assert.equal(harness.stores.get("farmer-store-assets-v1")?.size || 0, 0);
+});

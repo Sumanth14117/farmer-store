@@ -20,10 +20,13 @@ export default function Navbar({ cart }) {
   const location = useLocation();
   const [scrolled, setScrolled] = useState(() => (typeof window !== "undefined" ? window.scrollY > 8 : false));
   const [accountOpen, setAccountOpen] = useState(false);
+  const [moreOpen, setMoreOpen] = useState(false);
   const toggleRef = useRef(null);
   const panelRef = useRef(null);
   const accountRef = useRef(null);
   const accountToggleRef = useRef(null);
+  const moreRef = useRef(null);
+  const moreToggleRef = useRef(null);
   const {
     user,
     logout,
@@ -40,6 +43,7 @@ export default function Navbar({ cart }) {
     menuDispatch({ type: "close" });
     // eslint-disable-next-line react-hooks/set-state-in-effect
     setAccountOpen(false);
+    setMoreOpen(false);
   }, [location.pathname]);
 
   useEffect(() => {
@@ -85,6 +89,26 @@ export default function Navbar({ cart }) {
     return () => document.removeEventListener("keydown", onKey, true);
   }, [accountOpen]);
 
+  useEffect(() => {
+    if (!moreOpen) return undefined;
+    const onClick = (event) => {
+      if (moreRef.current && !moreRef.current.contains(event.target)) setMoreOpen(false);
+    };
+    document.addEventListener("mousedown", onClick);
+    return () => document.removeEventListener("mousedown", onClick);
+  }, [moreOpen]);
+
+  useEffect(() => {
+    if (!moreOpen) return undefined;
+    const onKey = (event) => {
+      if (event.key !== "Escape") return;
+      moreToggleRef.current?.focus();
+      setMoreOpen(false);
+    };
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+  }, [moreOpen]);
+
   function closeAccountMenu(restoreFocus = false) {
     if (restoreFocus) accountToggleRef.current?.focus();
     setAccountOpen(false);
@@ -93,14 +117,20 @@ export default function Navbar({ cart }) {
   function handleLogout() {
     menuDispatch({ type: "close" });
     setAccountOpen(false);
+    setMoreOpen(false);
     logout();
     navigate("/login", { replace: true });
   }
 
-  const closeOnNavigate = () => closeMenu(false);
+  const closeOnNavigate = () => {
+    setMoreOpen(false);
+    setAccountOpen(false);
+    closeMenu(false);
+  };
 
   function openSearch() {
     menuDispatch({ type: "close" });
+    setMoreOpen(false);
     if (location.pathname === "/store") {
       window.setTimeout(() => document.getElementById("market-search")?.focus(), 30);
     } else {
@@ -109,6 +139,15 @@ export default function Navbar({ cart }) {
   }
 
   const showAdminNavigation = isAdminNavigationVisible(user, unverified);
+  const showAccountGroup = Boolean(user);
+  const hasMoreLinks = showAccountGroup || showAdminNavigation;
+  const moreDestinations = [];
+  if (user?.role === "customer") moreDestinations.push("/orders");
+  if (user) moreDestinations.push("/notifications", "/profile");
+  if (user?.role === "customer") moreDestinations.push("/wishlist", "/recently-viewed", "/farmer-application");
+  if (!unverified && user?.role === "farmer") moreDestinations.push("/farmer-application", "/farmer/products", "/farmer/orders", "/farmer/analytics");
+  if (showAdminNavigation) moreDestinations.push(...adminNavigationLinks.map(link => link.to));
+  const moreActive = moreDestinations.some(destination => location.pathname === destination || location.pathname.startsWith(`${destination}/`));
 
   return (
     <>
@@ -141,27 +180,44 @@ export default function Navbar({ cart }) {
                 <UiIcon name="cart" /><span>Cart</span> <span className="cart-count" aria-live="polite">{cartCount}</span>
               </NavLink>
             </div>
-            {(user?.role === "customer" || (user && user.role !== "customer")) && <div className="nav-group nav-group--account-area">
-              <span className="nav-group-label">My account</span>
-              {user?.role === "customer" && <NavLink to="/orders" onClick={closeOnNavigate} className={navigationLinkClass}>My orders</NavLink>}
-              {user && <NavLink to="/notifications" onClick={closeOnNavigate} className={navigationLinkClass}>Notifications</NavLink>}
-              <NavLink to="/profile" onClick={closeOnNavigate} className={navigationLinkClass}>Profile</NavLink>
-              {user?.role === "customer" && <>
-                <NavLink to="/wishlist" onClick={closeOnNavigate} className={navigationLinkClass}>Wishlist</NavLink>
-                <NavLink to="/recently-viewed" onClick={closeOnNavigate} className={navigationLinkClass}>Recently viewed</NavLink>
-              </>}
-              {user?.role === "customer" && <NavLink to="/farmer-application" onClick={closeOnNavigate} className={navigationLinkClass}>Become a Farmer</NavLink>}
-            </div>}
-            {!unverified && user?.role === "farmer" && <div className="nav-group nav-group--farmer">
-              <span className="nav-group-label">Farmer tools</span>
-              <NavLink to="/farmer-application" onClick={closeOnNavigate} className={navigationLinkClass}>Farmer status</NavLink>
-              <NavLink to="/farmer/products" onClick={closeOnNavigate} className={navigationLinkClass}>My products</NavLink>
-              <NavLink to="/farmer/orders" onClick={closeOnNavigate} className={navigationLinkClass}>Orders</NavLink>
-              <NavLink to="/farmer/analytics" onClick={closeOnNavigate} className={navigationLinkClass}>Analytics</NavLink>
-            </div>}
-            {showAdminNavigation && <div className="nav-group nav-group--admin">
-              <span className="nav-group-label">Administration</span>
-              {adminNavigationLinks.map(link => <NavLink key={link.to} to={link.to} onClick={closeOnNavigate} className={navigationLinkClass}>{link.label}</NavLink>)}
+            {hasMoreLinks && <div ref={moreRef} className={`nav-more${moreOpen ? " is-open" : ""}`}>
+              <button
+                ref={moreToggleRef}
+                type="button"
+                className={`nav-more-toggle${moreActive ? " is-active" : ""}`}
+                aria-expanded={moreOpen}
+                aria-controls="nav-more-panel"
+                onClick={() => {
+                  setAccountOpen(false);
+                  setMoreOpen(value => !value);
+                }}>
+                <UiIcon name={moreOpen ? "close" : "menu"} />
+                <span>More</span>
+              </button>
+              <div id="nav-more-panel" className="nav-more-panel">
+                {showAccountGroup && <div className="nav-group nav-group--account-area">
+                  <span className="nav-group-label">My account</span>
+                  {user?.role === "customer" && <NavLink to="/orders" onClick={closeOnNavigate} className={navigationLinkClass}>My orders</NavLink>}
+                  {user && <NavLink to="/notifications" onClick={closeOnNavigate} className={navigationLinkClass}>Notifications</NavLink>}
+                  <NavLink to="/profile" onClick={closeOnNavigate} className={navigationLinkClass}>Profile</NavLink>
+                  {user?.role === "customer" && <>
+                    <NavLink to="/wishlist" onClick={closeOnNavigate} className={navigationLinkClass}>Wishlist</NavLink>
+                    <NavLink to="/recently-viewed" onClick={closeOnNavigate} className={navigationLinkClass}>Recently viewed</NavLink>
+                  </>}
+                  {user?.role === "customer" && <NavLink to="/farmer-application" onClick={closeOnNavigate} className={navigationLinkClass}>Become a Farmer</NavLink>}
+                </div>}
+                {!unverified && user?.role === "farmer" && <div className="nav-group nav-group--farmer">
+                  <span className="nav-group-label">Farmer tools</span>
+                  <NavLink to="/farmer-application" onClick={closeOnNavigate} className={navigationLinkClass}>Farmer status</NavLink>
+                  <NavLink to="/farmer/products" onClick={closeOnNavigate} className={navigationLinkClass}>My products</NavLink>
+                  <NavLink to="/farmer/orders" onClick={closeOnNavigate} className={navigationLinkClass}>Orders</NavLink>
+                  <NavLink to="/farmer/analytics" onClick={closeOnNavigate} className={navigationLinkClass}>Analytics</NavLink>
+                </div>}
+                {showAdminNavigation && <div className="nav-group nav-group--admin">
+                  <span className="nav-group-label">Administration</span>
+                  {adminNavigationLinks.map(link => <NavLink key={link.to} to={link.to} onClick={closeOnNavigate} className={navigationLinkClass}>{link.label}</NavLink>)}
+                </div>}
+              </div>
             </div>}
           </nav>
           <div className="nav-actions">
@@ -183,7 +239,10 @@ export default function Navbar({ cart }) {
                   aria-controls="account-popover"
                   onClick={() => {
                     if (accountOpen) closeAccountMenu(false);
-                    else setAccountOpen(true);
+                    else {
+                      setMoreOpen(false);
+                      setAccountOpen(true);
+                    }
                   }}>
                   <span className="nav-account-avatar" aria-hidden="true">{(user.name || "A").trim().charAt(0).toUpperCase()}</span>
                   <span className="nav-account-name">{user.name || "Account"}</span>

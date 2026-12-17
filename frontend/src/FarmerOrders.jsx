@@ -17,6 +17,8 @@ function money(value) {
 
 export default function FarmerOrders() {
   const [orders, setOrders] = useState([]);
+  const [search, setSearch] = useState("");
+  const [methodFilter, setMethodFilter] = useState("all");
   const [filters, setFilters] = useState({ status: "all", from: "", to: "" });
   const [applied, setApplied] = useState({ status: "all", from: "", to: "" });
   const [decisionReasons, setDecisionReasons] = useState({});
@@ -41,6 +43,26 @@ export default function FarmerOrders() {
 
   useEffect(() => { load(); }, [load]);
 
+  const filteredOrders = orders.filter(orderRow => {
+    const query = search.trim().toLowerCase();
+    if (query) {
+      const haystack = [orderRow.order?.id, ...(Array.isArray(orderRow.items) ? orderRow.items.map(item => item.name) : [])].join(" ").toLowerCase();
+      if (!haystack.includes(query)) return false;
+    }
+    if (methodFilter !== "all" && orderRow.fulfillment?.delivery?.method !== methodFilter) return false;
+    return true;
+  });
+
+  const summaryCounts = orders.reduce((counts, { fulfillment }) => {
+    const status = fulfillment?.status;
+    if (status === "confirmed") counts.awaiting += 1;
+    else if (["accepted", "packed", "ready_for_pickup"].includes(status)) counts.inProgress += 1;
+    else if (status === "out_for_delivery" || status === "dispatched") counts.ready += 1;
+    else if (status === "delivered" || status === "completed") counts.completed += 1;
+    else if (status === "cancelled" || status === "rejected") counts.exceptions += 1;
+    return counts;
+  }, { awaiting: 0, inProgress: 0, ready: 0, completed: 0, exceptions: 0 });
+
   async function perform(id, action) {
     setSavingId(id);
     setError("");
@@ -59,6 +81,26 @@ export default function FarmerOrders() {
   return <section className="content-page farmer-orders">
     <h1>Farmer order management</h1>
     <p>Only items assigned to your farmer account are shown. Customer contact details and payment evidence are not exposed.</p>
+    <div className="stats-grid farmer-summary">
+      <article className="stat-card"><span>Awaiting action</span><strong>{summaryCounts.awaiting}</strong></article>
+      <article className="stat-card"><span>In progress</span><strong>{summaryCounts.inProgress}</strong></article>
+      <article className="stat-card"><span>Ready / dispatched</span><strong>{summaryCounts.ready}</strong></article>
+      <article className="stat-card"><span>Completed</span><strong>{summaryCounts.completed}</strong></article>
+      <article className="stat-card"><span>Cancelled / exceptions</span><strong>{summaryCounts.exceptions}</strong></article>
+    </div>
+    <div className="farmer-product-toolbar" role="search" aria-label="Order search and filters">
+      <label className="farmer-field">Search orders
+        <input type="search" value={search} onChange={event => setSearch(event.target.value)} placeholder="Order ID or product name" />
+      </label>
+      <label className="farmer-field">Fulfillment method
+        <select value={methodFilter} onChange={event => setMethodFilter(event.target.value)}>
+          <option value="all">All methods</option>
+          <option value="delivery">Delivery</option>
+          <option value="pickup">Pickup</option>
+        </select>
+      </label>
+    </div>
+    <p className="page-state" role="status" aria-live="polite">{loading ? "Loading orders…" : `Showing ${filteredOrders.length} of ${orders.length} total orders`}</p>
     <FarmerDeliverySettings />
     <form className="order-filter-form" onSubmit={event => { event.preventDefault(); setApplied(filters); }}>
       <label>Status<select value={filters.status} onChange={event => setFilters(current => ({ ...current, status: event.target.value }))}>
@@ -75,7 +117,8 @@ export default function FarmerOrders() {
     {error && <p role="alert" className="state-error">{error}</p>}
     {loading ? <p className="page-state" role="status">Loading orders…</p> :
       orders.length === 0 ? <p className="empty-state">No orders match these filters.</p> :
-        <div className="order-list">{orders.map(({ fulfillment, order, items, cancellationRequests = [], refundRequests = [], statusEvents = [] }) => {
+      filteredOrders.length === 0 ? <p className="empty-state">No orders match this search. <button type="button" className="text-button" onClick={() => { setSearch(""); setMethodFilter("all"); }}>Clear search</button></p> :
+        <div className="order-list">{filteredOrders.map(({ fulfillment, order, items, cancellationRequests = [], refundRequests = [], statusEvents = [] }) => {
           const canAccept = order.paymentStatus === "paid" && fulfillment.status === "confirmed" && !fulfillment.acceptedAt;
           const actions = FULFILLMENT_NEXT_STATUSES[fulfillment.status] || [];
           return <article className="farmer-order-card" key={fulfillment.id}>
@@ -127,11 +170,11 @@ export default function FarmerOrders() {
             {order.paymentStatus !== "paid" && <p className="state-warning">Fulfillment actions are unavailable until payment is verified.</p>}
             <div className="tracking-actions">
               {canAccept && <button type="button" disabled={savingId === fulfillment.id}
-                onClick={() => perform(fulfillment.id, () => acceptFarmerFulfillment(fulfillment.id))}>Accept order</button>}
+                onClick={() => { if (!window.confirm("Accept this order?")) return; perform(fulfillment.id, () => acceptFarmerFulfillment(fulfillment.id)); }}>Accept order</button>}
               {canAccept && <button type="button" disabled={savingId === fulfillment.id}
-                onClick={() => perform(fulfillment.id, () => rejectFarmerFulfillment(fulfillment.id, decisionReasons[`reject-${fulfillment.id}`]))}>Reject order</button>}
+                onClick={() => { if (!window.confirm("Reject this order?")) return; perform(fulfillment.id, () => rejectFarmerFulfillment(fulfillment.id, decisionReasons[`reject-${fulfillment.id}`])); }}>Reject order</button>}
               {order.paymentStatus === "paid" && actions.map(status => <button type="button" key={status} disabled={savingId === fulfillment.id}
-                onClick={() => perform(fulfillment.id, () => updateFarmerFulfillment(fulfillment.id, status))}>
+                onClick={() => { if (!window.confirm(`Mark this order as ${trackingStatusLabel(status).toLowerCase()}?`)) return; perform(fulfillment.id, () => updateFarmerFulfillment(fulfillment.id, status)); }}>
                 Mark {trackingStatusLabel(status).toLowerCase()}
               </button>)}
             </div>
@@ -149,9 +192,9 @@ export default function FarmerOrders() {
                     onChange={event => setDecisionReasons(current => ({ ...current, [`cancel-${request.id}`]: event.target.value }))} />
                 </label>
                 <button type="button" disabled={savingId === request.id}
-                  onClick={() => perform(request.id, () => reviewFarmerCancellation(request.id, "approved", decisionReasons[`cancel-${request.id}`]))}>Approve cancellation</button>
+                  onClick={() => { if (!window.confirm("Approve this cancellation request?")) return; perform(request.id, () => reviewFarmerCancellation(request.id, "approved", decisionReasons[`cancel-${request.id}`])); }}>Approve cancellation</button>
                 <button type="button" disabled={savingId === request.id || !decisionReasons[`cancel-${request.id}`]?.trim()}
-                  onClick={() => perform(request.id, () => reviewFarmerCancellation(request.id, "rejected", decisionReasons[`cancel-${request.id}`]))}>Reject cancellation</button>
+                  onClick={() => { if (!window.confirm("Reject this cancellation request?")) return; perform(request.id, () => reviewFarmerCancellation(request.id, "rejected", decisionReasons[`cancel-${request.id}`])); }}>Reject cancellation</button>
               </div>}
             </div>)}
             {refundRequests.length > 0 && <div className="request-review-row"><strong>Refund status</strong>

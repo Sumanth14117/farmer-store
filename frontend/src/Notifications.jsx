@@ -4,7 +4,7 @@ import { getNotifications, markNotificationRead, updateNotificationPreferences }
 import { formatOrderTimestamp } from "./orderTrackingModel";
 import PushSettings from "./components/PushSettings.jsx";
 
-export default function Notifications() {
+export default function Notifications({ user = null }) {
   const [notifications, setNotifications] = useState([]);
   const [preferences, setPreferences] = useState({ inAppEnabled: true, emailEnabled: true });
   const [draft, setDraft] = useState({ inAppEnabled: true, emailEnabled: true });
@@ -83,7 +83,7 @@ export default function Notifications() {
         notifications.length === 0 ? <p className="empty-state">There are no notifications yet.</p> :
           <ul className="notification-list">{notifications.map(item => <li className={item.read_at ? "is-read" : "is-unread"} key={item.id}>
             <div><h3>{item.title}</h3><p>{item.body}</p><time>{formatOrderTimestamp(item.created_at)}</time>
-              {item.order_id && <p><Link to={`/orders/${encodeURIComponent(item.order_id)}`}>Open order #{item.order_id}</Link></p>}</div>
+              {item.order_id && <p><Link to={user?.role === "farmer" ? `/farmer/orders` : `/orders/${encodeURIComponent(item.order_id)}`}>Open order #{item.order_id}</Link></p>}</div>
             {!item.read_at && <button type="button" onClick={() => markRead(item.id)}>Mark as read</button>}
             {item.read_at && <span className="status-pill">Read</span>}
           </li>)}</ul>}

@@ -124,7 +124,7 @@ export default function FarmerStore({ cart, setCart }) {
   }
 
   async function addToCart(product, options = {}) {
-    if (!user) { navigate(`/login?returnTo=${encodeURIComponent(window.location.pathname + window.location.search)}`); return; }
+    if (!user) { navigate(`/login?returnTo=${encodeURIComponent(window.location.pathname + window.location.search)}`); return false; }
     const source = captureAddSource(options.source);
     const offer = await validateOfferForCart(product);
     setCart(current => addCartLine(current, offer));
@@ -152,7 +152,7 @@ export default function FarmerStore({ cart, setCart }) {
     {isCustomer && <CustomerHome user={user} />}
     <div className="store-heading">
       <div>
-        <p className="eyebrow">Fresh from local farms</p>
+        <p className="eyebrow">From Our Farms, Fresh to You.</p>
         <h1>Farmer marketplace</h1>
         <p>Search fresh, available produce from verified growers or browse by category.</p>
       </div>

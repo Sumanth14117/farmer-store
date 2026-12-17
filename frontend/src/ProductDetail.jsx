@@ -190,7 +190,7 @@ export default function ProductDetail({ cart, setCart }) {
       <h2 id="related-heading">Related products</h2>
       <p className="muted">More from the same category.</p>
       <div className="product-grid">{related.map((product) => <ProductCard key={product.id} product={product} onAdd={async (item, options) => {
-        if (!user) { navigate(`/login?returnTo=${encodeURIComponent(window.location.pathname + window.location.search)}`); return; }
+        if (!user) { navigate(`/login?returnTo=${encodeURIComponent(window.location.pathname + window.location.search)}`); return false; }
         const source = captureAddSource(options?.source);
         const offer = await validateOfferForCart(item);
         setCart((current) => {

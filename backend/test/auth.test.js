@@ -294,7 +294,7 @@ test("Google OAuth flow validates state, nonce, verified email, linking, and fir
     },
     async getToken(value) {
       assert.equal(value.codeVerifier, "verifier-for-tests");
-      assert.equal(value.redirect_uri, "http://localhost:4000/api/auth/google/callback");
+      assert.equal(value.redirect_uri, "http://127.0.0.1:4000/api/auth/google/callback");
       return {
         tokens: {
           id_token: "mock-id-token"
@@ -356,7 +356,10 @@ test("Google OAuth flow validates state, nonce, verified email, linking, and fir
   const navigationStart = await request("/auth/google/start", { cookies: navigationCookies, redirect: "manual" });
   assert.equal(navigationStart.response.status, 302);
   assert.match(navigationStart.response.headers.get("location"), /^https:\/\/accounts\.google\.test\/oauth/);
-  assert.equal(navigationCookies.values.fs_oauth_state, options.state, "top-level start must set the state cookie");
+  const stateCookieEntries = Object.entries(navigationCookies.values).filter(([name]) => name.startsWith("fs_oauth_state_"));
+  assert.equal(stateCookieEntries.length, 1, "top-level start must set one state cookie");
+  assert.equal(stateCookieEntries[0][1], options.state, "the state cookie value must match the flow state");
+  assert.equal(navigationCookies.values.fs_oauth_state, undefined, "a fixed shared state cookie name must not be used");
   assert.equal(new URL(navigationStart.response.headers.get("location")).searchParams.get("state"), options.state);
   const navigationFlow = { cookies: navigationCookies, state: options.state, nonce: options.nonce };
   const navigationResult = await callback(navigationFlow, {
