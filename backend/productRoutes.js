@@ -8,6 +8,7 @@ const images = require("./productImageStorage");
 const config = require("./config");
 const { createUploadRateLimiter } = require("./uploadLimits");
 const { normalizeProductSearchText } = require("./productSearch");
+const { parsePublicListingQuery, parseMineListingQuery, parsePositiveId, listingEnvelope } = require("./productDiscoveryQuery");
 const { effectiveAttributeSchema, getPublicCategories } = require("./adminCategoryRoutes");
 const { validateAttributeValues, parseJson } = require("./catalogueSchema");
 const { PUBLIC_PRODUCT_PREDICATE } = require("./productVisibility");
@@ -169,15 +170,16 @@ function createProductRouter({ db, auth }) {
     catch { return res.status(500).json({ error: "Unable to load categories" }); }
   });
   router.get("/", async (req, res) => {
-    const limitRaw = req.query.limit === undefined ? 24 : Number(req.query.limit), offset = req.query.offset === undefined ? 0 : Number(req.query.offset);
-    if (!Number.isInteger(limitRaw) || limitRaw < 1 || !Number.isInteger(offset) || offset < 0 || offset > 100000) return res.status(400).json({ error: "Invalid pagination" });
-    const limit = Math.min(100, limitRaw), where = [PUBLIC_PRODUCT_PREDICATE], params = [];
-    const q = typeof req.query.q === "string" ? req.query.q.trim().slice(0, 100).toLocaleLowerCase() : "";
-    if (q) { where.push("(instr(lower(p.name),?)>0 OR instr(lower(p.description),?)>0 OR instr(lower(COALESCE(c.name,'')),?)>0)"); params.push(q,q,q); }
-    let categoryId = null;
-    if (req.query.category !== undefined && req.query.category !== "") {
-      categoryId = Number(req.query.category);
-      if (!Number.isSafeInteger(categoryId) || categoryId < 1) return res.status(400).json({ error: "Invalid category filter" });
+    const parsed = parsePublicListingQuery(req.query);
+    if (parsed.error) return res.status(400).json({ error: parsed.error });
+    const { categoryId, minPrice, maxPrice, sort, order, farmer, attributeFilters, limit, offset } = parsed;
+    const q = parsed.q;
+    const where = [PUBLIC_PRODUCT_PREDICATE], params = [];
+    const appliedFilters = {};
+
+    if (q) { appliedFilters.q = q; where.push("(instr(COALESCE(p.normalized_name,''),?)>0 OR instr(lower(COALESCE(p.description,'')),?)>0 OR instr(COALESCE(c.normalized_name,''),?)>0)"); params.push(q,q,q); }
+    if (categoryId !== null) {
+      appliedFilters.category = categoryId;
       where.push(`p.category_id IN (
         WITH RECURSIVE descendants(id) AS (
           SELECT id FROM product_categories WHERE id=? AND active=1
@@ -186,17 +188,15 @@ function createProductRouter({ db, auth }) {
       )`);
       params.push(categoryId);
     }
-    for (const [key, op] of [["minPrice", ">="], ["maxPrice", "<="]]) if (req.query[key] !== undefined) { const v=Number(req.query[key]); if (!Number.isFinite(v)||v<0||v>10000000) return res.status(400).json({error:"Invalid price filter"}); where.push(`p.price_minor ${op} ?`); params.push(Math.round(v*100)); }
-    if(req.query.minPrice!==undefined&&req.query.maxPrice!==undefined&&Number(req.query.minPrice)>Number(req.query.maxPrice))return res.status(400).json({error:"Minimum price cannot exceed maximum price"});
-    if (req.query.availability !== undefined && req.query.availability !== "available") return res.status(400).json({error:"Only available products are listed in the marketplace"});
-    if(req.query.sort!==undefined&&! ["price_asc","price_desc","name","newest"].includes(req.query.sort))return res.status(400).json({error:"Invalid sort option"});
-    if (req.query.farmer !== undefined) {
-      if (typeof req.query.farmer !== "string" || req.query.farmer.trim().length < 1 || req.query.farmer.length > 80) return res.status(400).json({ error: "Invalid farmer filter" });
+    if (minPrice) { appliedFilters.minPrice = minPrice.value; where.push("p.price_minor >= ?"); params.push(minPrice.minor); }
+    if (maxPrice) { appliedFilters.maxPrice = maxPrice.value; where.push("p.price_minor <= ?"); params.push(maxPrice.minor); }
+    if (req.query.availability === "available") appliedFilters.availability = "available";
+    if (farmer) {
+      appliedFilters.farmer = farmer;
       where.push("instr(lower(COALESCE(NULLIF(a.farm_name,''),u.name,'')),?)>0");
-      params.push(req.query.farmer.trim().toLocaleLowerCase());
+      params.push(farmer);
     }
-    const attributeFilters = Object.keys(req.query).filter((key) => key.startsWith("attr_"));
-    if (attributeFilters.length > 8 || (attributeFilters.length && categoryId === null)) return res.status(400).json({ error: "Choose a category before filtering by its attributes" });
+    const appliedAttributes = {};
     if (attributeFilters.length) {
       const schema = await effectiveAttributeSchema(db, categoryId);
       for (const parameter of attributeFilters) {
@@ -207,6 +207,7 @@ function createProductRouter({ db, auth }) {
         const checked = validateAttributeValues({ [key]: definition.type === "multiselect" ? [...new Set(value.split(",").filter(Boolean))] : definition.type === "number" ? Number(value) : definition.type === "boolean" ? value === "true" ? true : value === "false" ? false : value : value }, [definition], { requireAll: false });
         if (checked.error) return res.status(400).json({ error: checked.error });
         const normalized = checked.value[key];
+        appliedAttributes[key] = normalized;
         if (definition.type === "multiselect") {
           if (!normalized.length) return res.status(400).json({ error: "Select at least one valid category attribute value" });
           where.push(`EXISTS (SELECT 1 FROM json_each(p.attributes_json, ?) AS attribute_value WHERE attribute_value.value IN (${normalized.map(() => "?").join(",")}))`);
@@ -217,10 +218,12 @@ function createProductRouter({ db, auth }) {
         }
       }
     }
-    const order = ({price_asc:"p.price_minor ASC,p.id DESC",price_desc:"p.price_minor DESC,p.id DESC",name:"p.name COLLATE NOCASE ASC,p.id DESC",newest:"p.id DESC"})[req.query.sort] || "p.id DESC";
     const joins = `FROM products p LEFT JOIN product_categories c ON c.id=p.category_id LEFT JOIN users u ON u.id=p.owner_user_id LEFT JOIN farmer_applications a ON a.user_id=u.id LEFT JOIN product_images im ON im.id=p.primary_image_id AND im.product_id=p.id AND ${publicProductImagePredicate("im")} LEFT JOIN demo_image_attributions dia ON dia.product_image_id=im.id AND dia.product_id=im.product_id LEFT JOIN provider_images pi ON pi.id=p.primary_external_image_id AND pi.product_id=p.id`;
-    const base = `${joins} WHERE ${where.join(" AND ")}`;
-    try { const total=(await get(db,`SELECT COUNT(*) AS total ${base}`,params)).total; const rows=await all(db,`SELECT p.*,c.name AS category_name,im.storage_key AS primary_storage_key,
+    const countJoins = `FROM products p LEFT JOIN product_categories c ON c.id=p.category_id LEFT JOIN users u ON u.id=p.owner_user_id LEFT JOIN farmer_applications a ON a.user_id=u.id`;
+    const whereSql = where.join(" AND ");
+    const base = `${joins} WHERE ${whereSql}`;
+    const countBase = `${countJoins} WHERE ${whereSql}`;
+    try { const total=(await get(db,`SELECT COUNT(*) AS total ${countBase}`,params)).total; const rows=await all(db,`SELECT p.*,c.name AS category_name,im.storage_key AS primary_storage_key,
       im.source_type AS primary_image_source_type,im.rights_status AS primary_image_rights_status,
       im.rights_attribution_text AS primary_image_attribution_text,im.rights_attribution_url AS primary_image_attribution_url,
       im.rights_license_name AS primary_image_license_name,im.rights_license_url AS primary_image_license_url,
@@ -230,8 +233,39 @@ function createProductRouter({ db, auth }) {
       pi.image_url AS primary_external_image_url,pi.provider AS primary_external_provider,pi.source_url AS primary_external_source_url,pi.creator AS primary_external_creator,
       pi.attribution_text AS primary_external_attribution_text,pi.attribution_url AS primary_external_attribution_url,
       pi.license_name AS primary_external_license_name,pi.license_url AS primary_external_license_url,
-      CASE WHEN p.owner_user_id IS NULL THEN NULL ELSE COALESCE(NULLIF(a.farm_name,''),u.name) END AS farmer_name,a.public_id AS farmer_public_id,a.city_village AS farmer_city,a.district AS farmer_district,a.state AS farmer_state,u.is_demo AS farmer_is_demo,p.catalogue_product_id ${base} ORDER BY ${order} LIMIT ? OFFSET ?`, [...params,limit,offset]); const products=rows.map(makePublicProduct); if(Object.keys(req.query).length===0)return res.json(products); return res.json({products,total,limit,offset}); }
+      CASE WHEN p.owner_user_id IS NULL THEN NULL ELSE COALESCE(NULLIF(a.farm_name,''),u.name) END AS farmer_name,a.public_id AS farmer_public_id,a.city_village AS farmer_city,a.district AS farmer_district,a.state AS farmer_state,u.is_demo AS farmer_is_demo,p.catalogue_product_id ${base} ORDER BY ${order} LIMIT ? OFFSET ?`, [...params,limit,offset]); const products=rows.map(makePublicProduct); return res.json(listingEnvelope({ products, total, limit, offset, filters: { ...appliedFilters, ...(Object.keys(appliedAttributes).length ? { attributes: appliedAttributes } : {}) }, sort })); }
     catch { return res.status(500).json({ error: "Unable to load products" }); }
+  });
+  router.get("/:id/related", async (req,res)=>{
+    const parsedId=parsePositiveId(req.params.id,"product ID");
+    if(parsedId.error)return res.status(400).json({error:"Invalid product ID"});
+    if(Object.keys(req.query).some(key=>key!=="limit"))return res.status(400).json({error:"Unsupported related product parameter"});
+    let limit=4;
+    if(req.query.limit!==undefined){if(typeof req.query.limit!=="string"||!/^\d+$/.test(req.query.limit))return res.status(400).json({error:"Invalid pagination"});limit=Number(req.query.limit);if(!Number.isSafeInteger(limit)||limit<1||limit>12)return res.status(400).json({error:"Invalid pagination"});}
+    try{
+      const current=await get(db,`SELECT p.id,p.category_id,p.owner_user_id FROM products p LEFT JOIN users u ON u.id=p.owner_user_id LEFT JOIN farmer_applications a ON a.user_id=u.id WHERE p.id=? AND ${PUBLIC_PRODUCT_PREDICATE}`,[parsedId.value]);
+      if(!current)return res.status(404).json({error:"Product not found"});
+      const rows=await all(db,`SELECT p.*,c.name AS category_name,im.storage_key AS primary_storage_key,
+        im.source_type AS primary_image_source_type,im.rights_status AS primary_image_rights_status,
+        im.rights_attribution_text AS primary_image_attribution_text,im.rights_attribution_url AS primary_image_attribution_url,
+        im.rights_license_name AS primary_image_license_name,im.rights_license_url AS primary_image_license_url,
+        dia.provider AS primary_demo_provider,dia.creator AS primary_demo_creator,dia.attribution_text AS primary_demo_attribution_text,
+        dia.source_url AS primary_demo_source_url,dia.license AS primary_demo_license,dia.license_version AS primary_demo_license_version,
+        dia.license_url AS primary_demo_license_url,
+        pi.image_url AS primary_external_image_url,pi.provider AS primary_external_provider,pi.source_url AS primary_external_source_url,pi.creator AS primary_external_creator,
+        pi.attribution_text AS primary_external_attribution_text,pi.attribution_url AS primary_external_attribution_url,
+        pi.license_name AS primary_external_license_name,pi.license_url AS primary_external_license_url,
+        CASE WHEN p.owner_user_id IS NULL THEN NULL ELSE COALESCE(NULLIF(a.farm_name,''),u.name) END AS farmer_name,a.public_id AS farmer_public_id,a.city_village AS farmer_city,a.district AS farmer_district,a.state AS farmer_state,u.is_demo AS farmer_is_demo,p.catalogue_product_id
+        FROM products p LEFT JOIN product_categories c ON c.id=p.category_id LEFT JOIN users u ON u.id=p.owner_user_id LEFT JOIN farmer_applications a ON a.user_id=u.id LEFT JOIN product_images im ON im.id=p.primary_image_id AND im.product_id=p.id AND ${publicProductImagePredicate("im")} LEFT JOIN demo_image_attributions dia ON dia.product_image_id=im.id AND dia.product_id=im.product_id LEFT JOIN provider_images pi ON pi.id=p.primary_external_image_id AND pi.product_id=p.id
+        WHERE ${PUBLIC_PRODUCT_PREDICATE} AND p.id<>? AND p.category_id IN (
+          WITH RECURSIVE related_categories(id) AS (
+            SELECT id FROM product_categories WHERE id=? AND active=1
+            UNION SELECT child.id FROM product_categories child JOIN related_categories rc ON child.parent_id=rc.id WHERE child.active=1
+          ) SELECT id FROM related_categories
+        )
+        ORDER BY CASE WHEN p.owner_user_id IS NOT NULL AND p.owner_user_id=? THEN 0 ELSE 1 END, CASE WHEN p.category_id=? THEN 0 ELSE 1 END, p.id DESC LIMIT ?`,[parsedId.value,current.category_id,current.owner_user_id,current.category_id,limit]);
+      return res.json({products:rows.map(makePublicProduct),limit});
+    }catch{return res.status(500).json({error:"Unable to load related products"});}
   });
   router.get("/:id", async (req,res,next)=>{if(req.params.id==="mine")return next();const id=Number(req.params.id);if(!Number.isSafeInteger(id)||id<1)return res.status(400).json({error:"Invalid product ID"});try{const row=await get(db,`SELECT p.*,c.name AS category_name,im.storage_key AS primary_storage_key,im.source_type AS primary_image_source_type,im.rights_status AS primary_image_rights_status,im.rights_attribution_text AS primary_image_attribution_text,im.rights_attribution_url AS primary_image_attribution_url,im.rights_license_name AS primary_image_license_name,im.rights_license_url AS primary_image_license_url,dia.provider AS primary_demo_provider,dia.creator AS primary_demo_creator,dia.attribution_text AS primary_demo_attribution_text,dia.source_url AS primary_demo_source_url,dia.license AS primary_demo_license,dia.license_version AS primary_demo_license_version,dia.license_url AS primary_demo_license_url,pi.image_url AS primary_external_image_url,pi.provider AS primary_external_provider,pi.source_url AS primary_external_source_url,pi.creator AS primary_external_creator,pi.attribution_text AS primary_external_attribution_text,pi.attribution_url AS primary_external_attribution_url,pi.license_name AS primary_external_license_name,pi.license_url AS primary_external_license_url,CASE WHEN p.owner_user_id IS NULL THEN NULL ELSE COALESCE(NULLIF(a.farm_name,''),u.name) END AS farmer_name,a.public_id AS farmer_public_id,a.city_village AS farmer_city,a.district AS farmer_district,a.state AS farmer_state,u.is_demo AS farmer_is_demo,p.catalogue_product_id FROM products p LEFT JOIN product_categories c ON c.id=p.category_id LEFT JOIN product_images im ON im.id=p.primary_image_id AND im.product_id=p.id AND ${publicProductImagePredicate("im")} LEFT JOIN demo_image_attributions dia ON dia.product_image_id=im.id AND dia.product_id=im.product_id LEFT JOIN provider_images pi ON pi.id=p.primary_external_image_id AND pi.product_id=p.id LEFT JOIN users u ON u.id=p.owner_user_id LEFT JOIN farmer_applications a ON a.user_id=u.id WHERE p.id=? AND ${PUBLIC_PRODUCT_PREDICATE}`,[id]);if(!row)return res.status(404).json({error:"Product not found"});const uploads=await all(db,`SELECT product_images.id,'upload' AS source_type,product_images.storage_key,product_images.mime_type,product_images.file_size,product_images.sort_order,product_images.rights_status,product_images.rights_attribution_text,product_images.rights_attribution_url,product_images.rights_license_name,product_images.rights_license_url,dia.provider AS provider,dia.provider_asset_id AS provider_asset_id,dia.creator AS creator,COALESCE(dia.attribution_text,product_images.rights_attribution_text) AS attribution_text,COALESCE(dia.source_url,product_images.rights_attribution_url) AS source_url,CASE WHEN dia.license='by' THEN 'CC BY '||dia.license_version WHEN dia.license='by-sa' THEN 'CC BY-SA '||dia.license_version WHEN dia.license='cc0' THEN 'CC0 '||dia.license_version WHEN dia.license='pdm' THEN 'Public Domain Mark '||dia.license_version ELSE product_images.rights_license_name END AS license_name,COALESCE(dia.license_url,product_images.rights_license_url) AS license_url,CASE WHEN dia.id IS NOT NULL THEN 1 ELSE 0 END AS demo_attribution_verified,CASE WHEN product_images.id=? THEN 1 ELSE 0 END AS is_primary FROM product_images LEFT JOIN demo_image_attributions dia ON dia.product_image_id=product_images.id AND dia.product_id=product_images.product_id WHERE product_images.product_id=? AND ${publicProductImagePredicate("product_images")} AND (product_images.id=? OR NOT EXISTS (SELECT 1 FROM image_rights_events e WHERE e.product_image_id=product_images.id AND COALESCE(json_extract(e.after_json,'$.superseded'),0)=1)) ORDER BY product_images.sort_order,product_images.id`,[row.primary_image_id,id,row.primary_image_id]);const providerImages=await all(db,"SELECT id,'provider' AS source_type,image_url,provider,provider_asset_id,source_url,creator,attribution_text,attribution_url,license_name,license_url,sort_order,CASE WHEN id=? THEN 1 ELSE 0 END AS is_primary FROM provider_images WHERE product_id=? ORDER BY sort_order,id",[row.primary_external_image_id,id]);return res.json({product:{...makePublicProduct(row),category_attribute_schema:await effectiveAttributeSchema(db,row.category_id),images:[...uploads,...providerImages].sort((a,b)=>a.sort_order-b.sort_order||a.id-b.id)}});}catch{return res.status(500).json({error:"Unable to load product"});}});
 
@@ -246,10 +280,22 @@ function createProductRouter({ db, auth }) {
   const productWriteLimit = createWriteLimiter({ name: "product write", max: config.productWriteRateLimitMax, windowMs: config.productWriteRateLimitWindowMs, maxBuckets: config.rateLimitMaxBuckets });
   router.use(async (req,res,next) => { try { if (!await farmerEligible(db,req.user.id)) return res.status(403).json({error:"An active approved farmer account is required"}); return next(); } catch { return res.status(500).json({error:"Unable to verify farmer access"}); } });
   router.get("/mine", async (req,res) => {
-    const rawLimit=req.query.limit===undefined?25:Number(req.query.limit),offset=req.query.offset===undefined?0:Number(req.query.offset);
-    if(!Number.isInteger(rawLimit)||rawLimit<1||!Number.isInteger(offset)||offset<0||offset>100000)return res.status(400).json({error:"Invalid pagination"});
-    const limit=Math.min(100,rawLimit);
-    try { const total=(await get(db,"SELECT COUNT(*) AS total FROM products WHERE owner_user_id=? AND archived_at IS NULL",[req.user.id])).total;const rows=await all(db,`SELECT p.*,c.name AS category_name,im.storage_key AS primary_storage_key,im.source_type AS primary_image_source_type,im.rights_status AS primary_image_rights_status,im.rights_attribution_text AS primary_image_attribution_text,im.rights_attribution_url AS primary_image_attribution_url,im.rights_license_name AS primary_image_license_name,im.rights_license_url AS primary_image_license_url,pi.image_url AS primary_external_image_url,pi.provider AS primary_external_provider,pi.source_url AS primary_external_source_url,pi.creator AS primary_external_creator,pi.attribution_text AS primary_external_attribution_text,pi.attribution_url AS primary_external_attribution_url,pi.license_name AS primary_external_license_name,pi.license_url AS primary_external_license_url,COALESCE(NULLIF(a.farm_name,''),u.name) AS farmer_name FROM products p LEFT JOIN product_categories c ON c.id=p.category_id LEFT JOIN product_images im ON im.id=p.primary_image_id AND im.product_id=p.id AND im.rights_status<>'rejected' LEFT JOIN provider_images pi ON pi.id=p.primary_external_image_id AND pi.product_id=p.id LEFT JOIN users u ON u.id=p.owner_user_id LEFT JOIN farmer_applications a ON a.user_id=u.id WHERE p.owner_user_id=? AND p.archived_at IS NULL ORDER BY p.updated_at DESC,p.id DESC LIMIT ? OFFSET ?`,[req.user.id,limit,offset]);const summary=await get(db,`SELECT COUNT(*) AS total,SUM(CASE WHEN approval_status='approved' THEN 1 ELSE 0 END) AS approved,SUM(CASE WHEN approval_status='pending' THEN 1 ELSE 0 END) AS pending,SUM(CASE WHEN approval_status='rejected' THEN 1 ELSE 0 END) AS rejected,SUM(CASE WHEN available=0 THEN 1 ELSE 0 END) AS unavailable FROM products WHERE owner_user_id=? AND archived_at IS NULL`,[req.user.id]);return res.json({products:rows.map(row=>({...makeProduct(row),approval_status:row.approval_status,moderation_reason:row.moderation_reason,harvest_date:row.harvest_date,updated_at:row.updated_at})),total,limit,offset,summary:Object.fromEntries(Object.entries(summary).map(([key,value])=>[key,Number(value||0)]))}); }
+    const parsed=parseMineListingQuery(req.query);
+    if(parsed.error)return res.status(400).json({error:parsed.error});
+    const {q,categoryId,status,availability,limit,offset}=parsed;
+    const where=["p.owner_user_id=?","p.archived_at IS NULL"],params=[req.user.id];
+    if(q){where.push("(instr(COALESCE(p.normalized_name,''),?)>0 OR instr(lower(COALESCE(p.description,'')),?)>0)");params.push(q,q);}
+    if(categoryId!==null){where.push(`p.category_id IN (
+      WITH RECURSIVE mine_descendants(id) AS (
+        SELECT id FROM product_categories WHERE id=? AND active=1
+          UNION SELECT child.id FROM product_categories child JOIN mine_descendants d ON child.parent_id=d.id WHERE child.active=1
+      ) SELECT id FROM mine_descendants
+    )`);params.push(categoryId);}
+    if(status){where.push("p.approval_status=?");params.push(status);}
+    if(availability==="available")where.push("p.available=1");
+    else if(availability==="unavailable")where.push("p.available=0");
+    const whereSql=where.join(" AND ");
+    try { const total=(await get(db,`SELECT COUNT(*) AS total FROM products p WHERE ${whereSql}`,params)).total;const rows=await all(db,`SELECT p.*,c.name AS category_name,im.storage_key AS primary_storage_key,im.source_type AS primary_image_source_type,im.rights_status AS primary_image_rights_status,im.rights_attribution_text AS primary_image_attribution_text,im.rights_attribution_url AS primary_image_attribution_url,im.rights_license_name AS primary_image_license_name,im.rights_license_url AS primary_image_license_url,pi.image_url AS primary_external_image_url,pi.provider AS primary_external_provider,pi.source_url AS primary_external_source_url,pi.creator AS primary_external_creator,pi.attribution_text AS primary_external_attribution_text,pi.attribution_url AS primary_external_attribution_url,pi.license_name AS primary_external_license_name,pi.license_url AS primary_external_license_url,COALESCE(NULLIF(a.farm_name,''),u.name) AS farmer_name FROM products p LEFT JOIN product_categories c ON c.id=p.category_id LEFT JOIN product_images im ON im.id=p.primary_image_id AND im.product_id=p.id AND im.rights_status<>'rejected' LEFT JOIN provider_images pi ON pi.id=p.primary_external_image_id AND pi.product_id=p.id LEFT JOIN users u ON u.id=p.owner_user_id LEFT JOIN farmer_applications a ON a.user_id=u.id WHERE ${whereSql} ORDER BY p.updated_at DESC,p.id DESC LIMIT ? OFFSET ?`,[...params,limit,offset]);const summary=await get(db,`SELECT COUNT(*) AS total,SUM(CASE WHEN approval_status='approved' THEN 1 ELSE 0 END) AS approved,SUM(CASE WHEN approval_status='pending' THEN 1 ELSE 0 END) AS pending,SUM(CASE WHEN approval_status='rejected' THEN 1 ELSE 0 END) AS rejected,SUM(CASE WHEN available=0 THEN 1 ELSE 0 END) AS unavailable FROM products WHERE owner_user_id=? AND archived_at IS NULL`,[req.user.id]);const products=rows.map(row=>({...makeProduct(row),approval_status:row.approval_status,moderation_reason:row.moderation_reason,harvest_date:row.harvest_date,updated_at:row.updated_at}));return res.json({...listingEnvelope({products,total,limit,offset,filters:{...(q?{q}:{}),...(categoryId!==null?{category:categoryId}:{}),...(status?{status}:{}),...(availability?{availability}:{})}}),summary:Object.fromEntries(Object.entries(summary).map(([key,value])=>[key,Number(value||0)]))}); }
     catch { return res.status(500).json({error:"Unable to load your products"}); }
   });
   router.post("/farmer", productWriteLimit, async (req,res) => {

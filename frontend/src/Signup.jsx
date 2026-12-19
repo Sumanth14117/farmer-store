@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Link, useNavigate } from "react-router-dom";
+import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { getGoogleStatus, signupUser, startGoogleLogin } from "./api";
 import { useAuth } from "./useAuth";
 import { googleStatusFromError, googleStatusFromResult, googleStatusHelp, googleStatusLabel, isBrowserOnline } from "./googleStatusModel.js";
@@ -7,6 +7,7 @@ import ThemeSelector from "./ThemeSelector";
 import OtpForm from "./components/OtpForm";
 import AuthExperience, { GoogleMark } from "./AuthExperience";
 import AuthPasswordField from "./AuthPasswordField";
+import { forgetReturnTo, rememberReturnTo, safeReturnTo } from "./returnTo";
 import "./Signup.css";
 
 export default function Signup() {
@@ -19,7 +20,9 @@ export default function Signup() {
   const [googleStatus, setGoogleStatus] = useState("checking");
   const [otp, setOtp] = useState(null);
   const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
   const { login } = useAuth();
+  const returnTo = safeReturnTo(searchParams.get("returnTo"));
 
   useEffect(() => {
     let active = true;
@@ -38,20 +41,27 @@ export default function Signup() {
 
   async function submit(event) {
     event.preventDefault();
+    if (busy) return;
     setMessage("");
+    const trimmedName = name.trim();
+    const trimmedEmail = email.trim();
+    if (trimmedName.length < 2 || trimmedName.length > 100) { setMessage("Enter your full name (2–100 characters)."); return; }
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmedEmail)) { setMessage("Enter a valid email address."); return; }
+    if (password.length < 15) { setMessage("Use at least 15 characters for your password."); return; }
     if (password !== confirm) {
       setMessage("Passwords do not match");
       return;
     }
     setBusy(true);
     try {
-      const result = await signupUser({ name, email, password });
+      const result = await signupUser({ name: trimmedName, email: trimmedEmail, password });
       if (result?.accessToken && result?.user) {
+        forgetReturnTo();
         login(result.accessToken, result.user);
-        navigate("/store", { replace: true });
+        navigate(returnTo, { replace: true });
       } else if (result?.otpRequired) {
         setOtp({
-          email: result.email || email,
+          email: result.email || trimmedEmail,
           expiresAt: result.expiresAt || new Date(Date.now() + (Number(result.expiresInSeconds) || 600) * 1000).toISOString(),
           resendAfterSeconds: result.resendAfterSeconds,
         });
@@ -66,11 +76,14 @@ export default function Signup() {
   }
 
   async function googleSignup() {
+    if (busy) return;
     setBusy(true);
     setMessage("");
+    rememberReturnTo(returnTo);
     try {
       await startGoogleLogin();
     } catch (error) {
+      forgetReturnTo();
       setMessage(error.message || "Google sign-in is unavailable");
       setBusy(false);
     }
@@ -78,11 +91,14 @@ export default function Signup() {
 
   function verified(result) {
     if (result?.accessToken && result?.user) {
+      forgetReturnTo();
       login(result.accessToken, result.user);
-      navigate("/store", { replace: true });
+      navigate(returnTo, { replace: true });
       return;
     }
-    navigate("/login", { replace: true, state: { message: "Email verified. Sign in to continue." } });
+    forgetReturnTo();
+    const loginPath = returnTo !== "/store" ? `/login?returnTo=${encodeURIComponent(returnTo)}` : "/login";
+    navigate(loginPath, { replace: true, state: { message: "Email verified. Sign in to continue." } });
   }
 
   return (
@@ -97,10 +113,11 @@ export default function Signup() {
           onBack={() => { setOtp(null); setMessage(""); }}
         />
       ) : (
-        <form className="auth-card" onSubmit={submit}>
+        <form className="auth-card" onSubmit={submit} noValidate>
           <p className="auth-kicker">A seat at the table</p>
           <h1>Create your account</h1>
           <p className="subtitle">A better connection to the farms and growers around you.</p>
+          {returnTo !== "/store" && <p className="auth-google-help" role="status">Create an account to continue to {returnTo}.</p>}
           <div className="auth-form-fields">
             <label htmlFor="signup-name">Full name
               <input id="signup-name" value={name} autoComplete="name" onChange={(event) => setName(event.target.value)} required minLength={2} maxLength={100} />
@@ -120,7 +137,7 @@ export default function Signup() {
             <GoogleMark />{googleStatusLabel(googleStatus)}
           </button>
           {googleStatusHelp(googleStatus) && <p className="auth-google-help" role="status">{googleStatusHelp(googleStatus)}</p>}
-          <p className="switch">Already registered? <Link to="/login">Sign in</Link></p>
+          <p className="switch">Already registered? <Link to={returnTo !== "/store" ? `/login?returnTo=${encodeURIComponent(returnTo)}` : "/login"}>Sign in</Link></p>
         </form>
       )}
     </AuthExperience>

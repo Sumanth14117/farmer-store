@@ -113,7 +113,7 @@ test("auth, authorization, product, checkout, ownership, and review API integrat
   productId = fixture.lastID;
   assert.equal((await request("/admin/stats", { token: adminToken })).response.status, 200);
   const catalogue = await request("/products");
-  assert.ok(catalogue.data.some((product) => product.id === productId));
+  assert.ok(catalogue.data.products.some((product) => product.id === productId));
   assert.equal((await request("/products/invalid")).response.status, 400);
 
   const missingAddress = await request("/orders", { method: "POST", token: userToken, body: { items: [{ productId, quantity: 1 }] } });

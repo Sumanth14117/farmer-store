@@ -2,6 +2,7 @@ const crypto = require("node:crypto");
 const path = require("node:path");
 const sqlite3 = require("sqlite3").verbose();
 const { normalizeProductSearchText } = require("./productSearch");
+const { DISCOVERY_INDEX_STATEMENTS } = require("./productDiscoveryQuery");
 const {
   CATEGORY_ATTRIBUTE_SCHEMAS,
   CATEGORY_SEEDS,
@@ -2626,6 +2627,13 @@ async function migrateDatabase(db) {
       await run(db, `CREATE INDEX IF NOT EXISTS idx_delivery_exception_events_cycle
         ON order_delivery_exception_events(exception_id,lifecycle_cycle,id)`);
       await run(db, "INSERT INTO schema_migrations(version,name) VALUES(45,'delivery-exception-lifecycle-cycles')");
+    }
+
+    if (!versions.has(46)) {
+      // Product discovery listing order indexes. Justified by isolated 12k-row query-plan
+      // checks; rollback statements live in productDiscoveryQuery.DISCOVERY_INDEX_ROLLBACK.
+      for (const statement of DISCOVERY_INDEX_STATEMENTS) await run(db, statement);
+      await run(db, "INSERT INTO schema_migrations(version,name) VALUES(46,'product-discovery-listing-indexes')");
     }
 
     await run(db, "COMMIT");

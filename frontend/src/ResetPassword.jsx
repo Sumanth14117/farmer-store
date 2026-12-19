@@ -28,6 +28,8 @@ export default function ResetPassword() {
 
   async function submit(e) {
     e.preventDefault();
+    if (password.length < 15) { setError("Use at least 15 characters for your new password."); return; }
+    if (password.length > 128) { setError("Use 128 characters or fewer for your new password."); return; }
     setLoading(true); setError("");
     try {
       await apiRequest("/auth/reset-password", { method: "POST", body: JSON.stringify({ token, newPassword: password }) });
@@ -54,7 +56,7 @@ export default function ResetPassword() {
   return (
     <AuthExperience variant="login">
       <ThemeSelector className="theme-control--auth" />
-      <form className="auth-card" onSubmit={submit}>
+      <form className="auth-card" onSubmit={submit} noValidate>
         <p className="auth-kicker">Account recovery</p>
         <h1>Reset password</h1>
         <p className="subtitle">Choose a new password for your account.</p>

@@ -8,6 +8,8 @@ export const TRACKING_STATUS_LABELS = Object.freeze({
   in_transit: "In transit",
   out_for_delivery: "Out for delivery",
   delivered: "Delivered",
+  pickup_ready: "Ready for pickup",
+  pickup_collected: "Collected",
   fulfilled: "Fulfilled",
   cancelled: "Cancelled",
   expired: "Expired",
@@ -47,6 +49,45 @@ export const FULFILLMENT_NEXT_STATUSES = Object.freeze({
   out_for_delivery: ["delivered"],
 });
 
+export const PICKUP_FULFILLMENT_NEXT_STATUSES = Object.freeze({
+  confirmed: ["processing"],
+  processing: ["packed"],
+  packed: ["delivered"],
+});
+
+export function fulfillmentNextStatuses(status, method) {
+  const source = method === "pickup" ? PICKUP_FULFILLMENT_NEXT_STATUSES : FULFILLMENT_NEXT_STATUSES;
+  return source[status] || [];
+}
+
+// Pickup reuses the persisted fulfillment status values: packed = ready for
+// collection, delivered = collected. Labels are method-aware in the UI.
+export function fulfillmentStatusLabel(status, method) {
+  if (method === "pickup") {
+    if (status === "packed") return "Ready for pickup";
+    if (status === "delivered") return "Collected";
+    if (status === "processing") return "Preparing pickup";
+  }
+  return trackingStatusLabel(status);
+}
+
+export function fulfillmentActionLabel(nextStatus, method) {
+  if (method === "pickup") {
+    if (nextStatus === "processing") return "Mark preparing";
+    if (nextStatus === "packed") return "Mark ready for pickup";
+    if (nextStatus === "delivered") return "Confirm pickup collected";
+  }
+  if (nextStatus === "processing") return "Mark processing";
+  return `Mark ${trackingStatusLabel(nextStatus).toLowerCase()}`;
+}
+
+export function pickupCollectionEligible(fulfillment, order) {
+  return Boolean(fulfillment
+    && fulfillment.delivery?.method === "pickup"
+    && fulfillment.status === "packed"
+    && order?.paymentStatus === "paid");
+}
+
 
 const ETA_STATE_LABELS = Object.freeze({
   current: "Current approximate estimate",
@@ -83,7 +124,13 @@ export function etaStaleReasonLabel(reason) {
   return ETA_STALE_REASON_LABELS[reason] || "This window may no longer reflect current conditions.";
 }
 
-export function deliveryStatusExplanation(status) {
+export function deliveryStatusExplanation(status, method = null) {
+  if (method === "pickup") {
+    if (status === "delivered") return "The app records this pickup as collected. This is not independent proof of physical collection.";
+    if (status === "packed") return "The farmer marked this pickup order ready for collection.";
+    if (status === "processing") return "The farmer is preparing this pickup order.";
+    return "Pickup progress is reported in the app by the responsible farmer or customer.";
+  }
   if (status === "delivered") {
     return "The app records this fulfillment as delivered by the responsible farmer. This is not independent proof of physical receipt.";
   }
@@ -95,6 +142,16 @@ export function deliveryStatusExplanation(status) {
 
 export function trackingStatusLabel(status) {
   return TRACKING_STATUS_LABELS[status] || String(status || "Unknown").replaceAll("_", " ");
+}
+
+// Pickup orders use the same recorded fulfillment states as delivery. The browser
+// never adds a separate "ready for pickup" state that the backend does not record.
+export function pickupReadinessHint(status) {
+  if (status === "delivered") return "This pickup was marked as handed over and collected.";
+  if (status === "cancelled") return "This pickup fulfillment was cancelled.";
+  if (status === "rejected") return "This pickup fulfillment was not accepted by the farmer.";
+  if (status === "packed") return "This pickup order is ready for collection. Follow the pickup location and instructions below.";
+  return "Pickup progress follows the recorded fulfillment status above. Bring your order number and follow the pickup instructions below.";
 }
 
 const ATTENTION_STATUSES = new Set(["pending_payment", "pending", "requested", "under_review", "cancellation_requested", "refund_requested", "refund_processing", "partially_fulfilled"]);
@@ -120,24 +177,37 @@ const ORDER_PROGRESS = [
   { key: "dispatched", label: "On the way", rank: 5 },
   { key: "delivered", label: "Delivered", rank: 6 },
 ];
+const PICKUP_PROGRESS = [
+  { key: "placed", label: "Order placed", rank: 0 },
+  { key: "payment", label: "Payment confirmed", rank: 1 },
+  { key: "confirmed", label: "Confirmed", rank: 2 },
+  { key: "processing", label: "Preparing", rank: 3 },
+  { key: "packed", label: "Ready for pickup", rank: 4 },
+  { key: "delivered", label: "Collected", rank: 5 },
+];
 const STATUS_RANK = Object.freeze({
   confirmed: 2, processing: 3, packed: 4, dispatched: 5, in_transit: 5, out_for_delivery: 5,
   delivered: 6, fulfilled: 6, partially_fulfilled: 4,
 });
+const PICKUP_STATUS_RANK = Object.freeze({
+  confirmed: 2, processing: 3, packed: 4, delivered: 5, fulfilled: 5, partially_fulfilled: 4,
+});
 
 // Progress is derived only from the real order and payment status. An order that waits for
 // payment never shows fulfillment steps as started.
-export function orderProgressSteps(order, trackingStatus) {
+export function orderProgressSteps(order, trackingStatus, method = null) {
   const status = trackingStatus || order?.status || "";
   const paid = order?.paymentStatus === "paid";
+  const pickup = method === "pickup";
+  const steps = pickup ? PICKUP_PROGRESS : ORDER_PROGRESS;
   const terminal = ["cancelled", "rejected", "expired", "failed"].includes(status);
   const awaitingPayment = ["pending_payment", "pending"].includes(status);
-  if (terminal) return ORDER_PROGRESS.map(step => ({ ...step, state: step.key === "placed" ? "complete" : "upcoming" }));
+  if (terminal) return steps.map(step => ({ ...step, state: step.key === "placed" ? "complete" : "upcoming" }));
   if (awaitingPayment) {
-    return ORDER_PROGRESS.map(step => ({ ...step, state: step.key === "placed" ? "complete" : step.key === "payment" ? "current" : "upcoming" }));
+    return steps.map(step => ({ ...step, state: step.key === "placed" ? "complete" : step.key === "payment" ? "current" : "upcoming" }));
   }
-  const rank = STATUS_RANK[status] ?? (paid ? 2 : 1);
-  return ORDER_PROGRESS.map(step => {
+  const rank = (pickup ? PICKUP_STATUS_RANK : STATUS_RANK)[status] ?? (paid ? 2 : 1);
+  return steps.map(step => {
     let state = "upcoming";
     if (step.rank < rank) state = "complete";
     else if (step.rank === rank) state = "current";
@@ -147,7 +217,7 @@ export function orderProgressSteps(order, trackingStatus) {
 
 // What the customer should expect next. Wording stays truthful for the current
 // online-payment-later architecture: no payment, confirmation or shipment is invented.
-export function orderNextStep(order, trackingStatus) {
+export function orderNextStep(order, trackingStatus, method = null) {
   const status = trackingStatus || order?.status || "";
   if (status === "pending_payment" || status === "pending") {
     return {
@@ -155,6 +225,17 @@ export function orderNextStep(order, trackingStatus) {
       title: "Payment is pending",
       body: "Online payment is not available yet, so no money has been taken. Your order is saved with this order number. Check this page for updates.",
     };
+  }
+  if (method === "pickup") {
+    if (status === "confirmed") return { tone: "active", title: "Order confirmed", body: "The farmer has confirmed your pickup order and will start preparing it soon." };
+    if (status === "processing") return { tone: "active", title: "Being prepared", body: "The farmer is preparing your pickup order. Updates will appear here as the status changes." };
+    if (status === "packed") return { tone: "active", title: "Ready for pickup", body: "Your pickup order is ready for collection. Bring your order number and follow the pickup location and instructions below." };
+    if (["delivered", "fulfilled"].includes(status)) return { tone: "success", title: "Pickup collected", body: "This pickup order is marked as collected." };
+    if (status === "cancelled") return { tone: "danger", title: "Order cancelled", body: "This pickup order was cancelled. Check the payment details below for any refund status." };
+    if (status === "expired") return { tone: "danger", title: "Order expired", body: "This order expired before payment was confirmed." };
+    if (status === "rejected") return { tone: "danger", title: "Order not accepted", body: "This pickup order was not accepted. No further action is needed from you." };
+    if (status === "partially_fulfilled") return { tone: "attention", title: "Part of this order changed", body: "One or more pickup fulfillments were cancelled. The remaining items continue below." };
+    return { tone: "neutral", title: "Pickup updates", body: "Pickup updates will appear here as the status changes." };
   }
   if (status === "confirmed") return { tone: "active", title: "Order confirmed", body: "The farmer has confirmed your order and will start preparing it soon." };
   if (status === "processing") return { tone: "active", title: "Being prepared", body: "The farmer is preparing your order. Updates will appear here as the status changes." };

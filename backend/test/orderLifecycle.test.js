@@ -182,7 +182,7 @@ test("checkout reserves stock, prices server-side and rejects self-orders", asyn
   assert.equal(placed.data.order.canCancel, true);
   assert.match(placed.data.order.reservationExpiresAt, /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/);
   const publicList = await api.request("/products");
-  const publicProduct = publicList.data.find((item) => item.id === apples);
+  const publicProduct = publicList.data.products.find((item) => item.id === apples);
   assert.ok(publicProduct);
   for (const field of ["reserved_quantity", "on_hand_quantity", "auto_sold_out"]) assert.equal(Object.hasOwn(publicProduct, field), false);
   const publicDetail = await api.request(`/products/${apples}`);

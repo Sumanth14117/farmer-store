@@ -212,6 +212,10 @@ test("fresh database schema and existing backup migration are repeatable and pre
   const upgradeDb = createDatabase(upgradePath);
   await upgradeDb.ready;
   const productsBeforeUpgrade = (await get(upgradeDb, "SELECT COUNT(*) AS n FROM products")).n;
+  await run(upgradeDb, "DROP INDEX IF EXISTS idx_products_discovery_newest");
+  await run(upgradeDb, "DROP INDEX IF EXISTS idx_products_discovery_price");
+  await run(upgradeDb, "DROP INDEX IF EXISTS idx_products_discovery_name");
+  await run(upgradeDb, "DELETE FROM schema_migrations WHERE version = 46");
   await run(upgradeDb, "DELETE FROM schema_migrations WHERE version = 6");
   await run(upgradeDb, "DROP INDEX IF EXISTS idx_products_archived");
   await run(upgradeDb, "ALTER TABLE products DROP COLUMN archived_at");

@@ -87,7 +87,7 @@ test("WishlistPage exposes loading, error, retry and account-scoped state", asyn
   await act(async () => {
     retryButton().dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true }));
   });
-  await act(async () => { await Promise.resolve(); });
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
   assert.match(dom.window.document.body.textContent, /Your wishlist is empty/);
   assert.equal(retryButton(), undefined);
 

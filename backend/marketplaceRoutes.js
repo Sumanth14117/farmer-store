@@ -548,7 +548,7 @@ function createMarketplaceRouter({ db }) {
         WHERE ${PUBLIC_PRODUCT_PREDICATE} AND instr(COALESCE(p.normalized_name,''),?)>0
         ORDER BY CASE WHEN p.normalized_name=? THEN 0 ELSE 1 END,p.name COLLATE NOCASE,p.id LIMIT 5`, [query, query]);
       const categories = await all(db, `SELECT c.id,c.name FROM product_categories c
-        WHERE c.active=1 AND instr(lower(c.name),?)>0 AND EXISTS(SELECT 1 FROM products p
+        WHERE c.active=1 AND instr(COALESCE(c.normalized_name,''),?)>0 AND EXISTS(SELECT 1 FROM products p
           LEFT JOIN users u ON u.id=p.owner_user_id LEFT JOIN farmer_applications a ON a.user_id=u.id
           WHERE p.category_id=c.id AND ${PUBLIC_PRODUCT_PREDICATE})
         ORDER BY c.name COLLATE NOCASE,c.id LIMIT 5`, [query]);

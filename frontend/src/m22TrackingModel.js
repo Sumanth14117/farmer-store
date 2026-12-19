@@ -7,6 +7,10 @@ export const FULFILLMENT_SEQUENCE = Object.freeze([
   "confirmed", "processing", "packed", "dispatched", "in_transit", "out_for_delivery", "delivered",
 ]);
 
+export const PICKUP_FULFILLMENT_SEQUENCE = Object.freeze([
+  "confirmed", "processing", "packed", "delivered",
+]);
+
 export const TERMINAL_FULFILLMENT_STATES = Object.freeze(["delivered", "cancelled", "rejected"]);
 
 const EVENT_EXPLANATIONS = Object.freeze({
@@ -22,6 +26,8 @@ const EVENT_EXPLANATIONS = Object.freeze({
   in_transit: "The responsible farmer or administrator reported that delivery is in progress.",
   out_for_delivery: "The responsible farmer or administrator reported that delivery is out for delivery; no carrier confirmation is available.",
   delivered: "The responsible farmer marked this fulfillment as delivered; this is not independent proof of physical receipt.",
+  pickup_ready: "The farmer marked this pickup order ready for collection.",
+  pickup_collected: "This pickup order was marked as collected.",
   order_rejected: "A farmer could not fulfill this part. Review the refund status.",
   cancellation_requested: "A cancellation request was submitted and waits for a decision.",
   cancellation_approved: "The cancellation was approved. Stock is released.",
@@ -38,19 +44,22 @@ const EVENT_EXPLANATIONS = Object.freeze({
   delivery_eta_updated: "The approximate delivery window changed.",
   delivery_exception_opened: "A delivery exception was recorded.",
   delivery_exception_resolved: "The delivery exception was resolved.",
+  delivery_exception_reopened: "A resolved delivery exception was reopened.",
   fulfillment_assigned: "An administrator assigned this fulfillment to a farmer.",
+  fulfillment_reassigned: "The responsible farmer for this fulfillment changed.",
 });
 
 export function trackingEventExplanation(eventType) {
   return EVENT_EXPLANATIONS[eventType] || "An order update was recorded.";
 }
 
-export function fulfillmentStepState(status, step) {
+export function fulfillmentStepState(status, step, method = null) {
   if (status === "cancelled" || status === "rejected") {
     return step === "confirmed" ? "complete" : "skipped";
   }
-  const current = FULFILLMENT_SEQUENCE.indexOf(status);
-  const index = FULFILLMENT_SEQUENCE.indexOf(step);
+  const sequence = method === "pickup" ? PICKUP_FULFILLMENT_SEQUENCE : FULFILLMENT_SEQUENCE;
+  const current = sequence.indexOf(status);
+  const index = sequence.indexOf(step);
   if (current < 0 || index < 0) return "pending";
   if (index < current) return "complete";
   if (index === current) return "current";

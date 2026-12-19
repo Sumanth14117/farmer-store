@@ -12,9 +12,11 @@ export default function ForgotPassword() {
 
   async function submit(e) {
     e.preventDefault();
+    const trimmedEmail = email.trim();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmedEmail)) { setError("Enter a valid email address."); return; }
     setLoading(true); setError("");
     try {
-      await apiRequest("/auth/forgot-password", { method: "POST", body: JSON.stringify({ email }) });
+      await apiRequest("/auth/forgot-password", { method: "POST", body: JSON.stringify({ email: trimmedEmail }) });
       setDone(true);
     } catch (err) { setError(err.message || "Request failed."); }
     finally { setLoading(false); }
@@ -23,7 +25,7 @@ export default function ForgotPassword() {
   return (
     <AuthExperience variant="login">
       <ThemeSelector className="theme-control--auth" />
-      <form className="auth-card" onSubmit={submit}>
+      <form className="auth-card" onSubmit={submit} noValidate>
         <p className="auth-kicker">Account recovery</p>
         <h1>Forgot password</h1>
         <p className="subtitle">Enter your email address and we will send a reset link.</p>

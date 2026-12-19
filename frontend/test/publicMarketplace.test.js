@@ -43,12 +43,13 @@ test("Phase 5.1 guest Add to Cart requests authentication", () => {
 
 test("Phase 5.1 Login validates internal return destinations", () => {
   const src = source("Login.jsx");
+  const helper = source("returnTo.js");
   assert.match(src, /safeReturnTo/);
-  assert.match(src, /startsWith\("\/"\)/);
-  assert.match(src, /startsWith\("\/\/"\)/);
+  assert.match(helper, /startsWith\("\/"\)/);
+  assert.match(helper, /startsWith\("\/\/"\)/);
   assert.match(src, /returnTo/);
   // Default destination remains the marketplace.
-  assert.match(src, /return "\/store"/);
+  assert.match(helper, /fallback = "\/store"/);
 });
 
 test("Phase 5.1 AuthCallback honours a safe returnTo", () => {

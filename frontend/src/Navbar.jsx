@@ -5,6 +5,7 @@ import ThemeSelector from "./ThemeSelector";
 import AppearanceOptions from "./AppearanceOptions";
 import UiIcon from "./components/UiIcon.jsx";
 import { adminNavigationLinks, isAdminNavigationVisible } from "./adminNavigation.js";
+import { forgetReturnTo } from "./returnTo";
 import {
   initialNavigationMenu,
   navigationMenuAfterKey,
@@ -118,6 +119,7 @@ export default function Navbar({ cart }) {
     menuDispatch({ type: "close" });
     setAccountOpen(false);
     setMoreOpen(false);
+    forgetReturnTo();
     logout();
     navigate("/login", { replace: true });
   }
@@ -144,6 +146,7 @@ export default function Navbar({ cart }) {
   const moreDestinations = [];
   if (user?.role === "customer") moreDestinations.push("/orders");
   if (user) moreDestinations.push("/notifications", "/profile");
+  if (user?.role === "customer") moreDestinations.push("/account/addresses");
   if (user?.role === "customer") moreDestinations.push("/wishlist", "/recently-viewed", "/farmer-application");
   if (!unverified && user?.role === "farmer") moreDestinations.push("/farmer-application", "/farmer/products", "/farmer/orders", "/farmer/analytics");
   if (showAdminNavigation) moreDestinations.push(...adminNavigationLinks.map(link => link.to));
@@ -157,6 +160,10 @@ export default function Navbar({ cart }) {
         <Link className="brand" to="/" aria-label="Farmer Store home">
           <span className="brand-mark"><img src="/images/farmer-store-logo.webp" alt="" /></span>
           <span className="brand-name">Farmer Store</span>
+        </Link>
+        <Link className="nav-mobile-cart" to="/cart" aria-label={`Cart, ${cartCount} ${cartCount === 1 ? "item" : "items"}`} onClick={closeOnNavigate}>
+          <UiIcon name="cart" />
+          <span className="cart-count" aria-hidden="true">{cartCount}</span>
         </Link>
         <button
           ref={toggleRef}
@@ -200,6 +207,7 @@ export default function Navbar({ cart }) {
                   {user?.role === "customer" && <NavLink to="/orders" onClick={closeOnNavigate} className={navigationLinkClass}>My orders</NavLink>}
                   {user && <NavLink to="/notifications" onClick={closeOnNavigate} className={navigationLinkClass}>Notifications</NavLink>}
                   <NavLink to="/profile" onClick={closeOnNavigate} className={navigationLinkClass}>Profile</NavLink>
+                  {user?.role === "customer" && <NavLink to="/account/addresses" onClick={closeOnNavigate} className={navigationLinkClass}>Addresses</NavLink>}
                   {user?.role === "customer" && <>
                     <NavLink to="/wishlist" onClick={closeOnNavigate} className={navigationLinkClass}>Wishlist</NavLink>
                     <NavLink to="/recently-viewed" onClick={closeOnNavigate} className={navigationLinkClass}>Recently viewed</NavLink>
@@ -250,6 +258,7 @@ export default function Navbar({ cart }) {
                 {accountOpen && (
                   <div id="account-popover" className="nav-account-menu">
                     <NavLink to="/profile" onClick={closeOnNavigate} className="nav-account-item">Profile</NavLink>
+                    {user?.role === "customer" && <NavLink to="/account/addresses" onClick={closeOnNavigate} className="nav-account-item">Addresses</NavLink>}
                     <NavLink to="/account-security" onClick={closeOnNavigate} className="nav-account-item">Account security</NavLink>
                     <AppearanceOptions />
                     <button type="button" className="nav-account-item" onClick={handleLogout}>Sign out</button>

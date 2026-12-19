@@ -154,7 +154,7 @@ test("migration 44 adds the exception workflow and append-only audit without bre
     await db.closeAsync().catch(() => {});
     fs.rmSync(directory, { recursive: true, force: true });
   });
-  assert.equal((await get(db, "SELECT MAX(version) AS version FROM schema_migrations")).version, 45);
+  assert.equal((await get(db, "SELECT MAX(version) AS version FROM schema_migrations")).version, 46);
   const columns = new Set((await all(db, "PRAGMA table_info(order_delivery_exceptions)")).map((row) => row.name));
   assert.ok(columns.has("acknowledged_at"));
   assert.ok(columns.has("acknowledged_by_user_id"));

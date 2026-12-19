@@ -29,7 +29,7 @@ export default function CustomerHome({ user }) {
 
   useEffect(() => {
     let active = true;
-    getOrders()
+    getOrders({ limit: 1 })
       .then((data) => {
         if (!active) return;
         const orders = Array.isArray(data?.orders) ? data.orders : [];

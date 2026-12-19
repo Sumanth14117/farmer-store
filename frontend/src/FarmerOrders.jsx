@@ -3,16 +3,36 @@ import {
   acceptFarmerFulfillment,
   getFarmerOrders,
   rejectFarmerFulfillment,
+  reportFarmerDeliveryException,
   reviewFarmerCancellation,
   updateFarmerFulfillment,
   updateFarmerDeliveryEta,
 } from "./api";
 import { deliveryStatusExplanation, etaSourceLabel, etaStateLabel, etaStaleReasonLabel,
-  FULFILLMENT_NEXT_STATUSES, formatOrderTimestamp, trackingStatusLabel } from "./orderTrackingModel";
+  FULFILLMENT_NEXT_STATUSES, formatOrderTimestamp, fulfillmentActionLabel, fulfillmentNextStatuses,
+  fulfillmentStatusLabel, trackingStatusLabel } from "./orderTrackingModel";
 import FarmerDeliverySettings from "./FarmerDeliverySettings";
 
 function money(value) {
   return `₹${Number(value || 0).toFixed(2)}`;
+}
+
+function hoursSince(value) {
+  if (!value) return null;
+  const iso = String(value).includes("T") ? String(value) : `${String(value).replace(" ", "T")}Z`;
+  const time = Date.parse(iso);
+  return Number.isFinite(time) ? Math.max(0, Math.floor((Date.now() - time) / 3600000)) : null;
+}
+
+function pendingSummary(fulfillment, method) {
+  if (fulfillment.status === "confirmed" && !fulfillment.acceptedAt) return "Pending farmer acceptance";
+  if (fulfillment.status === "confirmed") return "Accepted — ready to start";
+  if (fulfillment.status === "processing") return method === "pickup" ? "Preparing pickup" : "Preparing order";
+  if (fulfillment.status === "packed") return method === "pickup" ? "Ready for pickup — waiting for collection" : "Packed — waiting for dispatch";
+  if (["dispatched", "in_transit", "out_for_delivery"].includes(fulfillment.status)) return "Out for delivery";
+  if (fulfillment.status === "delivered") return method === "pickup" ? "Collected" : "Delivery completed";
+  if (fulfillment.status === "cancelled" || fulfillment.status === "rejected") return "Closed";
+  return "";
 }
 
 export default function FarmerOrders() {
@@ -22,6 +42,7 @@ export default function FarmerOrders() {
   const [filters, setFilters] = useState({ status: "all", from: "", to: "" });
   const [applied, setApplied] = useState({ status: "all", from: "", to: "" });
   const [decisionReasons, setDecisionReasons] = useState({});
+  const [exceptionReasons, setExceptionReasons] = useState({});
   const [etaDrafts, setEtaDrafts] = useState({});
   const [loading, setLoading] = useState(true);
   const [savingId, setSavingId] = useState(null);
@@ -118,18 +139,29 @@ export default function FarmerOrders() {
     {loading ? <p className="page-state" role="status">Loading orders…</p> :
       orders.length === 0 ? <p className="empty-state">No orders match these filters.</p> :
       filteredOrders.length === 0 ? <p className="empty-state">No orders match this search. <button type="button" className="text-button" onClick={() => { setSearch(""); setMethodFilter("all"); }}>Clear search</button></p> :
-        <div className="order-list">{filteredOrders.map(({ fulfillment, order, items, cancellationRequests = [], refundRequests = [], statusEvents = [] }) => {
+        <div className="order-list">{filteredOrders.map(({ fulfillment, order, items, cancellationRequests = [], refundRequests = [], statusEvents = [], deliveryExceptions = [] }) => {
           const canAccept = order.paymentStatus === "paid" && fulfillment.status === "confirmed" && !fulfillment.acceptedAt;
-          const actions = FULFILLMENT_NEXT_STATUSES[fulfillment.status] || [];
-          return <article className="farmer-order-card" key={fulfillment.id}>
+          const method = fulfillment.delivery?.method || null;
+          const pickupMode = method === "pickup";
+          const actions = order.paymentStatus === "paid" ? fulfillmentNextStatuses(fulfillment.status, method) : [];
+          const openException = deliveryExceptions.find((entry) => entry.status === "open");
+          const activeStatus = ["confirmed", "processing", "packed", "dispatched", "in_transit", "out_for_delivery"].includes(fulfillment.status);
+          const ageHours = hoursSince(fulfillment.updatedAt || order.createdAt);
+          const overdue = Boolean(activeStatus && ageHours !== null && ageHours >= 24);
+          const pickupDetails = fulfillment.delivery?.pickupDetails;
+          return <article className={`farmer-order-card${overdue ? " farmer-order-card--overdue" : ""}`} key={fulfillment.id}>
             <header className="order-heading"><div><h2>Order #{order.id}</h2>
-              <p>Placed {formatOrderTimestamp(order.createdAt)} · {trackingStatusLabel(order.paymentStatus)}</p></div>
-              <span className="status-pill">{trackingStatusLabel(fulfillment.status)}</span></header>
-            <p className="muted">{deliveryStatusExplanation(fulfillment.status)}</p>
+              <p>Placed {formatOrderTimestamp(order.createdAt)} · {trackingStatusLabel(order.paymentStatus)} · {pickupMode ? "Pickup" : method === "delivery" ? "Delivery" : "Legacy method"}</p></div>
+              <span className="status-pill">{fulfillmentStatusLabel(fulfillment.status, method)}</span></header>
+            <p className="muted">{deliveryStatusExplanation(fulfillment.status, method)}</p>
+            <p className={`farmer-order-pending${overdue ? " state-warning" : " muted"}`}>{pendingSummary(fulfillment, method)}{activeStatus && ageHours !== null ? ` · ${ageHours < 1 ? "under 1 hour" : `${ageHours} ${ageHours === 1 ? "hour" : "hours"}`} in current state` : ""}{overdue ? " — overdue action needed" : ""}</p>
             <ul className="tracking-items">{items.map((item, index) => <li key={`${item.productId ?? item.name}-${index}`}>
               <span>{item.name} × {item.qty}</span><strong>{money(Number(item.price) * Number(item.qty))}</strong>
             </li>)}</ul>
-            <p className="farmer-delivery-address"><strong>Delivery:</strong> {order.address?.name}, {order.address?.street}, {order.address?.city} {order.address?.pincode}</p>
+            {pickupMode
+              ? <div className="farmer-pickup-details"><p><strong>Pickup location:</strong> {pickupDetails?.pickupAddress || "Pickup location unavailable"}</p>
+                {pickupDetails?.pickupInstructions && <p><strong>Pickup instructions:</strong> {pickupDetails.pickupInstructions}</p>}</div>
+              : <p className="farmer-delivery-address"><strong>Delivery:</strong> {order.address?.name}, {order.address?.street}, {order.address?.city} {order.address?.pincode}</p>}
             {fulfillment.delivery?.method === "delivery" && <div className="request-review-row">
               <strong>Delivery estimate</strong>
               {fulfillment.delivery.distanceMeters !== null && <p>{(fulfillment.delivery.distanceMeters / 1000).toFixed(1)} km straight-line distance (not road distance).</p>}
@@ -157,12 +189,20 @@ export default function FarmerOrders() {
               </div>}
             </div>}
             <p className="muted">Farmer fulfillment updated {formatOrderTimestamp(fulfillment.updatedAt)}</p>
-            {order.paymentStatus === "paid" && actions.length > 0 && <p className="muted">Allowed next step: {actions.map(trackingStatusLabel).join(" or ")}. A duplicate or out-of-order update is rejected by the server.</p>}
+            {order.paymentStatus === "paid" && actions.length > 0 && <p className="muted">Allowed next step: {actions.map((next) => fulfillmentStatusLabel(next, method)).join(" or ")}. A duplicate or out-of-order update is rejected by the server.</p>}
+            {deliveryExceptions.length > 0 && <div className="request-review-row farmer-exceptions">
+              <strong>{pickupMode ? "Pickup updates" : "Delivery exceptions"}</strong>
+              {deliveryExceptions.map((entry) => <div className="farmer-exception-row" key={entry.id}>
+                <p><span className={`status-pill status-pill--${entry.status === "resolved" ? "success" : "attention"}`}>{entry.status === "resolved" ? "Resolved" : entry.status === "open" ? "Open" : String(entry.status).replaceAll("_", " ")}</span> {entry.reason}</p>
+                {entry.resolution && <p><strong>Resolution:</strong> {entry.resolution}</p>}
+                <p className="muted">Reported {formatOrderTimestamp(entry.createdAt)}{entry.resolvedAt ? ` · Resolved ${formatOrderTimestamp(entry.resolvedAt)}` : ""}</p>
+              </div>)}
+            </div>}
             {statusEvents.length > 0 && <details className="fulfillment-history">
               <summary>Status history ({statusEvents.length})</summary>
               <ol className="order-timeline order-timeline-compact">{statusEvents.map(event => <li key={event.id}>
                 <span className="timeline-marker" aria-hidden="true" />
-                <div><strong>{trackingStatusLabel(event.toStatus || event.eventType)}</strong>
+                <div><strong>{fulfillmentStatusLabel(event.toStatus || event.eventType, method)}</strong>
                   <time>{formatOrderTimestamp(event.createdAt)}</time>
                   {event.details?.reason && <p>{event.details.reason}</p>}</div>
               </li>)}</ol>
@@ -174,10 +214,22 @@ export default function FarmerOrders() {
               {canAccept && <button type="button" disabled={savingId === fulfillment.id}
                 onClick={() => { if (!window.confirm("Reject this order?")) return; perform(fulfillment.id, () => rejectFarmerFulfillment(fulfillment.id, decisionReasons[`reject-${fulfillment.id}`])); }}>Reject order</button>}
               {order.paymentStatus === "paid" && actions.map(status => <button type="button" key={status} disabled={savingId === fulfillment.id}
-                onClick={() => { if (!window.confirm(`Mark this order as ${trackingStatusLabel(status).toLowerCase()}?`)) return; perform(fulfillment.id, () => updateFarmerFulfillment(fulfillment.id, status)); }}>
-                Mark {trackingStatusLabel(status).toLowerCase()}
+                onClick={() => { const label = fulfillmentActionLabel(status, method); if (!window.confirm(`${label} for order #${order.id}?`)) return; perform(fulfillment.id, () => updateFarmerFulfillment(fulfillment.id, status)); }}>
+                {fulfillmentActionLabel(status, method)}
               </button>)}
             </div>
+            {order.paymentStatus === "paid" && activeStatus && !openException && <div className="farmer-exception-report tracking-request-form">
+              <label htmlFor={`farmer-exception-${fulfillment.id}`}>{pickupMode ? "Report a pickup collection issue" : "Report a delivery issue"}</label>
+              <textarea id={`farmer-exception-${fulfillment.id}`} maxLength="500" value={exceptionReasons[fulfillment.id] || ""}
+                placeholder="Describe the delay, address or access problem, customer unavailability, or failed attempt"
+                onChange={event => setExceptionReasons(current => ({ ...current, [fulfillment.id]: event.target.value }))} />
+              <button type="button" disabled={savingId === fulfillment.id || (exceptionReasons[fulfillment.id] || "").trim().length < 4}
+                onClick={() => { if (!window.confirm("Report this issue to the customer and support team?")) return; perform(fulfillment.id, async () => { const result = await reportFarmerDeliveryException(fulfillment.id, exceptionReasons[fulfillment.id].trim()); setExceptionReasons(current => ({ ...current, [fulfillment.id]: "" })); return result; }); }}>
+                {pickupMode ? "Report pickup issue" : "Report delivery issue"}
+              </button>
+              <p className="muted">The reason is shared with the customer and support team. Do not include private contact details.</p>
+            </div>}
+            {openException && <p className="state-warning">An open {pickupMode ? "pickup" : "delivery"} issue is waiting for review. Support can resolve or reassign this order.</p>}
             {canAccept && <label className="decision-reason">Rejection reason (optional)
               <textarea maxLength="500" value={decisionReasons[`reject-${fulfillment.id}`] || ""}
                 onChange={event => setDecisionReasons(current => ({ ...current, [`reject-${fulfillment.id}`]: event.target.value }))} />

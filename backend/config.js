@@ -97,6 +97,11 @@ const farmerAnalyticsRateLimitWindowMs = boundedInteger("FARMER_ANALYTICS_RATE_L
 const marketplaceReadRateLimitMax = boundedInteger("MARKETPLACE_READ_RATE_LIMIT_MAX", 120, 1, 100000);
 const marketplaceReadRateLimitWindowMs = boundedInteger("MARKETPLACE_READ_RATE_LIMIT_WINDOW_MS", 60 * 1000, 1000, 24 * 60 * 60 * 1000);
 const marketplaceReadGlobalRateLimitMax = boundedInteger("MARKETPLACE_READ_RATE_LIMIT_GLOBAL_MAX", 12000, 1, 1000000);
+// Public product discovery reads share a separate budget from authenticated farmer
+// management routes. Provide X-Forwarded-For trust through the existing TRUST_PROXY setting.
+const productReadRateLimitMax = boundedInteger("PRODUCT_READ_RATE_LIMIT_MAX", 240, 1, 100000);
+const productReadRateLimitWindowMs = boundedInteger("PRODUCT_READ_RATE_LIMIT_WINDOW_MS", 60 * 1000, 1000, 24 * 60 * 60 * 1000);
+const productReadGlobalRateLimitMax = boundedInteger("PRODUCT_READ_RATE_LIMIT_GLOBAL_MAX", 24000, 1, 1000000);
 // Process-local bucket storage is bounded to avoid unbounded memory under high-cardinality
 // client-IP traffic. When full, new clients are rejected until expired buckets are pruned.
 const rateLimitMaxBuckets = boundedInteger("RATE_LIMIT_MAX_BUCKETS", 10000, 100, 1000000);
@@ -200,6 +205,9 @@ module.exports = Object.freeze({
   marketplaceReadRateLimitMax,
   marketplaceReadRateLimitWindowMs,
   marketplaceReadGlobalRateLimitMax,
+  productReadRateLimitMax,
+  productReadRateLimitWindowMs,
+  productReadGlobalRateLimitMax,
   rateLimitMaxBuckets,
   emailProviderTimeoutMs,
   pushNotificationWorkerEnabled,

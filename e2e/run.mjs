@@ -17,6 +17,8 @@ import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
 import { finalizeRun, removeDirectoryWithRetry, waitForProcessExit } from "./cleanup.mjs";
+import { runPhase6AccountJourneys } from "./phase6-account.mjs";
+import { runPhase7FulfilmentJourneys } from "./phase7-fulfilment.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(HERE, "..");
@@ -26,6 +28,12 @@ const backendRequire = createRequire(path.join(BACKEND, "package.json"));
 const sqlite3 = backendRequire("sqlite3");
 const sharp = backendRequire("sharp");
 const { applyPaymentSucceeded, bindProviderPaymentIntent } = backendRequire("./orderLifecycle");
+const { readOrderAddress } = backendRequire("./orderAddressCrypto");
+// Disposable E2E-only key so the Phase 6 browser journey can decrypt its own
+// isolated outbox and order-address snapshots. Never used outside this run.
+const PHASE6_OUTBOX_KEY = "ef".repeat(32);
+process.env.EMAIL_OUTBOX_ENCRYPTION_KEY = PHASE6_OUTBOX_KEY;
+const { decryptPayload: decryptOutboxPayload } = backendRequire("./emailOutbox");
 
 const API_PORT = Number(process.env.E2E_API_PORT || 4310);
 const WEB_PORT = Number(process.env.E2E_WEB_PORT || 4311);
@@ -324,10 +332,13 @@ async function main() {
       // throwaway E2E database only; production requires its own configured keyring.
       ORDER_ADDRESS_ENCRYPTION_ACTIVE_KEY_VERSION: "1",
       ORDER_ADDRESS_ENCRYPTION_KEY_V1: "dd".repeat(32),
+      // Disposable key for saved delivery addresses on the isolated E2E database.
+      DELIVERY_LOCATION_ENCRYPTION_KEY: "ce".repeat(32),
       // The isolated browser journey signs up and logs in more than ten synthetic accounts
       // from one loopback client; keep the production default untouched and raise only this
       // disposable E2E server's authentication request budget.
-      AUTH_RATE_LIMIT_MAX: "20",
+      AUTH_RATE_LIMIT_MAX: "80",
+      EMAIL_OUTBOX_ENCRYPTION_KEY: PHASE6_OUTBOX_KEY,
       // The M21 coupon pagination fixture creates and archives more than thirty coupons
       // from one synthetic admin; raise only this disposable server's write budget.
       ORDER_RATE_LIMIT_MAX: "1000",
@@ -1064,7 +1075,186 @@ async function main() {
     assert.equal(await adminPage.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth), true, "admin order oversight must fit a mobile viewport");
     await adminPage.setViewportSize({ width: 1280, height: 900 });
 
-    console.log("\n[e2e] PASS — all 15 browser workflows completed");
+    log("16/16 Phase 5.20 customer order history, cancellation, notifications and responsive screenshots");
+    const screenshotDir = process.env.E2E_SCREENSHOT_DIR || "C:/Users/Public/fs-audit/phase5.20/screenshots";
+    fs.mkdirSync(screenshotDir, { recursive: true });
+    const captureShot = async (page, name) => {
+      await page.screenshot({ path: path.join(screenshotDir, `${name}.png`), fullPage: true });
+    };
+    const themeButton = (page, mode) => page.getByRole("button", { name: mode === "dark" ? "Use dark theme" : "Use light theme" });
+    const setTheme = async (page, mode) => {
+      const button = themeButton(page, mode);
+      if (!(await button.isVisible())) await page.locator(".nav-toggle").click();
+      await button.click();
+      if (await page.locator(".navbar.is-open").count()) await page.keyboard.press("Escape");
+      await assertTheme(page, mode, mode);
+    };
+    const orderViewports = [
+      { name: "360", width: 360, height: 800 },
+      { name: "390", width: 390, height: 844 },
+      { name: "768", width: 768, height: 1024 },
+      { name: "1440", width: 1440, height: 900 },
+    ];
+    const captureCustomerState = async (page, route, stateName) => {
+      await page.goto(`${WEB}${route}`);
+      await page.getByRole("heading", { level: 1 }).first().waitFor();
+      if (route === "/orders") await page.locator(".order-history-card").first().waitFor();
+      for (const theme of ["light", "dark"]) {
+        await setTheme(page, theme);
+        for (const viewport of orderViewports) {
+          await page.setViewportSize({ width: viewport.width, height: viewport.height });
+          await page.waitForTimeout(80);
+          const overflow = await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth);
+          assert.equal(overflow, true, `${stateName} must not overflow horizontally at ${viewport.width}px (${theme})`);
+          const bounds = await page.evaluate(() => [...document.querySelectorAll(".order-history-page button, .order-history-page .button-link, .tracking-page button, .tracking-page .button-link, .notification-page button, .notification-page .button-link")].filter((element) => {
+            const rect = element.getBoundingClientRect();
+            return rect.width > 0 && rect.height > 0;
+          }).some((element) => element.getBoundingClientRect().height < 40));
+          assert.equal(bounds, false, `${stateName} must keep tappable controls at least 40px tall at ${viewport.width}px (${theme})`);
+          await captureShot(page, `${stateName}-${viewport.name}-${theme}`);
+        }
+      }
+      await setTheme(page, "light");
+      await page.setViewportSize({ width: 1440, height: 900 });
+    };
+    const e2eAddress = { name: "E2E Buyer", phone: "+91 90000 00000", street: "1 Test Lane", city: "Mysuru", pincode: "570001" };
+
+    // 1. A real customer with no orders sees the empty state, not fabricated cards.
+    const emptyCustomer = await signup("E2E Orders Empty", "e2e-orders-empty@example.test");
+    assert.ok(emptyCustomer.accessToken);
+    const emptyOrdersContext = await browser.newContext({ viewport: { width: 360, height: 800 } });
+    try {
+      const emptyOrdersPage = await emptyOrdersContext.newPage();
+      emptyOrdersPage.setDefaultTimeout(20000);
+      await login(emptyOrdersPage, "e2e-orders-empty@example.test");
+      await emptyOrdersPage.goto(`${WEB}/orders`);
+      await emptyOrdersPage.getByRole("heading", { name: "My orders" }).waitFor();
+      await emptyOrdersPage.getByText(/You have not placed an order yet/).waitFor();
+      assert.equal(await emptyOrdersPage.locator(".order-history-card").count(), 0);
+      assert.equal(await emptyOrdersPage.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth), true, "empty order history must fit 360px");
+      await setTheme(emptyOrdersPage, "dark");
+      await captureShot(emptyOrdersPage, "orders-empty-360-dark");
+      await setTheme(emptyOrdersPage, "light");
+      await captureShot(emptyOrdersPage, "orders-empty-360-light");
+    } finally {
+      await emptyOrdersContext.close();
+    }
+
+    // 2. Unpaid order created through the API is cancelled from the customer UI.
+    const uiOrderResponse = await apiRequest("/orders", {
+      token: customer.accessToken, method: "POST",
+      body: { items: [{ productId: tomatoes.data.product.id, quantity: 1 }], address: e2eAddress },
+    });
+    assert.equal(uiOrderResponse.status, 201, JSON.stringify(uiOrderResponse.data));
+    const uiOrderId = uiOrderResponse.data.order.id;
+    await customerPage.setViewportSize({ width: 1440, height: 900 });
+    await customerPage.goto(`${WEB}/orders`);
+    await customerPage.getByRole("heading", { name: "My orders" }).waitFor();
+    await customerPage.locator(".order-summary-strip").waitFor();
+    const uiOrderCard = customerPage.locator(".order-history-card").filter({ hasText: `Order #${uiOrderId}` });
+    await uiOrderCard.waitFor();
+    assert.match(await uiOrderCard.textContent(), /Payment pending/);
+    await uiOrderCard.getByRole("button", { name: "Cancel order" }).click();
+    const unpaidDialog = customerPage.getByRole("dialog");
+    await unpaidDialog.getByRole("heading", { name: `Cancel order #${uiOrderId}?` }).waitFor();
+    assert.match(await unpaidDialog.textContent(), /no money has been taken/);
+    await customerPage.setViewportSize({ width: 390, height: 844 });
+    const dialogBounds = await unpaidDialog.boundingBox();
+    assert.ok(dialogBounds.x >= 0 && dialogBounds.x + dialogBounds.width <= 390, "cancel dialog must fit a 390px viewport");
+    await captureShot(customerPage, "order-cancel-dialog-390-light");
+    await customerPage.setViewportSize({ width: 1440, height: 900 });
+    await unpaidDialog.getByRole("button", { name: "Cancel order" }).click();
+    await customerPage.getByText(`Order #${uiOrderId} was cancelled`).waitFor();
+    await uiOrderCard.filter({ hasText: "Cancelled" }).waitFor();
+    assert.equal(await uiOrderCard.getByRole("button", { name: "Cancel order" }).count(), 0, "a cancelled order no longer offers cancellation");
+    assert.equal((await sqlGet(readDb, "SELECT status FROM orders WHERE id=?", [uiOrderId])).status, "cancelled");
+
+    // 3. Search, filters and URL state work against real order rows.
+    await customerPage.locator("#order-history-search-input").fill("Tomatoes");
+    await customerPage.waitForURL(/q=Tomatoes/, { timeout: 15000 });
+    await customerPage.locator(".order-history-card").filter({ hasText: "Tomatoes" }).first().waitFor();
+    await customerPage.locator("#order-history-status").selectOption("cancelled");
+    await customerPage.waitForURL(/status=cancelled/, { timeout: 15000 });
+    await customerPage.locator(".order-history-card").filter({ hasText: `Order #${uiOrderId}` }).waitFor();
+    await customerPage.getByRole("button", { name: "Clear filters" }).click();
+    await customerPage.waitForURL((url) => url.pathname === "/orders" && url.search === "", { timeout: 15000 });
+
+    // 4. Paid order: farmer label, paid cancellation request, approval and refund-request visibility.
+    const paidCancelResponse = await apiRequest("/orders", {
+      token: customer.accessToken, method: "POST",
+      body: { items: [{ productId: tomatoes.data.product.id, quantity: 1 }], address: e2eAddress },
+    });
+    assert.equal(paidCancelResponse.status, 201, JSON.stringify(paidCancelResponse.data));
+    const paidCancelId = paidCancelResponse.data.order.id;
+    assert.equal((await captureE2EOrder(readDb, paidCancelId, 2000)).outcome, "applied");
+    await customerPage.goto(`${WEB}/orders/${paidCancelId}`);
+    await customerPage.getByRole("heading", { name: `Order #${paidCancelId}` }).waitFor();
+    await customerPage.getByText(/Fulfilled by E2E Farm/).waitFor();
+    await customerPage.getByRole("button", { name: "Request cancellation" }).click();
+    const paidCancelDialog = customerPage.getByRole("dialog");
+    await paidCancelDialog.getByRole("button", { name: "Request cancellation" }).click();
+    await customerPage.getByText("Cancellation request submitted.").waitFor();
+    const paidTracking = await apiRequest(`/order-tracking/orders/${paidCancelId}`, { token: customer.accessToken });
+    assert.equal(paidTracking.status, 200);
+    const cancellationRequestId = paidTracking.data.cancellationRequests[0].id;
+    const decision = await apiRequest(`/farmer/orders/cancellation-requests/${cancellationRequestId}/decision`, {
+      token: farmer.accessToken, method: "POST", body: { decision: "approved", reason: "Approved in E2E" },
+    });
+    assert.equal(decision.status, 200, JSON.stringify(decision.data));
+    await customerPage.reload();
+    await customerPage.getByText(/Cancellation · Approved/).waitFor();
+    await customerPage.getByText(/Refund · Requested/).waitFor();
+    await customerPage.getByText(/A refund request is not a refund/).waitFor();
+    assert.equal((await customerPage.textContent(".tracking-page")).includes("Verified refund evidence was recorded"), false, "a requested refund never claims completion");
+
+    // 5. Notifications: unread/read state, mark all as read, order navigation and account isolation.
+    await customerPage.goto(`${WEB}/notifications`);
+    await customerPage.getByRole("heading", { name: "Notifications" }).waitFor();
+    await customerPage.locator(".notification-list li").first().waitFor();
+    const unreadBefore = await apiRequest("/notifications", { token: customer.accessToken });
+    assert.ok(unreadBefore.data.unreadCount > 0, "order events create unread customer notifications");
+    await captureCustomerState(customerPage, "/notifications", "notifications");
+    await customerPage.getByRole("button", { name: "Unread", exact: true }).click();
+    const unreadLink = customerPage.getByRole("link", { name: /Open order #/ }).first();
+    await unreadLink.waitFor();
+    const unreadHref = await unreadLink.getAttribute("href");
+    assert.match(unreadHref, /^\/orders\/\d+$/);
+    await customerPage.getByRole("button", { name: "Mark all as read" }).click();
+    await customerPage.getByText("All notifications marked as read.").waitFor();
+    await customerPage.getByText("All notifications are read.").waitFor();
+    await customerPage.getByRole("button", { name: "All", exact: true }).click();
+    await customerPage.locator(".notification-list .is-unread").waitFor({ state: "detached" });
+    await customerPage.getByRole("link", { name: /Open order #/ }).first().click();
+    await customerPage.waitForURL(new RegExp(`${unreadHref.replace(/\//g, "\\/")}$`), { timeout: 15000 });
+    await customerPage.getByRole("heading", { name: /^Order #\d+$/ }).waitFor();
+
+    // Another real customer never sees these orders in the browser.
+    await customerTwoSession.page.goto(`${WEB}/orders`);
+    await customerTwoSession.page.getByRole("heading", { name: "My orders" }).waitFor();
+    await customerTwoSession.page.locator(".order-history-card").first().waitFor();
+    assert.equal(await customerTwoSession.page.getByText(`Order #${paidCancelId}`).count(), 0, "another customer's history must not list this order");
+
+    // 6. Responsive/theme screenshots for history and tracking, including all four widths.
+    await captureCustomerState(customerPage, "/orders", "order-history");
+    await captureCustomerState(customerPage, `/orders/${paidCancelId}`, "order-tracking");
+
+    await runPhase6AccountJourneys({
+      browser, WEB, readDb, mainDbPath: dbPath, productId: compareA.data.product.id, PASSWORD,
+      spawnService, waitFor, sqlGet, sql, sqlite3, log, tempRoot, BACKEND, FRONTEND,
+      decryptOutboxPayload, readOrderAddress, PHASE6_OUTBOX_KEY,
+      captureShot, captureCustomerState, assertTheme, orderViewports,
+      signup, login, apiRequest,
+    });
+
+    await runPhase7FulfilmentJourneys({
+      browser, WEB, readDb, mainDbPath: dbPath, tomatoes, customer, farmer, admin,
+      customerPage, farmerPage, adminPage, customerSession, farmerSession, adminSession,
+      captureE2EOrder, captureShot, setTheme, captureCustomerState, assertTheme,
+      orderViewports, log, apiRequest, screenshotDir: process.env.E2E_SCREENSHOT_DIR || artifacts,
+    });
+
+
+    console.log("\n[e2e] PASS — all 19 browser workflows completed");
   } catch (error) {
     for (const [name, session] of Object.entries({ customer: customerSession, farmer: farmerSession, admin: adminSession })) {
       try { await session.page.screenshot({ path: path.join(artifacts, `failure-${name}.png`), fullPage: true }); } catch {}

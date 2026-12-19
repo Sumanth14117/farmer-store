@@ -128,6 +128,10 @@ cd ..\e2e
 npm test
 ```
 
+Backend `npm test` runs `node scripts/run-tests.cjs`. That launcher starts a child test process with `NODE_ENV=test`, `DEPLOYMENT_ENV=test` and `M3_TEST_SECURITY_BYPASS=true`, and removes any ambient `PORT` so Google callback tests keep their documented default origin. The values apply to the test child process only; nothing is written to `.env` or production configuration. `securityMode.js` still refuses the bypass outside `NODE_ENV=test` and refuses it in production, so normal `npm start` cannot use it. To run one backend test file: `cd backend && npm test -- test/phase6-account.test.js`.
+
+Frontend `npm test` runs the Node test runner against jsdom/Vite component harnesses; `npm run lint` and `npm run build` validate style and the production bundle. E2E `npm test` builds an isolated frontend bundle, starts a disposable backend/database and drives the system Chrome or Edge browser; it never targets the live database.
+
 Backend migration tests use a temporary copy of `M1_BACKUP_DB`; API tests use a separate temporary SQLite file. Tests do not target `backend/db.sqlite`. Do not point test `DB_FILE` values at a real database.
 
 ## Development with Docker Compose

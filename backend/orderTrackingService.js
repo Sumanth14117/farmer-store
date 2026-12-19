@@ -17,17 +17,44 @@ const FULFILLMENT_TRANSITIONS = Object.freeze({
   rejected: new Set(),
 });
 
+// Pickup reuses the persisted fulfillment status column without a migration:
+// `packed` means ready for collection and `delivered` means collected. Delivery-only
+// states (dispatched/in_transit/out_for_delivery) are not valid for pickup.
+const PICKUP_TRANSITIONS = Object.freeze({
+  confirmed: new Set(["processing"]),
+  processing: new Set(["packed"]),
+  packed: new Set(["delivered"]),
+  delivered: new Set(),
+  cancelled: new Set(),
+  rejected: new Set(),
+});
+
+function transitionsFor(method) {
+  return method === "pickup" ? PICKUP_TRANSITIONS : FULFILLMENT_TRANSITIONS;
+}
+
+function statusEventType(nextStatus, method) {
+  if (method === "pickup") {
+    if (nextStatus === "packed") return "pickup_ready";
+    if (nextStatus === "delivered") return "pickup_collected";
+  }
+  return nextStatus === "processing" ? "processing_started" : nextStatus;
+}
+
 const NOTIFICATION_COPY = Object.freeze({
   order_placed: ["Order placed", "Order #{id} is awaiting payment."],
   order_confirmed: ["Payment confirmed", "Order #{id} is confirmed and ready for fulfillment."],
   fulfillment_confirmed: ["Fulfillment ready", "A paid fulfillment for order #{id} is ready for farmer review."],
   order_rejected: ["Order update", "A farmer could not fulfill part of order #{id}; review its refund status in your account."],
+  farmer_accepted: ["Order accepted", "A farmer accepted order #{id} for preparation."],
   processing_started: ["Order processing", "Fulfillment for order #{id} is being prepared."],
   packed: ["Order packed", "A fulfillment for order #{id} has been packed."],
   dispatched: ["Order dispatched", "A fulfillment for order #{id} has been handed to delivery."],
   in_transit: ["Delivery update", "A fulfillment for order #{id} is in transit."],
   out_for_delivery: ["Delivery update", "A fulfillment for order #{id} is out for delivery."],
   delivered: ["Order delivered", "A fulfillment for order #{id} was marked delivered."],
+  pickup_ready: ["Ready for pickup", "Order #{id} is ready for pickup."],
+  pickup_collected: ["Pickup completed", "Order #{id} was collected."],
   cancellation_requested: ["Cancellation requested", "A cancellation request was submitted for order #{id}."],
   order_cancelled: ["Order cancelled", "Order #{id} was cancelled before payment was completed."],
   order_expired: ["Payment window expired", "The payment window for order #{id} expired; its stock reservation was released."],
@@ -349,6 +376,9 @@ async function createRefundRequest(db, {
 
 module.exports = {
   FULFILLMENT_TRANSITIONS,
+  PICKUP_TRANSITIONS,
+  transitionsFor,
+  statusEventType,
   createPaidOrderFulfillments,
   createRefundRequest,
   fulfillmentRefundableMinor,

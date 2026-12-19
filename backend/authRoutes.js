@@ -50,7 +50,7 @@ function _dec(value) {
   return Buffer.concat([d.update(Buffer.from(data, "base64url")), d.final()]).toString("utf8");
 }
 
-function createAuthRouter({ db, secret, auth, rateLimit, googleClient, enumerationTimer, emailChangeAdmit = (scopes) => SRL.admitComposite(db, scopes), resetPasswordFn = (...args) => PR.resetPassword(...args), passwordResetAdmit = (scopes) => SRL.admitComposite(db, scopes) }) {
+function createAuthRouter({ db, secret, auth, rateLimit, googleClient, enumerationTimer, emailChangeAdmit = (scopes) => SRL.admitComposite(db, scopes), resetPasswordFn = (args) => PR.resetPassword(db, args), passwordResetAdmit = (scopes) => SRL.admitComposite(db, scopes) }) {
   const router = express.Router();
   const enumerationDelay = (delayMs) => waitForEnumerationMitigation(delayMs, enumerationTimer || setTimeout);
   const googleReady = Boolean(googleClient || config.googleClientId && config.googleClientSecret);

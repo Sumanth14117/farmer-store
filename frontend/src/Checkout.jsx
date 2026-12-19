@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import {
   createCustomerAddress,
@@ -11,6 +11,7 @@ import {
 } from "./api";
 import { clearCheckoutAttempt, getOrCreateCheckoutAttempt, isDefinitiveCheckoutFailure } from "./checkoutAttempt";
 import { offlineCheckoutError } from "./checkoutOnline.js";
+import { coverageStatus, farmerNameForGroup } from "./coverageModel.js";
 
 const emptyAddress = { name: "", phone: "", street: "", city: "", pincode: "", latitude: "", longitude: "" };
 export default function Checkout({ cart, setCart }) {
@@ -33,6 +34,15 @@ export default function Checkout({ cart, setCart }) {
   const [couponBusy, setCouponBusy] = useState(false);
   const [couponError, setCouponError] = useState("");
   const [online, setOnline] = useState(() => typeof navigator === "undefined" || navigator.onLine);
+  const deliveryCheckRef = useRef(0);
+  function applyDeliveryGroups(list) {
+    setDeliveryGroups(list || []);
+    const initialChoices = {};
+    for (const group of list || []) {
+      if (group.selectedMethod) for (const productId of group.productIds) initialChoices[productId] = group.selectedMethod;
+    }
+    setDeliveryChoices(initialChoices);
+  }
   useEffect(() => {
     const goOnline = () => setOnline(true);
     const goOffline = () => setOnline(false);
@@ -69,6 +79,32 @@ export default function Checkout({ cart, setCart }) {
     setDeliveryGroups(null);
     setDeliveryChoices({});
   }, [cartKey]);
+  // Refresh coverage automatically for a saved address. Changing the address or
+  // cart cancels older responses so stale coverage is never shown as current.
+  useEffect(() => {
+    if (!selectedAddressId || addressDirty || !cart.length) return undefined;
+    const seq = deliveryCheckRef.current + 1;
+    deliveryCheckRef.current = seq;
+    let active = true;
+    setDeliveryGroups(null);
+    setDeliveryChoices({});
+    setError("");
+    setDeliveryBusy(true);
+    getDeliveryOptions({ items, addressId: Number(selectedAddressId) }).then((result) => {
+      if (!active || deliveryCheckRef.current !== seq) return;
+      applyDeliveryGroups(result.groups || []);
+    }).catch((err) => {
+      if (!active || deliveryCheckRef.current !== seq) return;
+      setDeliveryGroups(null);
+      setError(err.message || "Unable to check delivery options");
+    }).finally(() => {
+      if (active && deliveryCheckRef.current === seq) setDeliveryBusy(false);
+    });
+    return () => {
+      active = false;
+      if (deliveryCheckRef.current === seq) deliveryCheckRef.current += 1;
+    };
+  }, [cartKey, selectedAddressId, addressDirty]);
   function handleChange(event) {
     setAddress((current) => ({ ...current, [event.target.name]: event.target.value }));
     setAddressDirty(true);
@@ -137,8 +173,10 @@ export default function Checkout({ cart, setCart }) {
       setAddressBookError(err.message || "Unable to delete this address.");
     } finally { setAddressBusy(false); }
   }
-  async function checkDeliveryOptions(event) {
+    async function checkDeliveryOptions(event) {
     event.preventDefault();
+    const seq = deliveryCheckRef.current + 1;
+    deliveryCheckRef.current = seq;
     setError("");
     setDeliveryBusy(true);
     try {
@@ -147,16 +185,15 @@ export default function Checkout({ cart, setCart }) {
         items,
         ...(selectedAddressId && !addressDirty ? { addressId: Number(selectedAddressId) } : { address: addressData }),
       });
-      setDeliveryGroups(result.groups || []);
-      const initialChoices = {};
-      for (const group of result.groups || []) {
-        if (group.selectedMethod) for (const productId of group.productIds) initialChoices[productId] = group.selectedMethod;
-      }
-      setDeliveryChoices(initialChoices);
+      if (deliveryCheckRef.current !== seq) return;
+      applyDeliveryGroups(result.groups || []);
     } catch (err) {
+      if (deliveryCheckRef.current !== seq) return;
       setError(err.message || "Unable to check delivery options");
       setDeliveryGroups(null);
-    } finally { setDeliveryBusy(false); }
+    } finally {
+      if (deliveryCheckRef.current === seq) setDeliveryBusy(false);
+    }
   }
   function chooseMethod(group, method) {
     setDeliveryChoices(current => {
@@ -248,19 +285,28 @@ export default function Checkout({ cart, setCart }) {
 
           {deliveryGroups && <section className="checkout-card delivery-results" aria-labelledby="delivery-heading">
             <div className="checkout-card-heading"><h2 id="delivery-heading">Delivery options by farmer</h2></div>
-            {deliveryGroups.map((group, index) => <fieldset className="delivery-group" key={`group-${index}`}>
-              <legend>{group.productIds.map((productId) => cart.find((item) => Number(item.productId ?? item.id) === Number(productId))?.name || "Product").join(", ")}</legend>
+            {deliveryGroups.length > 1 && <p className="muted">Your cart has items from more than one farmer. Choose a fulfilment method for each farmer; delivery and pickup restrictions apply separately.</p>}
+            {deliveryGroups.map((group, index) => {
+              const status = coverageStatus(group);
+              const activeMethod = deliveryChoices[group.productIds[0]] || group.selectedMethod;
+              return <fieldset className="delivery-group" key={`group-${index}`}>
+              <legend>{farmerNameForGroup(group, cart)} — {group.productIds.map((productId) => cart.find((item) => Number(item.productId ?? item.id) === Number(productId))?.name || "Product").join(", ")}</legend>
               <ul className="delivery-group-items">{group.productIds.map((productId) => { const item = cart.find((entry) => Number(entry.productId ?? entry.id) === Number(productId)); return <li key={productId}>{item?.name || "Product"}{item?.qty ? ` × ${item.qty}` : ""}</li>; })}</ul>
               {group.legacyUnconfigured && <p className="state-warning">Coverage is unknown for this existing farmer. You can still choose pickup if it is offered. Delivery distance and arrival time are not available.</p>}
-              {group.coverage === "outside" && <p className="state-warning">This address is outside delivery coverage. Select pickup if offered.</p>}
+              {!group.legacyUnconfigured && status.tone === "success" && <p className="state-success">Delivery is available to this address.{status.pickupAvailable ? " Pickup is also available." : ""}</p>}
+              {!group.legacyUnconfigured && group.coverage === "outside" && <p className="state-warning">This address is outside delivery coverage. {status.pickupAvailable ? "Pickup is available from this farmer instead. " : "Pickup is not offered by this farmer. "}Select pickup if offered.</p>}
+              {!group.legacyUnconfigured && !status.deliveryAvailable && group.coverage !== "outside" && <p className="state-warning">{status.title}. {status.pickupAvailable ? "Pickup is available from this farmer instead." : "Pickup is not offered by this farmer."}</p>}
+              {status.availableMethods.length === 0 && <p className="state-error">No delivery or pickup method is available for this farmer at this address.</p>}
               <div className="delivery-methods">{group.availableMethods.map(method => <label className="delivery-method-option" key={method}>
                 <input type="radio" name={`delivery-method-${index}`} checked={group.productIds.every(productId => deliveryChoices[productId] === method)} onChange={() => chooseMethod(group, method)} />
                 {method === "delivery" ? "Delivery" : "Pickup"}
               </label>)}</div>
-              {group.distanceMeters !== null && <p className="delivery-fact">{(group.distanceMeters / 1000).toFixed(1)} km straight-line distance; this is not road distance.</p>}
-              {group.eta && <p className="delivery-fact">Approximate delivery window (not guaranteed): {new Date(group.eta.earliestAt).toLocaleString()} – {new Date(group.eta.latestAt).toLocaleString()}</p>}
-              {!group.eta && group.selectedMethod === "delivery" && <p className="delivery-fact delivery-fact--muted">Estimated delivery time is unavailable for this address.</p>}
-            </fieldset>)}
+              {group.distanceMeters !== null && activeMethod === "delivery" && <p className="delivery-fact">{(group.distanceMeters / 1000).toFixed(1)} km straight-line distance; this is not road distance.</p>}
+              {group.eta && activeMethod !== "pickup" && <p className="delivery-fact">Approximate delivery window (not guaranteed): {new Date(group.eta.earliestAt).toLocaleString()} – {new Date(group.eta.latestAt).toLocaleString()}</p>}
+              {!group.eta && activeMethod === "delivery" && <p className="delivery-fact delivery-fact--muted">Estimated delivery time is unavailable for this address.</p>}
+              {activeMethod === "pickup" && <p className="delivery-fact delivery-fact--muted">Pickup location and collection instructions will be shown on your order after you place it.</p>}
+            </fieldset>;
+            })}
           </section>}
 
           <section className="checkout-card" aria-labelledby="coupon-heading">

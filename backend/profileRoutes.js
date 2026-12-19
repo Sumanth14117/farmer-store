@@ -41,7 +41,7 @@ function createProfileRouter({
     }
     try {
       await run(db, "UPDATE users SET name=?,phone=?,profile_image_url=? WHERE id=?", [name, phone || null, image || null, req.user.id]);
-      const user = await get(db, "SELECT id,name,email,role,status,created_at,phone,profile_image_url,google_sub,password_hash FROM users WHERE id=?", [req.user.id]);
+      const user = await get(db, "SELECT id,name,email,role,status,created_at,phone,profile_image_url,google_sub,password_hash,email_verified,mfa_enabled FROM users WHERE id=?", [req.user.id]);
       return res.json({
         user: safeUser(user)
       });

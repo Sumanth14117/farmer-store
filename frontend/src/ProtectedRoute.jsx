@@ -1,11 +1,12 @@
-import { Navigate } from "react-router-dom";
+import { Navigate, useLocation } from "react-router-dom";
 import { protectedRouteDecision } from "./routeGuard.js";
-import { useAuth } from "./useAuth";
+import { useAuth } from "./useAuth.js";
 export default function ProtectedRoute({
   children,
   adminOnly = false,
   allowedRoles
 }) {
+  const location = useLocation();
   const {
     user,
     loading,
@@ -16,7 +17,8 @@ export default function ProtectedRoute({
     loading,
     unverified,
     adminOnly,
-    allowedRoles
+    allowedRoles,
+    returnTo: `${location.pathname}${location.search || ""}`
   });
   if (decision.action === "loading") return <main className="page-state" role="status">Checking your session…</main>;
   if (decision.action === "redirect") return <Navigate to={decision.to} replace />;

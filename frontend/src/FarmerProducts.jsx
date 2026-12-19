@@ -84,27 +84,42 @@ export default function FarmerProducts() {
   const [notice, setNotice] = useState("");
 
   const [search, setSearch] = useState("");
+  const [debouncedSearch, setDebouncedSearch] = useState("");
   const [categoryFilter, setCategoryFilter] = useState("");
   const [statusFilter, setStatusFilter] = useState("");
   const [availabilityFilter, setAvailabilityFilter] = useState("");
   const [stockSavingId, setStockSavingId] = useState(null);
   const [stockDrafts, setStockDrafts] = useState({});
+  const requestId = useRef(0);
+
+  useEffect(() => {
+    const timer = setTimeout(() => setDebouncedSearch(search.trim()), 250);
+    return () => clearTimeout(timer);
+  }, [search]);
 
   const load = useCallback(async () => {
+    const currentRequest = ++requestId.current;
     setLoading(true);
     try {
-      const [data, categoryData] = await Promise.all([getMyProducts({ limit: 25, offset: page * 25 }), getProductCategories()]);
+      const params = { limit: 25, offset: page * 25 };
+      if (debouncedSearch) params.q = debouncedSearch;
+      if (categoryFilter) params.category = categoryFilter;
+      if (statusFilter) params.status = statusFilter;
+      if (availabilityFilter) params.availability = availabilityFilter;
+      const [data, categoryData] = await Promise.all([getMyProducts(params), getProductCategories()]);
+      if (currentRequest !== requestId.current) return;
       setProducts(data.products || []);
       setTotal(data.total || 0);
       setSummary(data.summary || { total: 0, approved: 0, pending: 0, rejected: 0, unavailable: 0 });
       setCategories(categoryData.categories || []);
       setError("");
     } catch (requestError) {
+      if (currentRequest !== requestId.current) return;
       setError(requestError.message || "Unable to load products");
     } finally {
-      setLoading(false);
+      if (currentRequest === requestId.current) setLoading(false);
     }
-  }, [page]);
+  }, [page, debouncedSearch, categoryFilter, statusFilter, availabilityFilter]);
 
   useEffect(() => { load(); }, [load]);
   useEffect(() => () => previewUrls.current.forEach(url => URL.revokeObjectURL(url)), []);
@@ -276,9 +291,11 @@ export default function FarmerProducts() {
 
   function clearFilters() {
     setSearch("");
+    setDebouncedSearch("");
     setCategoryFilter("");
     setStatusFilter("");
     setAvailabilityFilter("");
+    setPage(0);
   }
 
   function stockDraft(product) {
@@ -315,15 +332,8 @@ export default function FarmerProducts() {
   const selectedCategory = categories.find(category => Number(category.id) === Number(form.category_id));
   const attributeSchema = selectedCategory?.effective_attribute_schema || [];
 
-  const filteredProducts = products.filter(product => {
-    const query = search.trim().toLowerCase();
-    if (query && !String(product.name || "").toLowerCase().includes(query)) return false;
-    if (categoryFilter && String(product.category_id ?? product.category) !== categoryFilter) return false;
-    if (statusFilter && product.approval_status !== statusFilter) return false;
-    if (availabilityFilter === "available" && !product.available) return false;
-    if (availabilityFilter === "unavailable" && product.available) return false;
-    return true;
-  });
+  const filteredProducts = products;
+  const totalPages = Math.max(1, Math.ceil(total / 25));
 
   const hasActiveFilters = Boolean(search.trim() || categoryFilter || statusFilter || availabilityFilter);
 
@@ -354,16 +364,16 @@ export default function FarmerProducts() {
     {!editing && (
       <div className="farmer-product-toolbar" role="search" aria-label="Product search and filters">
         <label className="farmer-field">Search products
-          <input type="search" value={search} onChange={event => setSearch(event.target.value)} placeholder="Search by name" />
+          <input type="search" value={search} onChange={event => { setSearch(event.target.value); setPage(0); }} placeholder="Search by name" />
         </label>
         <label className="farmer-field">Filter by type
-          <select value={categoryFilter} onChange={event => setCategoryFilter(event.target.value)}>
+          <select value={categoryFilter} onChange={event => { setCategoryFilter(event.target.value); setPage(0); }}>
             <option value="">All categories</option>
             {categories.map(category => <option key={category.id} value={String(category.id)}>{category.name}</option>)}
           </select>
         </label>
         <label className="farmer-field">Status
-          <select value={statusFilter} onChange={event => setStatusFilter(event.target.value)}>
+          <select value={statusFilter} onChange={event => { setStatusFilter(event.target.value); setPage(0); }}>
             <option value="">All statuses</option>
             <option value="approved">Approved</option>
             <option value="pending">Pending review</option>
@@ -371,7 +381,7 @@ export default function FarmerProducts() {
           </select>
         </label>
         <label className="farmer-field">Availability
-          <select value={availabilityFilter} onChange={event => setAvailabilityFilter(event.target.value)}>
+          <select value={availabilityFilter} onChange={event => { setAvailabilityFilter(event.target.value); setPage(0); }}>
             <option value="">All availability</option>
             <option value="available">Available</option>
             <option value="unavailable">Unavailable</option>
@@ -381,9 +391,9 @@ export default function FarmerProducts() {
       </div>
     )}
 
-    {!editing && <p className="page-state" role="status" aria-live="polite">{loading ? "Loading your products…" : `${filteredProducts.length} of ${products.length} products shown`}</p>}
+    {!editing && <p className="page-state" role="status" aria-live="polite">{loading ? "Loading your products…" : `${total} of ${summary.total} products shown`}</p>}
 
-    {!editing && (loading ? <p className="page-state" role="status">Loading your products…</p> : products.length === 0 ? <p className="empty-state">Your catalogue is empty. Add a product to get started.</p> : filteredProducts.length === 0 ? <p className="empty-state">No products match these filters. <button type="button" className="text-button" onClick={clearFilters}>Clear filters</button></p> : <>
+    {!editing && (loading ? <p className="page-state" role="status">Loading your products…</p> : summary.total === 0 ? <p className="empty-state">Your catalogue is empty. Add a product to get started.</p> : filteredProducts.length === 0 ? <p className="empty-state">No products match these filters. <button type="button" className="text-button" onClick={clearFilters}>Clear filters</button></p> : <>
       <div className="farmer-table-wrap"><table className="farmer-table"><thead><tr><th>Image</th><th>Product</th><th>Price / unit</th><th>Stock</th><th>Status</th><th>Actions</th></tr></thead><tbody>
         {filteredProducts.map(product => {
           const draft = stockDraft(product);
@@ -422,7 +432,7 @@ export default function FarmerProducts() {
           </tr>;
         })}
       </tbody></table></div>
-      <div className="farmer-pagination"><span>{total ? `Page ${page + 1} of ${total} products` : "No products"}</span><button type="button" className="secondary-button" disabled={page === 0} onClick={() => setPage(value => value - 1)}>Previous</button><button type="button" className="secondary-button" disabled={(page + 1) * 25 >= total} onClick={() => setPage(value => value + 1)}>Next</button></div>
+      <nav className="farmer-pagination" aria-label="Your product pages"><span aria-live="polite">{total ? `Page ${page + 1} of ${totalPages} · ${total} filtered product${total === 1 ? "" : "s"}` : "No products"}</span><button type="button" className="secondary-button" disabled={page === 0} onClick={() => setPage(value => value - 1)}>Previous</button><button type="button" className="secondary-button" disabled={page + 1 >= totalPages} onClick={() => setPage(value => value + 1)}>Next</button></nav>
     </>)}
 
     {!editing && <div className="section-heading"><h2>Add a product</h2><button className="primary-button" onClick={() => { reset(); document.getElementById("product-editor")?.scrollIntoView({ behavior: "smooth" }); }}>Add your first product</button></div>}

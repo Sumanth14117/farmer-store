@@ -5,6 +5,7 @@ import { API_BASE } from "./api.js";
 import { FALLBACK_IMAGE, cartItemImage } from "./imageUrlModel.js";
 import { cartUnitLabel } from "./marketplaceModel";
 import { farmerProfilePath } from "./farmerProfileModel";
+import DeliveryCoveragePanel from "./DeliveryCoveragePanel";
 
 const origin = typeof window !== "undefined" ? window.location.origin : undefined;
 
@@ -37,7 +38,7 @@ function groupItems(cart) {
   return [...groups.values()];
 }
 
-export default function Cart({ cart, setCart, notice = "" }) {
+export default function Cart({ cart, setCart, notice = "", user = null, unverified = false }) {
   const navigate = useNavigate();
   const [removingKeys, setRemovingKeys] = useState(() => new Set());
   const removalTimersRef = useRef(new Map());
@@ -145,6 +146,7 @@ export default function Cart({ cart, setCart, notice = "" }) {
           <Link className="cart-summary-link text-link" to="/store">Continue shopping</Link>
         </aside>
       </div>
+      <DeliveryCoveragePanel cart={cart} user={user} unverified={unverified} />
     </>}
   </section>;
 }

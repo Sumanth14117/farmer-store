@@ -3,6 +3,7 @@ import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { initializeSession } from "./api";
 import { useAuth } from "./useAuth";
 import { authCallbackErrorMessage, safeCallbackReturnTo } from "./oauthCallbackModel";
+import { forgetReturnTo } from "./returnTo";
 
 export default function AuthCallback() {
   const [params] = useSearchParams();
@@ -20,7 +21,8 @@ export default function AuthCallback() {
   useEffect(() => {
     let active = true;
     // An error callback shows its message immediately and never restores a session.
-    if (error) return;
+    // Clear any stale post-login destination so it cannot affect a later sign-in.
+    if (error) { forgetReturnTo(); return; }
     if (linked) {
       const timer = setTimeout(() => navigate("/profile", { replace: true }), 1000);
       return () => clearTimeout(timer);
@@ -30,10 +32,11 @@ export default function AuthCallback() {
     initializeSession().then((data) => {
       if (!active) return;
       if (data && !data.unavailable && data.accessToken && data.user) {
-        try { window.sessionStorage.removeItem("fs:returnTo"); } catch { /* ignore */ }
+        forgetReturnTo();
         login(data.accessToken, data.user);
         navigate(returnTo, { replace: true });
       } else {
+        forgetReturnTo();
         setFailed(true);
         setMessage(data?.unavailable
           ? "The sign-in service could not be reached. Please try again."
@@ -41,6 +44,7 @@ export default function AuthCallback() {
       }
     }).catch(() => {
       if (!active) return;
+      forgetReturnTo();
       setFailed(true);
       setMessage("Google sign-in could not be completed. Please try again.");
     });

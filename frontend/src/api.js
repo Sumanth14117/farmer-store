@@ -338,8 +338,9 @@ export const updateAdminStatus = (id, status) => apiRequest(`/admin/users/${id}/
     status
   })
 });
-export const getProducts = (params = {}) => { const query = new URLSearchParams(Object.entries(params).filter(([, value]) => value !== undefined && value !== "")); return apiRequest(`/products${query.size ? `?${query}` : ""}`, { auth: false }); };
+export const getProducts = (params = {}, options = {}) => { const query = new URLSearchParams(Object.entries(params).filter(([, value]) => value !== undefined && value !== "")); return apiRequest(`/products${query.size ? `?${query}` : ""}`, { auth: false, ...options }); };
 export const getProduct = id => apiRequest(`/products/${encodeURIComponent(id)}`, { auth: false });
+export const getRelatedProducts = (id, limit = 4) => apiRequest(`/products/${encodeURIComponent(id)}/related?limit=${encodeURIComponent(limit)}`, { auth: false });
 export const getProductCategories = () => apiRequest("/products/categories", { auth: false });
 export const getSearchSuggestions = (q, options = {}) => apiRequest(`/marketplace/suggestions?q=${encodeURIComponent(q)}`, { auth: false, ...options });
 export const getFeaturedProducts = () => apiRequest("/marketplace/featured", { auth: false });
@@ -383,10 +384,12 @@ export const removeAdminCategoryImage = id => apiRequest(`/admin/image-sources/c
 export const getAdminImageSources = (params = {}) => { const query = new URLSearchParams(Object.entries(params).filter(([, value]) => value !== undefined && value !== "")); return apiRequest(`/admin/image-sources/images${query.size ? `?${query}` : ""}`); };
 export const reviewAdminImageRights = (imageId, body) => apiRequest(`/admin/image-sources/uploads/${encodeURIComponent(imageId)}/rights`, { method: "PATCH", body: json(body) });
 export const reviewUploadedImageRights = (imageId, body) => apiRequest(`/admin/image-sources/uploads/${encodeURIComponent(imageId)}/rights`, { method: "PATCH", body: json(body) });
-export const getOrders = () => apiRequest("/orders");
+export const getOrders = (params = {}) => { const query = new URLSearchParams(Object.entries(params || {}).filter(([, value]) => value !== undefined && value !== null && value !== "")); return apiRequest(`/orders${query.size ? `?${query}` : ""}`); };
+export const cancelUnpaidOrder = id => apiRequest(`/orders/${encodeURIComponent(id)}/cancel`, { method: "POST", body: "{}" });
 export const getOrder = id => apiRequest(`/orders/${encodeURIComponent(id)}`);
 export const getOrderTracking = id => apiRequest(`/order-tracking/orders/${encodeURIComponent(id)}`);
 export const requestOrderCancellation = (orderId, body) => apiRequest(`/order-tracking/orders/${encodeURIComponent(orderId)}/cancellation-requests`, { method: "POST", body: json(body) });
+export const confirmPickupCollection = (orderId, fulfillmentId) => apiRequest(`/order-tracking/orders/${encodeURIComponent(orderId)}/pickup-confirm`, { method: "POST", body: json({ fulfillmentId }) });
 export const requestOrderRefund = (orderId, body, idempotencyKey) => apiRequest(`/order-tracking/orders/${encodeURIComponent(orderId)}/refund-requests`, {
   method: "POST",
   headers: { "Idempotency-Key": idempotencyKey },
@@ -399,6 +402,7 @@ export const updateFarmerFulfillment = (id, status) => apiRequest(`/farmer/order
 export const getFarmerDeliverySettings = () => apiRequest("/farmer/delivery-settings");
 export const saveFarmerDeliverySettings = body => apiRequest("/farmer/delivery-settings", { method: "PATCH", body: json(body) });
 export const updateFarmerDeliveryEta = (id, body) => apiRequest(`/farmer/orders/${encodeURIComponent(id)}/delivery-eta`, { method: "PATCH", body: json(body) });
+export const reportFarmerDeliveryException = (id, reason) => apiRequest(`/farmer/orders/${encodeURIComponent(id)}/delivery-exceptions`, { method: "POST", body: json({ reason }) });
 export const reviewFarmerCancellation = (id, decision, reason) => apiRequest(`/farmer/orders/cancellation-requests/${encodeURIComponent(id)}/decision`, { method: "POST", body: json({ decision, ...(reason ? { reason } : {}) }) });
 export const getAdminOrderCancellations = (status = "pending") => apiRequest(`/admin/order-requests/cancellations?status=${encodeURIComponent(status)}`);
 export const reviewAdminCancellation = (id, decision, reason) => apiRequest(`/admin/order-requests/cancellations/${encodeURIComponent(id)}/decision`, { method: "POST", body: json({ decision, ...(reason ? { reason } : {}) }) });
@@ -435,6 +439,7 @@ export const getAdminNotificationDeliveries = (params = {}) => { const query = n
 export const retryAdminNotificationDelivery = id => apiRequest(`/admin/order-oversight/notifications/${encodeURIComponent(id)}/retry`, { method: "POST", body: "{}" });
 export const getNotifications = () => apiRequest("/notifications");
 export const markNotificationRead = id => apiRequest(`/notifications/${encodeURIComponent(id)}/read`, { method: "PATCH", body: "{}" });
+export const markAllNotificationsRead = () => apiRequest("/notifications/read-all", { method: "PATCH", body: "{}" });
 export const updateNotificationPreferences = body => apiRequest("/notifications/preferences", { method: "PUT", body: json(body) });
 export const placeOrder = (body, idempotencyKey) => apiRequest("/orders", {
   method: "POST",

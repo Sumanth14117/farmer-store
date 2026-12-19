@@ -92,6 +92,7 @@ test("product detail renders several Add to cart buttons but exactly one in the 
         offers_truncated: false,
       });
     }
+    if (value.includes("/products/1/related")) return json({ products: related, limit: 4 });
     if (value.includes("/products/1")) return json({ product });
     if (value.includes("/products?")) return json({ products: related, total: related.length, limit: 24, offset: 0 });
     return json({});

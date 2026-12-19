@@ -624,6 +624,7 @@ label.checkbox-row {
 .pdp-back:hover { text-decoration: underline; }
 .product-detail {
   grid-template-columns: minmax(0, 1.05fr) minmax(0, .95fr);
+  align-items: start;
   gap: clamp(22px, 4vw, 48px);
   margin: 0;
   padding: clamp(18px, 3vw, 34px);
@@ -1299,20 +1300,22 @@ label.checkbox-row {
   .market-results-heading { align-items: flex-start; flex-direction: column; gap: 8px; }
   .product-stock { display: block; text-align: left; }
   .farmer-card { padding: 10px 12px; }
-  .pdp-page { gap: 16px; }
+  .pdp-page { gap: 16px; padding-bottom: calc(78px + env(safe-area-inset-bottom)); }
   .product-detail { grid-template-columns: 1fr; padding: 14px; border-radius: var(--mk-radius-md); }
   .product-gallery-main { max-height: 340px; }
   .pdp-info h1 { font-size: clamp(1.7rem, 7.4vw, 2.2rem); }
   .pdp-buy-row { grid-template-columns: auto minmax(0, 1fr) auto; }
   .pdp-mobile-bar {
-    position: sticky;
+    position: fixed;
+    right: 0;
     bottom: 0;
+    left: 0;
     z-index: 15;
     display: flex;
     align-items: center;
     gap: 10px;
-    margin: 0 -12px -20px;
-    padding: 10px 12px calc(10px + env(safe-area-inset-bottom));
+    margin: 0;
+    padding: 10px max(12px, env(safe-area-inset-right)) calc(10px + env(safe-area-inset-bottom)) max(12px, env(safe-area-inset-left));
     border-top: 1px solid var(--border-default);
     background: var(--surface-elevated);
     box-shadow: 0 -8px 22px rgba(15, 28, 20, .12);
@@ -1690,6 +1693,8 @@ label.checkbox-row {
   border-radius: 14px;
   background: var(--surface-soft);
 }
+.category-strip-wrap { position: relative; min-width: 0; }
+.category-strip-hint { display: none; }
 .category-strip {
   display: flex;
   flex-wrap: wrap;
@@ -1774,7 +1779,7 @@ label.checkbox-row {
   gap: 8px;
   margin: 0;
   color: var(--mk-eyebrow);
-  font-size: .7rem;
+  font-size: .75rem;
   font-weight: 800;
   letter-spacing: .09em;
 }
@@ -1782,7 +1787,7 @@ label.checkbox-row {
   padding: 4px 9px;
   border: 1px solid color-mix(in srgb, currentColor 18%, transparent);
   background: color-mix(in srgb, currentColor 10%, var(--surface));
-  font-size: .7rem;
+  font-size: .75rem;
   letter-spacing: .01em;
 }
 .product-card .product-content h2 {
@@ -1820,7 +1825,7 @@ label.checkbox-row {
 .product-card .product-stock {
   margin-left: auto;
   color: var(--text-muted);
-  font-size: .76rem;
+  font-size: .8rem;
   font-weight: 600;
   white-space: nowrap;
 }
@@ -1836,12 +1841,12 @@ label.checkbox-row {
   gap: 3px 5px;
   padding-top: 1px;
   color: var(--text-muted);
-  font-size: .81rem;
+  font-size: .84rem;
   line-height: 1.42;
 }
 .product-card .product-location > span:first-child {
   color: var(--text-muted);
-  font-size: .68rem;
+  font-size: .72rem;
   font-weight: 750;
   letter-spacing: .06em;
   text-transform: uppercase;
@@ -1851,8 +1856,8 @@ label.checkbox-row {
 .product-card .image-attribution-compact {
   margin: 0;
   color: var(--text-muted);
-  font-size: .7rem;
-  line-height: 1.35;
+  font-size: .75rem;
+  line-height: 1.45;
 }
 .product-card .product-card-actions {
   gap: 8px;
@@ -2284,6 +2289,9 @@ label.checkbox-row {
     scroll-snap-type: x proximity;
   }
   .category-chip { scroll-snap-align: start; min-height: 42px; }
+  .category-strip-wrap { position: relative; min-width: 0; }
+  .category-strip-wrap::after { position: absolute; top: 0; right: 0; bottom: 10px; width: 36px; background: linear-gradient(90deg, transparent, var(--surface)); content: ""; pointer-events: none; }
+  .category-strip-hint { display: inline-flex; position: absolute; right: 4px; bottom: 8px; align-items: center; padding: 2px 8px; border: 1px solid var(--border-default); border-radius: 999px; background: var(--surface-elevated); color: var(--text-muted); font-size: .68rem; font-weight: 700; letter-spacing: .02em; pointer-events: none; box-shadow: 0 2px 6px rgba(23, 61, 36, .12); }
   .product-grid { gap: 14px; }
   .experience-section { border-radius: 18px; }
 }
@@ -2306,8 +2314,8 @@ label.checkbox-row {
   .product-card .product-card-actions { gap: 6px; padding-top: 8px; }
   .product-card .product-card-actions .add-to-cart-button { flex: 1 1 96px; min-height: 44px; padding: 8px 10px; font-size: .82rem; }
   .product-card .wishlist-button { min-width: 44px; min-height: 44px; padding: 8px 10px; font-size: .78rem; }
-  .product-card .product-meta { font-size: .66rem; gap: 4px 6px; }
-  .product-card .product-meta .status-pill { padding: 3px 7px; font-size: .66rem; }
+  .product-card .product-meta { font-size: .75rem; gap: 4px 6px; }
+  .product-card .product-meta .status-pill { padding: 3px 7px; font-size: .75rem; }
 }
 
 @media (max-width: 380px) {
@@ -2477,7 +2485,7 @@ label.checkbox-row {
 }
 
 .store-page > .store-heading .eyebrow {
-  color: var(--mk-forest);
+  color: var(--mk-eyebrow);
   font-weight: 800;
   letter-spacing: .14em;
 }
@@ -2559,7 +2567,7 @@ label.checkbox-row {
 
 .product-card .product-price-row .product-price {
   font-size: 1.35rem;
-  color: var(--mk-forest);
+  color: var(--mk-price-ink);
 }
 
 .product-card .product-description {
@@ -2627,4 +2635,19 @@ label.checkbox-row {
   .market-toolbar {
     padding: 12px;
   }
+}
+
+/* The page fade keeps a transformed <main> on some engines; skip it on PDP so the fixed add-to-cart bar docks to the viewport. */
+.navbar + main:has(.pdp-page) { animation: none; }
+
+/* Mobile suggestions flow in place so they never cover Category or Sort controls. */
+@media (max-width: 700px) {
+  .search-autocomplete .search-suggestions { position: static; margin-top: 6px; max-height: 260px; box-shadow: none; }
+}
+
+/* Related products adapt to small result counts without leaving wide gaps. */
+.pdp-related .product-grid:has(> .product-card:only-child) { grid-template-columns: minmax(0, 380px); }
+@media (min-width: 900px) {
+  .pdp-related .product-grid:has(> .product-card:nth-child(2):last-child) { grid-template-columns: repeat(2, minmax(0, 340px)); }
+  .pdp-related .product-grid:has(> .product-card:nth-child(3):last-child) { grid-template-columns: repeat(3, minmax(0, 340px)); }
 }

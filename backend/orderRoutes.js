@@ -98,6 +98,65 @@ function hasClientDiscount(body) {
     .some((key) => Object.hasOwn(body || {}, key));
 }
 
+// Phase 5.20 order history filters. These are additive query options on the existing
+// customer list endpoint; ownership stays scoped by user_id in the base query.
+const ORDER_HISTORY_STATUSES = new Set(["all", "pending_payment", "confirmed", "fulfilled", "cancelled", "expired"]);
+const ORDER_HISTORY_PAYMENT_STATUSES = new Set(["all", "pending", "paid", "failed", "refunded"]);
+const ORDER_HISTORY_METHODS = new Set(["all", "delivery", "pickup"]);
+const ORDER_HISTORY_MAX_LIMIT = 50;
+const ORDER_HISTORY_DEFAULT_LIMIT = 20;
+const ACTIVE_TRACKING_STATUSES = new Set(["confirmed", "processing", "packed", "dispatched", "in_transit", "out_for_delivery", "partially_fulfilled"]);
+
+function parseHistoryInteger(value, { fallback, min, max }) {
+  if (value === undefined || value === "") return fallback;
+  if (typeof value !== "string" || !/^\d{1,9}$/.test(value)) return null;
+  const parsed = Number(value);
+  return Number.isSafeInteger(parsed) && parsed >= min && parsed <= max ? parsed : null;
+}
+
+function aggregateOrderTrackingStatus(status, fulfillmentStatuses) {
+  if (!fulfillmentStatuses.length) return status;
+  if (fulfillmentStatuses.every((entry) => entry === "delivered")) return "delivered";
+  if (fulfillmentStatuses.every((entry) => ["cancelled", "rejected"].includes(entry))) return "cancelled";
+  if (fulfillmentStatuses.some((entry) => ["cancelled", "rejected"].includes(entry))) return "partially_fulfilled";
+  const sequence = ["confirmed", "processing", "packed", "dispatched", "in_transit", "out_for_delivery", "delivered"];
+  return sequence[Math.min(...fulfillmentStatuses.map((entry) => sequence.indexOf(entry)).filter((index) => index >= 0))] || status;
+}
+
+function orderSummaryGroup(order) {
+  if (order.status === "cancelled" || order.status === "expired" || order.trackingStatus === "cancelled") return "cancelled";
+  if (order.status === "fulfilled" || order.status === "delivered" || order.trackingStatus === "delivered") return "completed";
+  if (order.status === "pending_payment" || order.status === "pending") return "pendingPayment";
+  if (order.status === "confirmed" || ACTIVE_TRACKING_STATUSES.has(order.trackingStatus)) return "inProgress";
+  return "other";
+}
+
+function matchesHistorySearch(order, term) {
+  if (!term) return true;
+  const idTerm = term.replace(/^#/, "");
+  if (/^\d+$/.test(idTerm) && String(order.id) === idTerm) return true;
+  const lowered = term.toLowerCase();
+  return order.items.some((item) => String(item.name || "").toLowerCase().includes(lowered));
+}
+
+function orderMethodsFromSnapshot(row) {
+  const stored = parseJson(row.items, []);
+  const rawItems = Array.isArray(stored) ? stored : Array.isArray(stored?.items) ? stored.items : [];
+  return [...new Set(rawItems
+    .map((item) => item && typeof item === "object" ? item.deliveryMethod : null)
+    .filter((method) => method === "delivery" || method === "pickup"))];
+}
+
+async function chunkedRows(db, column, ids, sql) {
+  const rows = [];
+  for (let index = 0; index < ids.length; index += 200) {
+    const slice = ids.slice(index, index + 200);
+    const marks = slice.map(() => "?").join(",");
+    rows.push(...await all(db, sql(marks), slice));
+  }
+  return rows;
+}
+
 function createOrderRouter({ db, auth, reservationTtlMs, now = () => new Date() }) {
   const router = express.Router();
   // Sensitive order/payment data must never be cached by intermediaries or browsers.
@@ -406,9 +465,85 @@ function createOrderRouter({ db, auth, reservationTtlMs, now = () => new Date() 
   });
 
   router.get("/", auth, async (req, res) => {
+    const pick = (key) => req.query[key] === undefined || req.query[key] === "" ? "all" : req.query[key];
+    const status = pick("status");
+    const paymentStatus = pick("paymentStatus");
+    const method = pick("method");
+    if (typeof status !== "string" || !ORDER_HISTORY_STATUSES.has(status)) return res.status(400).json({ error: "Invalid order status filter" });
+    if (typeof paymentStatus !== "string" || !ORDER_HISTORY_PAYMENT_STATUSES.has(paymentStatus)) return res.status(400).json({ error: "Invalid payment status filter" });
+    if (typeof method !== "string" || !ORDER_HISTORY_METHODS.has(method)) return res.status(400).json({ error: "Invalid fulfillment method filter" });
+    if (req.query.q !== undefined && typeof req.query.q !== "string") return res.status(400).json({ error: "Search text must be a single value" });
+    const term = typeof req.query.q === "string" ? req.query.q.trim() : "";
+    if (term.length > 80) return res.status(400).json({ error: "Search text must be 80 characters or fewer" });
+    const page = parseHistoryInteger(req.query.page, { fallback: 1, min: 1, max: 100000 });
+    if (page === null) return res.status(400).json({ error: "Invalid page number" });
+    const limit = parseHistoryInteger(req.query.limit, { fallback: ORDER_HISTORY_DEFAULT_LIMIT, min: 1, max: ORDER_HISTORY_MAX_LIMIT });
+    if (limit === null) return res.status(400).json({ error: `Limit must be between 1 and ${ORDER_HISTORY_MAX_LIMIT}` });
     try {
       const rows = await all(db, "SELECT * FROM orders WHERE user_id = ? ORDER BY created_at DESC, id DESC", [req.user.id]);
-      return res.json({ orders: rows.map(decodeOrder) });
+      const decoded = rows.map(decodeOrder);
+      const orderIds = rows.map((row) => Number(row.id));
+      const quoteRows = orderIds.length
+        ? await chunkedRows(db, "order_id", orderIds,
+          (marks) => `SELECT order_id, selected_method FROM order_delivery_quotes WHERE order_id IN (${marks}) ORDER BY id`)
+        : [];
+      const fulfillmentRows = orderIds.length
+        ? await chunkedRows(db, "order_id", orderIds,
+          (marks) => `SELECT order_id, status FROM order_fulfillments WHERE order_id IN (${marks}) ORDER BY id`)
+        : [];
+      const methodsByOrder = new Map();
+      for (const row of quoteRows) {
+        const orderId = Number(row.order_id);
+        const list = methodsByOrder.get(orderId) || [];
+        if (!list.includes(row.selected_method)) list.push(row.selected_method);
+        methodsByOrder.set(orderId, list);
+      }
+      const statusesByOrder = new Map();
+      for (const row of fulfillmentRows) {
+        const orderId = Number(row.order_id);
+        const list = statusesByOrder.get(orderId) || [];
+        list.push(row.status);
+        statusesByOrder.set(orderId, list);
+      }
+      const enriched = decoded.map((order, index) => {
+        const snapshotMethods = orderMethodsFromSnapshot(rows[index]);
+        const methods = methodsByOrder.get(Number(order.id)) || snapshotMethods;
+        const statuses = statusesByOrder.get(Number(order.id)) || [];
+        const trackingStatus = aggregateOrderTrackingStatus(order.status, statuses);
+        const statusCounts = {};
+        for (const entry of statuses) statusCounts[entry] = (statusCounts[entry] || 0) + 1;
+        return {
+          ...order,
+          itemCount: order.items.reduce((sum, item) => sum + (Number(item.qty) || 0), 0),
+          methods,
+          trackingStatus,
+          fulfillmentSummary: {
+            total: statuses.length,
+            statuses: statusCounts,
+            methods,
+            hasMixedMethods: methods.length > 1,
+          },
+        };
+      });
+      const summary = { total: enriched.length, pendingPayment: 0, inProgress: 0, completed: 0, cancelled: 0, other: 0 };
+      for (const order of enriched) summary[orderSummaryGroup(order)] += 1;
+      const filtered = enriched.filter((order) => {
+        if (status !== "all" && order.status !== status) return false;
+        if (paymentStatus !== "all" && order.paymentStatus !== paymentStatus) return false;
+        if (method !== "all" && !order.methods.includes(method)) return false;
+        return matchesHistorySearch(order, term);
+      });
+      const total = filtered.length;
+      const start = (page - 1) * limit;
+      const pageRows = filtered.slice(start, start + limit);
+      return res.json({
+        orders: pageRows,
+        page,
+        limit,
+        total,
+        hasMore: start + pageRows.length < total,
+        summary,
+      });
     } catch {
       return res.status(500).json({ error: "Unable to load order history" });
     }

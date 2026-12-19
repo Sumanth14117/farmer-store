@@ -183,13 +183,17 @@
 .auth-google-help { margin: -8px 0 0; color: #59685d; font-size: .78rem; line-height: 1.45; text-align: center; }
 .auth-forgot-row { display: flex; justify-content: flex-end; margin-top: -8px; }
 .auth-experience a { color: #285c35; font-weight: 700; text-underline-offset: 3px; }
-.auth-forgot-row a { font-size: .8rem; }
+.auth-forgot-row a { display: inline-flex; align-items: center; min-height: 44px; font-size: .8rem; }
 .auth-experience .auth-card .switch { margin: 0; color: #667267; font-size: .85rem; line-height: 1.5; text-align: center; }
-.auth-experience .auth-card .switch a { color: var(--auth-forest); }
+.auth-experience .auth-card .switch a { display: inline-flex; align-items: center; min-height: 44px; color: var(--auth-forest); }
 .auth-experience .form-error { margin: 0; border: 1px solid #e3b9b2; border-radius: 9px; padding: 11px 13px; background: #fff0ec; color: #8b2a20; font-size: .83rem; line-height: 1.45; }
 .auth-experience .auth-card .otp-secondary,
 .auth-experience .auth-card .link-button { min-height: 42px; border: 1px solid #cbd4c8; border-radius: 9px; background: transparent; color: var(--auth-forest); font-weight: 700; }
 .auth-experience .auth-card .link-button { min-height: auto; border: 0; padding: 0; text-decoration: underline; }
+.auth-experience .auth-status { margin: 0; border: 1px solid #b8d3b0; border-radius: 9px; padding: 11px 13px; background: #f0f7ec; color: #1f4a2e; font-size: .84rem; line-height: 1.45; }
+.auth-experience .auth-card .form-success { margin: 0; border: 1px solid #b8d3b0; border-radius: 9px; padding: 11px 13px; background: #f0f7ec; color: #1f4a2e; font-size: .84rem; line-height: 1.45; }
+.auth-experience .otp-intro strong { overflow-wrap: anywhere; }
+.auth-experience .auth-card .otp-digit:disabled { opacity: .64; cursor: not-allowed; }
 .auth-experience .otp-intro { margin: 0; color: #59685d; line-height: 1.55; }
 .auth-experience .otp-help { margin: -8px 0 0; color: #637064; font-size: .82rem; }
 .auth-experience .otp-card input { text-align: center; font-size: 1.2rem; font-variant-numeric: tabular-nums; letter-spacing: .35em; }
@@ -296,4 +300,6 @@ html[data-theme="dark"] .auth-experience .auth-card .otp-secondary { border-colo
 html[data-theme="dark"] .auth-experience .auth-card .otp-secondary:hover:not(:disabled) { background: #26382d; }
 html[data-theme="dark"] .auth-experience .otp-resend-hint { color: #c4d0c3; }
 html[data-theme="dark"] .auth-experience .otp-help.is-expired { color: #f0a29b; }
-html[data-theme="dark"] .auth-experience .otp-status { border-color: #3f6a4c; background: #1e3326; color: #cfe6d2; }
+html[data-theme="dark"] .auth-experience .otp-status,
+html[data-theme="dark"] .auth-experience .auth-status,
+html[data-theme="dark"] .auth-experience .auth-card .form-success { border-color: #3f6a4c; background: #1e3326; color: #cfe6d2; }

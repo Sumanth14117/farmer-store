@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { Link } from "react-router-dom";
+import { Link, useLocation, useNavigate } from "react-router-dom";
 import { localProductImage } from "../productImages";
 import ImageAttribution from "../ImageAttribution";
 import ReviewBox from "../ReviewBox";
@@ -14,7 +14,9 @@ const addedStateDuration = 1400;
 
 export default function ProductCard({ product, onAdd, showReviews = false, showAttribution = false, addLabel = "Add to cart" }) {
   const { user } = useAuth();
-  const { savedIds, pending, toggle } = useWishlist();
+  const location = useLocation();
+  const navigate = useNavigate();
+  const { savedIds, pending, toggle, ready, loadError = "", mutationErrors = {}, notice = null, reload } = useWishlist();
   const [imageFailed, setImageFailed] = useState(false);
   const [addState, setAddState] = useState("idle");
   const [addError, setAddError] = useState("");
@@ -23,6 +25,17 @@ export default function ProductCard({ product, onAdd, showReviews = false, showA
   const mountedRef = useRef(true);
   const saved = savedIds.has(Number(product.id));
   const busy = pending.has(Number(product.id));
+  const wishlistReady = ready ?? true;
+  const isCustomer = user?.role === "customer";
+  const showWishlist = !user || isCustomer;
+  const wishlistLoading = isCustomer && !wishlistReady && !loadError;
+  const wishlistFailed = isCustomer && !wishlistReady && !!loadError;
+  const showWishlistFeedback = location.pathname !== "/wishlist";
+  const wishlistNotice = notice?.productId === Number(product.id) ? notice.message : "";
+  const wishlistError = mutationErrors[Number(product.id)] || "";
+  function openWishlistSignIn() {
+    navigate(`/login?returnTo=${encodeURIComponent(location.pathname + location.search)}`);
+  }
   const availability = availabilityState(product);
   const hasStock = availability.state !== "sold_out";
   const adding = addState === "adding";
@@ -94,7 +107,12 @@ export default function ProductCard({ product, onAdd, showReviews = false, showA
       </p>}
       {showAttribution && <ImageAttribution image={product.primary_image} compact />}
       <div className="product-card-actions">
-        {user?.role === "customer" && <button className={`wishlist-button${saved ? " is-saved" : ""}`} type="button" disabled={busy} aria-pressed={saved} aria-label={saved ? `Remove ${product.name} from wishlist` : `Save ${product.name} to wishlist`} onClick={() => toggle(product)}>{saved ? "♥ Saved" : "♡ Save"}</button>}
+        {showWishlist && (isCustomer ? (wishlistLoading
+          ? <button className="wishlist-button is-loading" type="button" disabled aria-busy="true" aria-label={`Loading wishlist for ${product.name}`}>Loading…</button>
+          : wishlistFailed
+            ? <button className="wishlist-button is-unavailable" type="button" onClick={reload} aria-label={`Retry loading wishlist for ${product.name}`}>Retry wishlist</button>
+            : <button className={`wishlist-button${saved ? " is-saved" : ""}`} type="button" disabled={busy} aria-busy={busy} aria-pressed={saved} aria-label={saved ? `Remove ${product.name} from wishlist` : `Save ${product.name} to wishlist`} onClick={() => toggle(product)}>{saved ? "♥ Saved" : "♡ Save"}</button>
+        ) : <button className="wishlist-button is-guest" type="button" aria-label={`Sign in to save ${product.name} to wishlist`} title="Sign in to save products to your account wishlist" onClick={openWishlistSignIn}>♡ Sign in to save</button>)}
         {onAdd && <button
           className={`primary-button add-to-cart-button${adding ? " is-loading" : ""}${added ? " is-added" : ""}`}
           type="button"
@@ -105,6 +123,8 @@ export default function ProductCard({ product, onAdd, showReviews = false, showA
           <span>{addButtonLabel}</span>
         </button>}
       </div>
+      {isCustomer && showWishlistFeedback && wishlistError && <p className="wishlist-feedback form-error" role="alert">{wishlistError}</p>}
+      {isCustomer && showWishlistFeedback && wishlistNotice && !wishlistError && <p className="wishlist-feedback" role="status">{wishlistNotice}</p>}
       {onAdd && <span className="sr-only" role="status" aria-live="polite">{added ? `${product.name} added to cart.` : ""}</span>}
       {addError && <p className="form-error" role="alert">{addError}</p>}
       <Link className="product-details-link" to={`/products/${product.id}`}>Product details <span aria-hidden="true">→</span></Link>

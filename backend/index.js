@@ -110,6 +110,13 @@ function createApp(options = {}) {
       maxBuckets: config.rateLimitMaxBuckets,
       message: "Too many marketplace requests. Try again later."
     }),
+    productReadLimit = options.productReadRateLimit || createRateLimiter({
+      windowMs: config.productReadRateLimitWindowMs,
+      max: config.productReadRateLimitMax,
+      globalMax: config.productReadGlobalRateLimitMax,
+      maxBuckets: config.rateLimitMaxBuckets,
+      message: "Too many product requests. Try again later."
+    }),
     farmerApplicationWriteLimit = options.farmerApplicationWriteLimit || createWriteLimiter({
       name: "farmer application writes",
       max: config.farmerApplicationWriteRateLimitMax,
@@ -332,7 +339,15 @@ function createApp(options = {}) {
     db,
     auth
   }));
-  app.use("/api/products", createProductRouter({
+  // Public product discovery reads get their own bounded limiter. Authenticated farmer
+  // management paths (/api/products/mine...) and all writes bypass this public read budget.
+  function publicProductReadLimit(req, res, next) {
+    if (req.method !== "GET" && req.method !== "HEAD") return next();
+    const pathname = (req.originalUrl || req.url || "").split("?")[0];
+    if (pathname === "/api/products/mine" || pathname.startsWith("/api/products/mine/")) return next();
+    return productReadLimit(req, res, next);
+  }
+  app.use("/api/products", publicProductReadLimit, createProductRouter({
     db,
     auth
   }));

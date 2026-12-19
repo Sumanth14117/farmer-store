@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Link, useNavigate, useSearchParams } from "react-router-dom";
+import { Link, useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import { getGoogleStatus, loginUser, startGoogleLogin, verifyMfaLogin } from "./api";
 import { useAuth } from "./useAuth";
 import { googleStatusFromError, googleStatusFromResult, googleStatusHelp, googleStatusLabel, isBrowserOnline } from "./googleStatusModel.js";
@@ -8,6 +8,7 @@ import OtpForm from "./components/OtpForm";
 import MfaCodeInput from "./components/MfaCodeInput";
 import AuthExperience, { GoogleMark } from "./AuthExperience";
 import AuthPasswordField from "./AuthPasswordField";
+import { forgetReturnTo, rememberReturnTo, safeReturnTo } from "./returnTo";
 import "./Login.css";
 
 export default function Login() {
@@ -21,14 +22,10 @@ export default function Login() {
   const [useRecovery, setUseRecovery] = useState(false);
   const [unverified, setUnverified] = useState(null);
   const navigate = useNavigate();
+  const location = useLocation();
   const [searchParams] = useSearchParams();
   const { login } = useAuth();
-  // Only allow internal paths as a post-login destination.
-  function safeReturnTo(value) {
-    if (typeof value !== "string" || !value.startsWith("/") || value.startsWith("//") || value.includes("\\")) return "/store";
-    try { if (new URL(value, window.location.origin).origin !== window.location.origin) return "/store"; } catch { return "/store"; }
-    return value;
-  }
+  const [notice, setNotice] = useState(() => (typeof location.state?.message === "string" ? location.state.message : ""));
   const returnTo = safeReturnTo(searchParams.get("returnTo"));
 
   useEffect(() => {
@@ -57,14 +54,20 @@ export default function Login() {
 
   async function submit(event) {
     event.preventDefault();
+    if (busy) return;
     setMessage("");
+    setNotice("");
+    const trimmedEmail = email.trim();
+    if (!trimmedEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmedEmail)) { setMessage("Enter a valid email address."); return; }
+    if (!password) { setMessage("Enter your password."); return; }
     setBusy(true);
     try {
-      const result = await loginUser({ email, password });
+      const result = await loginUser({ email: trimmedEmail, password });
       if (result.mfaRequired) {
         setMfaChallenge(result.challengeToken);
         return;
       }
+      forgetReturnTo();
       login(result.accessToken, result.user);
       navigate(returnTo, { replace: true });
     } catch (error) {
@@ -80,13 +83,16 @@ export default function Login() {
 
   async function submitMfa(event) {
     event.preventDefault();
+    if (busy) return;
     setMessage("");
+    setNotice("");
     setBusy(true);
     try {
       const body = { challengeToken: mfaChallenge };
       if (useRecovery) body.recoveryCode = mfaCode;
       else body.code = mfaCode;
       const result = await verifyMfaLogin(body);
+      forgetReturnTo();
       login(result.accessToken, result.user);
       navigate(returnTo, { replace: true });
     } catch (error) {
@@ -97,12 +103,15 @@ export default function Login() {
   }
 
   async function googleLogin() {
+    if (busy) return;
     setBusy(true);
     setMessage("");
+    setNotice("");
+    rememberReturnTo(returnTo);
     try {
-      try { window.sessionStorage.setItem("fs:returnTo", returnTo); } catch { /* ignore */ }
       await startGoogleLogin();
     } catch (error) {
+      forgetReturnTo();
       setMessage(error.message || "Google sign-in is unavailable");
       setBusy(false);
     }
@@ -149,11 +158,13 @@ export default function Login() {
           resendAfterSeconds={unverified.resendAfterSeconds}
           onVerified={(result) => {
             if (result?.accessToken && result?.user) {
+              forgetReturnTo();
               login(result.accessToken, result.user);
               navigate(returnTo, { replace: true });
             } else {
               setUnverified(null);
-              setMessage("Email verified. Sign in to continue.");
+              setMessage("");
+              setNotice("Email verified. Sign in to continue.");
             }
           }}
           onBack={() => { setUnverified(null); setMessage(""); }}
@@ -165,10 +176,11 @@ export default function Login() {
   return (
     <AuthExperience variant="login">
       <ThemeSelector className="theme-control--auth" />
-      <form className="auth-card" onSubmit={submit}>
+      <form className="auth-card" onSubmit={submit} noValidate>
         <p className="auth-kicker">Welcome back</p>
         <h1>Sign in</h1>
         <p className="subtitle">Your favorite local harvest is just around the corner.</p>
+        {notice && <p className="auth-status" role="status">{notice}</p>}
         {returnTo !== "/store" && <p className="auth-google-help" role="status">Sign in to continue to {returnTo}.</p>}
         <div className="auth-form-fields">
           <label htmlFor="login-email">Email address
@@ -186,7 +198,7 @@ export default function Login() {
           <GoogleMark />{googleStatusLabel(googleStatus)}
         </button>
         {googleStatusHelp(googleStatus) && <p className="auth-google-help" role="status">{googleStatusHelp(googleStatus)}</p>}
-        <p className="switch">New to Farmer Store? <Link to="/signup">Create an account</Link></p>
+        <p className="switch">New to Farmer Store? <Link to={returnTo !== "/store" ? `/signup?returnTo=${encodeURIComponent(returnTo)}` : "/signup"}>Create an account</Link></p>
       </form>
     </AuthExperience>
   );
