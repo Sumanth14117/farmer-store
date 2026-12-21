@@ -11,8 +11,9 @@ process.env.OAUTH_FLOW_ENCRYPTION_KEY = "22".repeat(32);
 process.env.AUTH_RATE_LIMIT_HMAC_SECRET = "33".repeat(32);
 process.env.EMAIL_OUTBOX_ENCRYPTION_KEY = "44".repeat(32);
 process.env.EMAIL_PROVIDER = "dev";
-process.env.CORS_ALLOWED_ORIGINS = "http://localhost:5173";
-process.env.FRONTEND_BASE_URL = "http://localhost:5173";
+process.env.CORS_ALLOWED_ORIGINS = "https://store.example.test";
+process.env.FRONTEND_BASE_URL = "https://store.example.test";
+
 process.env.ENV_FILE = "/tmp/m37-devmailsink-absent.env";
 
 const EO = require("../emailOutbox");

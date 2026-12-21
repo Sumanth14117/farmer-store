@@ -65,13 +65,7 @@ function makePublicProduct(row) {
   delete product.auto_sold_out;
   return product;
 }
-const SNAPSHOT_FIELDS = ["id", "name", "description", "price", "price_minor", "location", "category_id", "attributes_json", "unit", "quantity", "harvest_date", "available", "approval_status", "archived_at", "primary_image_id", "primary_external_image_id"];
-function productContentVersion(product, images) {
-  const snapshot = Object.fromEntries(SNAPSHOT_FIELDS.map((key) => [key, product[key] ?? null]));
-  snapshot.images = images.map(({ id, source, storage_key, mime_type, file_size, sort_order, provider, provider_asset_id, image_url, source_url, creator, attribution_text, attribution_url, license_name, license_url, rights_status }) =>
-    ({ id, source, storage_key, mime_type, file_size, sort_order, provider, provider_asset_id, image_url, source_url, creator, attribution_text, attribution_url, license_name, license_url, rights_status }));
-  return crypto.createHash("sha256").update(JSON.stringify(snapshot)).digest("hex");
-}
+const { SNAPSHOT_FIELDS, canonicalJson, canonicalizeStoredJson, productContentVersion, legacyProductContentVersion, contentVersionMatches } = require("./productContentVersion");
 async function recordProductContentSubmission(db, productId, actorUserId, changeType, previousStatus) {
   const product = await get(db, `SELECT id,name,description,price,price_minor,location,category_id,attributes_json,unit,quantity,harvest_date,available,approval_status,archived_at,primary_image_id,primary_external_image_id FROM products WHERE id=?`, [productId]);
   const uploads = await all(db, "SELECT id,'upload' AS source,storage_key,mime_type,file_size,sort_order,rights_status FROM product_images WHERE product_id=? ORDER BY sort_order,id", [productId]);
@@ -641,4 +635,4 @@ function createProductRouter({ db, auth }) {
   });
   return router;
 }
-module.exports={createProductRouter,makeProduct,parseProduct,farmerEligible,productRow,productContentVersion,recordProductContentSubmission,validateCategoryAttributes};
+module.exports={createProductRouter,makeProduct,parseProduct,farmerEligible,productRow,productContentVersion,legacyProductContentVersion,canonicalJson,canonicalizeStoredJson,contentVersionMatches,recordProductContentSubmission,validateCategoryAttributes};

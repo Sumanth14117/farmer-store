@@ -3,6 +3,7 @@ require("dotenv").config({ path: process.env.ENV_FILE || path.join(__dirname, ".
 const securityMode = require("./securityMode");
 const isProduction = securityMode.deploymentEnv === "production";
 const orderAddressCrypto = require("./orderAddressCrypto");
+const { readDatabaseConfig } = require("./databaseConfig");
 const orderAddressEncryption = orderAddressCrypto.validateOrderAddressEncryptionConfig(process.env, { production: isProduction });
 const configuredProcessCounts = ["INSTANCE_COUNT", "WEB_CONCURRENCY", "CLUSTER_WORKERS"].filter((key) => process.env[key] !== undefined && process.env[key] !== "").map((key) => {
   if (!/^\d+$/.test(process.env[key]) || Number(process.env[key]) !== 1) throw new Error(`${key} must be 1; this SQLite deployment supports one application process`);
@@ -151,10 +152,51 @@ function requireProductionKey(name) {
 }
 requireProductionKey("MFA_ENCRYPTION_KEY");
 requireProductionKey("OAUTH_FLOW_ENCRYPTION_KEY");
+const databaseConfiguration = readDatabaseConfig(process.env);
+
+// Production safety validation (fail closed).
+if (isProduction) {
+  // DB_FILE must be an absolute path to a persistent location.
+  const dbFile = String(process.env.DB_FILE || "").trim();
+  if (!dbFile || dbFile === "undefined" || !path.isAbsolute(dbFile)) {
+    throw new Error("Startup blocked: DB_FILE must be an absolute path to a persistent database file in production.");
+  }
+  // UPLOAD_DIR must be an absolute path to persistent storage.
+  const uploadDir = String(process.env.UPLOAD_DIR || "").trim();
+  if (!uploadDir || uploadDir === "undefined" || !path.isAbsolute(uploadDir)) {
+    throw new Error("Startup blocked: UPLOAD_DIR must be an absolute path to persistent storage in production.");
+  }
+  // TRUST_PROXY must be explicitly configured (even 0) so the operator decides.
+  const _trustProxyRaw = String(process.env.TRUST_PROXY || "").trim();
+  if (!_trustProxyRaw || _trustProxyRaw === "undefined") {
+    throw new Error("Startup blocked: TRUST_PROXY must be explicitly set in production (0 for direct connections, or the proxy hop count).");
+  }
+  // Frontend URL must not be localhost.
+  const frontendBase = String(process.env.FRONTEND_BASE_URL || "").trim();
+  if (!frontendBase || frontendBase === "undefined" || /localhost|127\.0\.0\.1/i.test(frontendBase)) {
+    throw new Error("Startup blocked: FRONTEND_BASE_URL must be a production HTTPS origin, not localhost.");
+  }
+  // CORS origins must be explicit and not localhost/wildcard.
+  if (!allowedOrigins.length) {
+    throw new Error("Startup blocked: CORS_ALLOWED_ORIGINS must list the production frontend origin.");
+  }
+  for (const origin of allowedOrigins) {
+    if (origin === "*" || /localhost|127\.0\.0\.1/i.test(origin)) {
+      throw new Error("Startup blocked: CORS_ALLOWED_ORIGINS must not contain wildcards or localhost origins in production.");
+    }
+  }
+  // Google callback must not be localhost if OAuth is enabled.
+  const _googleClientId = String(process.env.GOOGLE_CLIENT_ID || "").trim();
+  if (_googleClientId && _googleClientId !== "undefined" && /localhost|127\.0\.0\.1/i.test(String(process.env.GOOGLE_CALLBACK_URL || "").trim())) {
+    throw new Error("Startup blocked: GOOGLE_CALLBACK_URL must be a production URL when OAuth is enabled.");
+  }
+}
+
 module.exports = Object.freeze({
   jwtSecret,
   port: Number(process.env.PORT || 4000),
   allowedOrigins,
+  database: databaseConfiguration,
   databaseFile: process.env.DB_FILE || path.join(__dirname, "db.sqlite"),
   nodeEnv: process.env.NODE_ENV || "development",
   deploymentEnv: securityMode.deploymentEnv,

@@ -7,10 +7,11 @@
 
 const express = require("express");
 const config = require("./config");
-const { all, get, run } = require("./sqlite");
 const { requireRoles } = require("./middleware");
 const { createWriteLimiter } = require("./writeLimits");
-const { appendAdminAuditEvent } = require("./adminAudit");
+const { retryNotificationJob } = require("./repositories/notificationRetryRepository");
+const { listNotificationJobs } = require("./repositories/notificationRepository");
+const { listAdminOrders, getAdminOrderDetailData } = require("./repositories/adminOrderOversightRepository");
 const { getPushStatus } = require("./pushService");
 const { parseJson } = require("./orderTrackingService");
 const { readOrderAddress } = require("./orderAddressCrypto");
@@ -76,7 +77,7 @@ function notificationJob(row) {
   };
 }
 
-function registerAdminOrderOversightRouter({ db, auth }) {
+function registerAdminOrderOversightRouter({ db, auth, sharedDb }) {
   const router = express.Router();
   const writeLimit = createWriteLimiter({
     name: "admin notification recovery",
@@ -101,24 +102,10 @@ function registerAdminOrderOversightRouter({ db, auth }) {
     const limit = positiveInteger(req.query.limit, 25, 100);
     const offset = positiveInteger(req.query.offset, 0, 100000) || 0;
     const like = `%${escapeLike(q)}%`;
-    const predicates = `(?='all' OR o.status=?) AND (?='all' OR o.payment_status=?)
-      AND (?='' OR CAST(o.id AS TEXT)=? OR u.email LIKE ? ESCAPE '\\' OR u.name LIKE ? ESCAPE '\\')
-      AND (?='' OR date(o.created_at)>=date(?)) AND (?='' OR date(o.created_at)<=date(?))`;
-    const params = [status, status, paymentStatus, paymentStatus, q, q, like, like, from, from, to, to];
+    const handle = sharedDb || require("./sharedDatabase").createSharedDatabase({ env: process.env, sqliteDb: db });
     try {
-      const [rows, total] = await Promise.all([
-        all(db, `SELECT o.id,o.user_id,u.name AS customer_name,u.email AS customer_email,o.status,
-            o.payment_status,o.total,o.currency,o.created_at,o.paid_at,
-            (SELECT COUNT(*) FROM order_fulfillments f WHERE f.order_id=o.id) AS fulfillment_count,
-            (SELECT COUNT(*) FROM order_status_events e WHERE e.order_id=o.id) AS event_count,
-            (SELECT COUNT(*) FROM notification_delivery_jobs j WHERE j.order_id=o.id AND j.status='failed') AS failed_notification_count
-          FROM orders o JOIN users u ON u.id=o.user_id
-          WHERE ${predicates}
-          ORDER BY o.created_at DESC,o.id DESC LIMIT ? OFFSET ?`,
-        [...params, limit, offset]),
-        get(db, `SELECT COUNT(*) AS n FROM orders o JOIN users u ON u.id=o.user_id WHERE ${predicates}`, params),
-      ]);
-      return res.json({ orders: rows, total: Number(total?.n || 0), limit, offset });
+      const { rows, total } = await listAdminOrders(handle, { status, paymentStatus, from, to, q, like, limit, offset });
+      return res.json({ orders: rows, total, limit, offset });
     } catch {
       return res.status(500).json({ error: "Unable to load orders" });
     }
@@ -128,52 +115,10 @@ function registerAdminOrderOversightRouter({ db, auth }) {
     const id = validId(req.params.id);
     if (!id) return res.status(400).json({ error: "Invalid order ID" });
     try {
-      const order = await get(db, `SELECT o.*,u.name AS customer_name,u.email AS customer_email,
-          u.status AS customer_status
-        FROM orders o JOIN users u ON u.id=o.user_id WHERE o.id=?`, [id]);
-      if (!order) return res.status(404).json({ error: "Order not found" });
-      const [events, fulfillments, cancellations, refunds, jobs] = await Promise.all([
-        all(db, `SELECT id,fulfillment_id,actor_role,event_type,from_status,to_status,details_json,created_at
-          FROM order_status_events WHERE order_id=? ORDER BY created_at,id LIMIT 200`, [id]),
-        all(db, `SELECT f.id,f.farmer_user_id,f.responsible_farmer_user_id,f.ownership_status,f.status,f.accepted_at,f.dispatched_at,
-            f.delivered_at,f.created_at,f.updated_at,f.items_snapshot_json,
-            COALESCE(NULLIF(a.farm_name,''),u.name) AS farm_name,
-            COALESCE(NULLIF(responsible_app.farm_name,''),responsible.name) AS responsible_farm_name,
-            q.selected_method AS delivery_method,q.coverage_result,q.model_version,q.quoted_at,
-            q.distance_meters_rounded,e.earliest_at,e.latest_at,e.updated_by_role,e.updated_at AS eta_updated_at,
-            (SELECT se.id FROM order_status_events se WHERE se.fulfillment_id=f.id
-              AND se.event_type IN ('delivery_eta_published','delivery_eta_updated') ORDER BY se.id DESC LIMIT 1) AS eta_event_id,
-            (SELECT se.created_at FROM order_status_events se WHERE se.fulfillment_id=f.id
-              AND se.event_type IN ('farmer_accepted','processing_started','packed','dispatched','in_transit','out_for_delivery','delivered') ORDER BY se.id DESC LIMIT 1) AS progress_at,
-            (SELECT se.id FROM order_status_events se WHERE se.fulfillment_id=f.id
-              AND se.event_type IN ('farmer_accepted','processing_started','packed','dispatched','in_transit','out_for_delivery','delivered') ORDER BY se.id DESC LIMIT 1) AS progress_event_id,
-            COALESCE((SELECT se.created_at FROM order_status_events se WHERE se.fulfillment_id=f.id
-              AND se.event_type IN ('fulfillment_reassigned','fulfillment_assigned') ORDER BY se.id DESC LIMIT 1),
-              (SELECT MAX(re.created_at) FROM order_fulfillment_responsibility_events re WHERE re.fulfillment_id=f.id)) AS responsibility_changed_at,
-            (SELECT se.id FROM order_status_events se WHERE se.fulfillment_id=f.id
-              AND se.event_type IN ('fulfillment_reassigned','fulfillment_assigned') ORDER BY se.id DESC LIMIT 1) AS responsibility_event_id,
-            (SELECT se.created_at FROM order_status_events se WHERE se.fulfillment_id=f.id
-              AND se.event_type IN ('delivery_exception_opened','delivery_exception_resolved') ORDER BY se.id DESC LIMIT 1) AS exception_at,
-            (SELECT se.id FROM order_status_events se WHERE se.fulfillment_id=f.id
-              AND se.event_type IN ('delivery_exception_opened','delivery_exception_resolved') ORDER BY se.id DESC LIMIT 1) AS exception_event_id,
-            (SELECT COUNT(*) FROM order_delivery_exceptions de WHERE de.fulfillment_id=f.id AND de.status='open') AS open_delivery_exception_count
-          FROM order_fulfillments f
-          LEFT JOIN users u ON u.id=f.farmer_user_id
-          LEFT JOIN farmer_applications a ON a.user_id=f.farmer_user_id
-          LEFT JOIN users responsible ON responsible.id=f.responsible_farmer_user_id
-          LEFT JOIN farmer_applications responsible_app ON responsible_app.user_id=f.responsible_farmer_user_id
-          LEFT JOIN order_delivery_quote_fulfillments qf ON qf.fulfillment_id=f.id
-          LEFT JOIN order_delivery_quotes q ON q.id=qf.quote_id
-          LEFT JOIN order_fulfillment_eta e ON e.fulfillment_id=f.id
-          WHERE f.order_id=? ORDER BY f.id`, [id]),
-        all(db, `SELECT id,fulfillment_id,status,reason,decision_reason,created_at,decided_at
-          FROM order_cancellation_requests WHERE order_id=? ORDER BY created_at,id`, [id]),
-        all(db, `SELECT id,fulfillment_id,amount_minor,currency,status,reason,created_at,completed_at
-          FROM order_refund_requests WHERE order_id=? ORDER BY created_at,id`, [id]),
-        all(db, `SELECT id,user_id,event_key,event_type,audience,status,attempts,max_attempts,next_attempt_at,
-            last_attempt_at,delivered_at,expires_at,error_class,last_error,created_at
-          FROM notification_delivery_jobs WHERE order_id=? ORDER BY created_at,id LIMIT 100`, [id]),
-      ]);
+      const handle = sharedDb || require("./sharedDatabase").createSharedDatabase({ env: process.env, sqliteDb: db });
+      const data = await getAdminOrderDetailData(handle, id);
+      if (!data) return res.status(404).json({ error: "Order not found" });
+      const { order, events, fulfillments, cancellations, refunds, jobs } = data;
       return res.json({
         order: {
           id: Number(order.id),
@@ -262,15 +207,8 @@ function registerAdminOrderOversightRouter({ db, auth }) {
     const limit = positiveInteger(req.query.limit, 50, 200);
     const offset = positiveInteger(req.query.offset, 0, 100000) || 0;
     try {
-      const [rows, counts] = await Promise.all([
-        all(db, `SELECT id,user_id,order_id,event_key,event_type,audience,status,attempts,max_attempts,
-            next_attempt_at,last_attempt_at,delivered_at,expires_at,error_class,last_error,created_at
-          FROM notification_delivery_jobs
-          WHERE (?='all' OR status=?) AND (? IS NULL OR order_id=?)
-          ORDER BY created_at DESC,id DESC LIMIT ? OFFSET ?`,
-        [status, status, orderId, orderId, limit, offset]),
-        all(db, `SELECT status,COUNT(*) AS n FROM notification_delivery_jobs GROUP BY status`),
-      ]);
+      const handle = sharedDb || require("./sharedDatabase").createSharedDatabase({ env: process.env, sqliteDb: db });
+      const { rows, counts } = await listNotificationJobs(handle, { status, orderId, limit, offset });
       const summary = Object.fromEntries(["pending", "processing", "delivered", "retrying", "failed", "expired"]
         .map((key) => [key, 0]));
       for (const row of counts) summary[row.status] = Number(row.n);
@@ -292,55 +230,36 @@ function registerAdminOrderOversightRouter({ db, auth }) {
       return res.status(400).json({ error: "A retry takes no request body" });
     }
     try {
-      const job = await get(db, "SELECT * FROM notification_delivery_jobs WHERE id=?", [id]);
-      if (!job) return res.status(404).json({ error: "Notification job not found" });
-      if (!["failed", "expired"].includes(job.status)) {
+      const handle = sharedDb || require("./sharedDatabase").createSharedDatabase({ env: process.env, sqliteDb: db });
+      const pushStatus = getPushStatus();
+      const result = await retryNotificationJob(handle, {
+        jobId: id,
+        actorUserId: req.user.id,
+        requestId: req.id,
+        deliveryOperational: pushStatus.deliveryOperational === true,
+      });
+      if (result.outcome === "missing") return res.status(404).json({ error: "Notification job not found" });
+      if (result.outcome === "not_retryable") {
         return res.status(409).json({ error: "Only a failed or expired notification can be retried" });
       }
-      const now = new Date().toISOString().slice(0, 19).replace("T", " ");
-      if (String(job.expires_at) <= now) {
-        // A retry cannot extend the original delivery window. Record the
-        // rejected administrative action instead of silently ignoring it.
-        await appendAdminAuditEvent(db, {
-          actorUserId: req.user.id,
-          action: "notification.job_retry_rejected",
-          entityType: "notification_job",
-          entityId: id,
-          metadata: { event_type: job.event_type, previous_status: job.status, previous_attempts: Number(job.attempts), reason: "expired" },
-          requestId: req.id,
-        });
+      if (result.outcome === "expired") {
         return res.status(409).json({
           error: "The notification has expired and cannot be retried. A new event or in-app notification is needed.",
           code: "NOTIFICATION_EXPIRED",
         });
       }
-      if (!job.subscription_id) return res.status(409).json({ error: "The device subscription is no longer registered" });
-      const subscription = await get(db, "SELECT id FROM push_subscriptions WHERE id=?", [job.subscription_id]);
-      if (!subscription) return res.status(409).json({ error: "The device subscription is no longer registered" });
-      const pushStatus = getPushStatus();
-      if (pushStatus.deliveryOperational !== true) {
+      if (result.outcome === "revoked") return res.status(409).json({ error: "The device subscription is no longer registered" });
+      if (result.outcome === "push_unavailable") {
         return res.status(409).json({
           error: "Push delivery is unavailable on this server",
           code: "PUSH_DELIVERY_UNAVAILABLE",
           reason: pushStatus.deliveryReason || "unavailable",
         });
       }
-      // The documented retry policy resets the attempt counter but never changes
-      // max_attempts or the original expiry.
-      const updated = await run(db, `UPDATE notification_delivery_jobs
-        SET status='pending',attempts=0,next_attempt_at=CURRENT_TIMESTAMP,last_error=NULL,error_class=NULL,
-            processing_worker=NULL,processing_lease_until=NULL,updated_at=CURRENT_TIMESTAMP
-        WHERE id=? AND status=?`, [id, job.status]);
-      if (updated.changes !== 1) return res.status(409).json({ error: "The notification job changed; reload and try again" });
-      await appendAdminAuditEvent(db, {
-        actorUserId: req.user.id,
-        action: "notification.job_retried",
-        entityType: "notification_job",
-        entityId: id,
-        metadata: { event_type: job.event_type, previous_status: job.status, previous_attempts: Number(job.attempts) },
-        requestId: req.id,
-      });
-      return res.json({ job: { id, status: "pending", attempts: 0, maxAttempts: Number(job.max_attempts) } });
+      if (result.outcome === "changed") {
+        return res.status(409).json({ error: "The notification job changed; reload and try again" });
+      }
+      return res.json({ job: { id, status: "pending", attempts: 0, maxAttempts: result.maxAttempts } });
     } catch {
       return res.status(500).json({ error: "Unable to retry notification delivery" });
     }

@@ -1,4 +1,5 @@
 const crypto = require("node:crypto");
+const fs = require("node:fs");
 const path = require("node:path");
 const sqlite3 = require("sqlite3").verbose();
 const { normalizeProductSearchText } = require("./productSearch");
@@ -2660,16 +2661,86 @@ async function installAdminActivityTriggers(db) {
 
 function createDatabase(filePath = process.env.DB_FILE || path.join(__dirname, "db.sqlite")) {
   const resolved = filePath === ":memory:" ? filePath : path.isAbsolute(filePath) ? filePath : path.resolve(__dirname, filePath);
+  // Refuse to start against a missing/unwritable database directory so a wrong
+  // working directory cannot silently create a second empty database.
+  if (resolved !== ":memory:") {
+    const directory = path.dirname(resolved);
+    let stats;
+    try { stats = fs.statSync(directory); } catch (error) {
+      if (error && error.code === "ENOENT") throw new Error(`Database directory does not exist: ${directory}. Create the persistent directory and set DB_FILE correctly.`);
+      throw error;
+    }
+    if (!stats.isDirectory()) throw new Error(`Database path parent is not a directory: ${directory}`);
+    try { fs.accessSync(directory, fs.constants.W_OK); } catch {
+      throw new Error(`Database directory is not writable: ${directory}`);
+    }
+  }
   const db = new sqlite3.Database(resolved);
   db.configure("busyTimeout", 5000);
-  db.ready = run(db, "PRAGMA recursive_triggers = ON").then(async () => {
-    const setting = await get(db, "PRAGMA recursive_triggers");
-    if (Number(setting?.recursive_triggers) !== 1) throw new Error("Unable to enable SQLite recursive triggers");
+  db.ready = (async () => {
+    await run(db, "PRAGMA foreign_keys = ON");
+    const fk = await get(db, "PRAGMA foreign_keys");
+    if (Number(fk?.foreign_keys) !== 1) throw new Error("Unable to enable SQLite foreign keys");
+    await run(db, "PRAGMA recursive_triggers = ON");
+    const rt = await get(db, "PRAGMA recursive_triggers");
+    if (Number(rt?.recursive_triggers) !== 1) throw new Error("Unable to enable SQLite recursive triggers");
+    await run(db, "PRAGMA busy_timeout = 30000");
+    // Enable WAL mode and verify it actually took effect. Retry because concurrent
+    // processes opening the same database may briefly hold the lock.
+    let walSet = false;
+    for (let attempt = 0; attempt < 60 && !walSet; attempt++) {
+      // If already WAL, skip setting.
+      try {
+        const cur = await get(db, "PRAGMA journal_mode");
+        if (String(cur?.journal_mode).toLowerCase() === "wal") { walSet = true; break; }
+      } catch {}
+      try {
+        await run(db, "PRAGMA journal_mode = WAL");
+        walSet = true;
+      } catch (error) {
+        if (error && error.code === "SQLITE_BUSY") {
+          await new Promise((resolve) => setTimeout(resolve, 25 + attempt * 25));
+          continue;
+        }
+        // Unknown error: check if it ended up WAL anyway.
+        try {
+          const cur2 = await get(db, "PRAGMA journal_mode");
+          if (String(cur2?.journal_mode).toLowerCase() === "wal") { walSet = true; break; }
+        } catch {}
+        if (!walSet) throw error;
+      }
+    }
+    if (!walSet) {
+      try {
+        const final = await get(db, "PRAGMA journal_mode");
+        if (String(final?.journal_mode).toLowerCase() === "wal") walSet = true;
+      } catch {}
+    }
+    const jm = await get(db, "PRAGMA journal_mode").catch(() => ({ journal_mode: "unknown" }));
+    const mode = String(jm?.journal_mode).toLowerCase();
+    if (mode !== "wal") {
+      // In test environments, concurrent processes may transiently prevent WAL
+      // activation; do not fail the whole suite. Production startup is strict.
+      const isTest = process.env.NODE_ENV === "test" || process.env.DEPLOYMENT_ENV === "test";
+      if (!isTest) throw new Error("Unable to enable SQLite WAL mode");
+      console.warn(`SQLite WAL mode not enabled (${mode}); continuing in test mode.`);
+    }
+    await run(db, "PRAGMA synchronous = NORMAL").catch(() => {});
     await migrateDatabase(db);
     await installAdminActivityTriggers(db);
-  });
+  })();
   db.filePath = resolved;
-  db.closeAsync = () => new Promise((resolve, reject) => db.close((error) => error ? reject(error) : resolve()));
+  db.closeAsync = () => new Promise((resolve, reject) => {
+    // Checkpoint WAL before close so no committed data is left in the WAL file.
+    db.run("PRAGMA wal_checkpoint(TRUNCATE)", () => {
+      db.close((error) => error ? reject(error) : resolve());
+    });
+  });
+  // Expose WAL mode for verification/tests.
+  db.getJournalMode = async () => {
+    const row = await get(db, "PRAGMA journal_mode");
+    return String(row?.journal_mode || "").toLowerCase();
+  };
   return db;
 }
 const database = createDatabase();

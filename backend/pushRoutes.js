@@ -18,7 +18,7 @@ function safeErrorMessage(error) {
   return { error: PUBLIC_ERROR, code: null };
 }
 
-function createPushRouter({ db, auth }) {
+function createPushRouter({ db, auth, sharedDb }) {
   const router = express.Router();
   const writeLimit = createWriteLimiter({
     name: "push subscription",
@@ -49,7 +49,11 @@ function createPushRouter({ db, auth }) {
 
   router.get("/subscriptions", async (req, res) => {
     try {
-      const rows = await push.listSubscriptions(db, req.user.id);
+      // Without an explicit sharedDb, stay on the injected SQLite connection so
+      // the router never mixes SQLite writes with PostgreSQL reads.
+      const handle = sharedDb || require("./sharedDatabase").createSharedDatabase({ env: { ...process.env, DATABASE_CLIENT: "sqlite" }, sqliteDb: db });
+      const { listPushSubscriptions } = require("./repositories/pushSubscriptionRepository");
+      const rows = await listPushSubscriptions(handle, req.user.id);
       res.json({
         subscriptions: rows.map((row) => ({ id: row.id, createdAt: row.created_at, lastSeenAt: row.last_seen_at })),
       });
@@ -82,8 +86,10 @@ function createPushRouter({ db, auth }) {
 
   router.delete("/subscribe", writeLimit, async (req, res) => {
     try {
+      const handle = sharedDb || require("./sharedDatabase").createSharedDatabase({ env: { ...process.env, DATABASE_CLIENT: "sqlite" }, sqliteDb: db });
+      const { removePushSubscription } = require("./repositories/pushSubscriptionRepository");
       const endpoint = req.body?.endpoint;
-      const result = await push.removeSubscription(db, { userId: req.user.id, endpoint });
+      const result = await removePushSubscription(handle, { userId: req.user.id, endpoint });
       if (result.invalid) return res.status(400).json({ error: PUBLIC_ERROR, code: "PUSH_ENDPOINT_INVALID" });
       return res.json({ ok: true, removed: result.removed });
     } catch {

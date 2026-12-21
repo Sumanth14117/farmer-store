@@ -2,7 +2,7 @@ const express = require("express");
 const { all, get } = require("./sqlite");
 const { requireAdmin } = require("./middleware");
 const { statusKeySql, EXCLUDED_ORDER_STATUSES } = require("./farmerAnalytics");
-const { safeMetadata } = require("./adminAudit");
+const { listAdminAuditEvents, exportAdminAuditEvents } = require("./repositories/adminAuditRepository");
 const { currencyMinorUnits } = require("./orderLifecycle");
 
 const MAX_RANGE_DAYS = 366;
@@ -145,8 +145,9 @@ async function dashboardSummary(db, range) {
   };
 }
 
-function createAdminAnalyticsRouter({ db, auth, now = () => new Date() }) {
+function createAdminAnalyticsRouter({ db, auth, now = () => new Date(), sharedDb }) {
   const router = express.Router();
+  const handle = () => sharedDb || require("./sharedDatabase").createSharedDatabase({ env: process.env, sqliteDb: db });
   router.use((_req, res, next) => { res.set("Cache-Control", "no-store"); next(); });
   router.use(auth, requireAdmin);
   router.get("/summary", async (req, res) => {
@@ -165,17 +166,9 @@ function createAdminAnalyticsRouter({ db, auth, now = () => new Date() }) {
         (action && !/^[a-z][a-z0-9_.-]{1,79}$/.test(action)) || (entityType && !/^[a-z][a-z0-9_.-]{1,39}$/.test(entityType))) {
       return res.status(400).json({ error: "Invalid audit filters or pagination" });
     }
-    const filters = ["created_at>=?", "created_at<?"];
-    const params = [range.start, range.end];
-    if (action) { filters.push("action=?"); params.push(action); }
-    if (entityType) { filters.push("entity_type=?"); params.push(entityType); }
-    const where = filters.join(" AND ");
     try {
-      const [events, count] = await Promise.all([
-        all(db, "SELECT event_id,actor_user_id,actor_role,action,entity_type,entity_id,request_id,metadata_json,created_at FROM admin_activity_events WHERE " + where + " ORDER BY created_at DESC,id DESC LIMIT ? OFFSET ?", [...params, limit, offset]),
-        get(db, "SELECT COUNT(*) AS total FROM admin_activity_events WHERE " + where, params),
-      ]);
-      return res.json({ events: events.map((event) => ({ ...event, metadata: safeMetadata(JSON.parse(event.metadata_json || "{}")), metadata_json: undefined })), total: Number(count.total), limit, offset, range: { from: range.from, to: range.to, timezone: "UTC" } });
+      const result = await listAdminAuditEvents(handle(), { start: range.start, end: range.end, action, entityType, limit, offset });
+      return res.json({ events: result.events, total: result.total, limit, offset, range: { from: range.from, to: range.to, timezone: "UTC" } });
     } catch { return res.status(500).json({ error: "Unable to load admin activity" }); }
   });
   router.get("/reports/:kind.csv", async (req, res) => {
@@ -197,8 +190,7 @@ function createAdminAnalyticsRouter({ db, auth, now = () => new Date() }) {
         rows = await all(db, "SELECT p.id,p.name,COALESCE(c.name,'Uncategorized') AS category,p.quantity,p.reserved_quantity,p.available,p.approval_status,p.archived_at FROM products p LEFT JOIN product_categories c ON c.id=p.category_id WHERE p.archived_at IS NULL ORDER BY p.quantity ASC,p.id LIMIT ?", [MAX_EXPORT_ROWS + 1]);
         columns = ["id", "name", "category", "quantity", "reserved_quantity", "available", "approval_status", "archived_at"];
       } else if (req.params.kind === "audit") {
-        rows = await all(db, "SELECT event_id,actor_user_id,actor_role,action,entity_type,entity_id,request_id,metadata_json,created_at FROM admin_activity_events WHERE created_at>=? AND created_at<? ORDER BY created_at DESC,id DESC LIMIT ?", [range.start, range.end, MAX_EXPORT_ROWS + 1]);
-        for (const row of rows) { row.metadata_json = JSON.stringify(safeMetadata(JSON.parse(row.metadata_json || "{}"))); }
+        rows = await exportAdminAuditEvents(handle(), { start: range.start, end: range.end, limit: MAX_EXPORT_ROWS + 1 });
         columns = ["event_id", "actor_user_id", "actor_role", "action", "entity_type", "entity_id", "request_id", "metadata_json", "created_at"];
       } else return res.status(404).json({ error: "Unknown report type" });
       return setCsv(res, "farmer-store-" + req.params.kind + "-" + range.from + "-to-" + range.to + ".csv", rows, columns);

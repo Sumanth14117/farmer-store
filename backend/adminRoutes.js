@@ -28,10 +28,11 @@ function publicUser(u) {
 function createAdminRouter({
   db,
   auth,
-  now
+  now,
+  sharedDb
 }) {
   const router = express.Router();
-  router.use("/analytics", createAdminAnalyticsRouter({ db, auth, now }));
+  router.use("/analytics", createAdminAnalyticsRouter({ db, auth, now, sharedDb }));
   // Platform statistics. `totalOrders` and `totalItems` are placement counts for
   // every order ever created. `totalRevenue` (and `realizedRevenue`, its alias) is
   // realised revenue only: non-legacy orders whose payment is 'paid' and whose

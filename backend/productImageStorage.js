@@ -8,6 +8,14 @@ const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
 const MAX_INPUT_PIXELS = 40 * 1000 * 1000;
 const DEFAULT_MIN_FREE_BYTES = 50 * 1024 * 1024;
 const IMAGE_TYPES = new Map([["jpeg", "image/jpeg"], ["png", "image/png"], ["webp", "image/webp"]]);
+// Fail closed in production: uploads must live on persistent, absolute storage.
+const _deploymentEnv = (process.env.DEPLOYMENT_ENV || process.env.NODE_ENV || "development").toLowerCase();
+if (_deploymentEnv === "production") {
+  const _uploadDir = process.env.UPLOAD_DIR || "";
+  if (!_uploadDir || !path.isAbsolute(_uploadDir)) {
+    throw new Error("Startup blocked: UPLOAD_DIR must be an absolute path to persistent storage in production.");
+  }
+}
 function storageDirectory() {
   return path.resolve(process.env.UPLOAD_DIR || path.join(os.homedir(), ".farmer-store", "uploads"));
 }

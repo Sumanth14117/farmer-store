@@ -21,9 +21,11 @@ process.env.ORDER_ADDRESS_ENCRYPTION_KEY_V1 = "55".repeat(32);
 process.env.EMAIL_PROVIDER = "resend";
 process.env.RESEND_API_KEY = "m37-test-resend-key-not-real";
 process.env.EMAIL_FROM = "Farmer Store <no-reply@example.test>";
-process.env.CORS_ALLOWED_ORIGINS = "http://localhost:5173";
-process.env.FRONTEND_BASE_URL = "http://localhost:5173";
+process.env.CORS_ALLOWED_ORIGINS = "https://store.example.test";
+process.env.FRONTEND_BASE_URL = "https://store.example.test";
 process.env.DB_FILE = path.join(root, "default.sqlite");
+process.env.UPLOAD_DIR = path.join(root, "uploads");
+process.env.TRUST_PROXY = "1";
 process.env.ENV_FILE = path.join(root, "absent.env");
 delete process.env.MAX_CONCURRENT_SESSIONS;
 

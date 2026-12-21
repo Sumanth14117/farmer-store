@@ -13,6 +13,7 @@ const keyV2 = "cd".repeat(32);
 function loadConfig(overrides = {}) {
   const env = {
     ...process.env,
+    ENV_FILE: path.join(backendRoot, "absent.env"),
     NODE_ENV: "test",
     DEPLOYMENT_ENV: "test",
     M3_TEST_SECURITY_BYPASS: "false",
@@ -42,6 +43,11 @@ test("production configuration requires V1 history key and the selected active k
     NODE_ENV: "production", DEPLOYMENT_ENV: "production", JWT_SECRET: "m23-config-test-only-secret-never-use-in-production",
     AUTH_RATE_LIMIT_HMAC_SECRET: "m23-config-test-only-auth-secret-never-use-in-production",
     MFA_ENCRYPTION_KEY: keyV1, OAUTH_FLOW_ENCRYPTION_KEY: keyV2,
+    DB_FILE: path.join(backendRoot, "default.sqlite"),
+    UPLOAD_DIR: path.join(backendRoot, "uploads"),
+    TRUST_PROXY: "1",
+    FRONTEND_BASE_URL: "https://store.example.test",
+    CORS_ALLOWED_ORIGINS: "https://store.example.test",
     ORDER_ADDRESS_ENCRYPTION_ACTIVE_KEY_VERSION: "2",
     ORDER_ADDRESS_ENCRYPTION_KEY_V1: keyV1, ORDER_ADDRESS_ENCRYPTION_KEY_V2: keyV2,
   };

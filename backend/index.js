@@ -12,6 +12,7 @@ try {
   throw error;
 }
 const database = require("./db");
+const { closePostgresPool } = require("./postgres");
 const { get } = require("./sqlite");
 const {
   createAuthMiddleware,
@@ -90,7 +91,13 @@ function parseCookies(req, _res, next) {
 }
 function createApp(options = {}) {
   const db = options.database || database,
-    secret = options.secret || config.jwtSecret;
+    secret = options.secret || config.jwtSecret,
+    // When a caller injects an explicit database handle, the data layer must use
+    // that same handle. Otherwise tests running with DATABASE_CLIENT=postgres in
+    // the environment would silently mix SQLite auth with PostgreSQL data.
+    sharedDatabase = options.sharedDatabase || (options.database
+      ? require("./sharedDatabase").createSharedDatabase({ env: { ...process.env, DATABASE_CLIENT: "sqlite" }, sqliteDb: db })
+      : require("./sharedDatabase").createSharedDatabase({ env: process.env, sqliteDb: db }))
   if (typeof secret !== "string" || secret.length < 32) throw new Error("A strong JWT_SECRET is required");
   const origins = options.allowedOrigins || config.allowedOrigins,
     auth = createAuthMiddleware(db, secret),
@@ -235,6 +242,8 @@ function createApp(options = {}) {
     });
     next();
   });
+  // Liveness: process is alive. Lightweight, no dependencies.
+  app.get("/healthz", (_req, res) => res.status(200).json({ ok: true, status: "live" }));
   app.get("/health", async (_req, res) => {
     let timer;
     try {
@@ -267,12 +276,12 @@ function createApp(options = {}) {
     db,
     auth
   }));
-  app.use("/api/farmer-applications", (req,res,next)=>{ auth(req,res,(e)=>{ if(e) return; if(!req.user?.email_verified) return res.status(403).json({error:"Email verification required"}); next(); }); }, createApplicantRouter({ db, auth, applicationWriteLimit: farmerApplicationWriteLimit }));
+  app.use("/api/farmer-applications", (req,res,next)=>{ auth(req,res,(e)=>{ if(e) return; if(!req.user?.email_verified) return res.status(403).json({error:"Email verification required"}); next(); }); }, createApplicantRouter({ db, auth, applicationWriteLimit: farmerApplicationWriteLimit, sharedDb: sharedDatabase }));
   app.use("/api/admin/farmer-applications", (req, res, next) => { auth(req, res, (e) => { if (e) return; if (!req.user?.email_verified) return res.status(403).json({ error: "Email verification required" }); return enforceAdminMfa(req, res, next); }); }, createAdminApplicationsRouter({ db, auth, applicationWriteLimit: farmerApplicationWriteLimit }));
-  app.use("/api/admin/products/categories", (req, res, next) => { auth(req, res, (e) => { if (e) return; if (!req.user?.email_verified) return res.status(403).json({ error: "Email verification required" }); return enforceAdminMfa(req, res, next); }); }, createAdminCategoryRouter({ db, auth }));
+  app.use("/api/admin/products/categories", (req, res, next) => { auth(req, res, (e) => { if (e) return; if (!req.user?.email_verified) return res.status(403).json({ error: "Email verification required" }); return enforceAdminMfa(req, res, next); }); }, createAdminCategoryRouter({ db, auth, sharedDb: sharedDatabase }));
   app.use("/api/admin/image-sources", (req, res, next) => { auth(req, res, (e) => { if (e) return; if (!req.user?.email_verified) return res.status(403).json({ error: "Email verification required" }); return enforceAdminMfa(req, res, next); }); }, createAdminImageSourceRouter({ db, auth, pexelsProvider, rateLimitMaxBuckets: config.rateLimitMaxBuckets }));
-  app.use("/api/admin/coupons", (req, res, next) => { auth(req, res, (e) => { if (e) return; if (!req.user?.email_verified) return res.status(403).json({ error: "Email verification required" }); return enforceAdminMfa(req, res, next); }); }, createAdminCouponRouter({ db, auth }));
-  app.use("/api/admin/products", (req, res, next) => { auth(req, res, (e) => { if (e) return; if (!req.user?.email_verified) return res.status(403).json({ error: "Email verification required" }); return enforceAdminMfa(req, res, next); }); }, createAdminProductRouter({ db, auth }));
+  app.use("/api/admin/coupons", (req, res, next) => { auth(req, res, (e) => { if (e) return; if (!req.user?.email_verified) return res.status(403).json({ error: "Email verification required" }); return enforceAdminMfa(req, res, next); }); }, createAdminCouponRouter({ db, auth, sharedDb: sharedDatabase }));
+  app.use("/api/admin/products", (req, res, next) => { auth(req, res, (e) => { if (e) return; if (!req.user?.email_verified) return res.status(403).json({ error: "Email verification required" }); return enforceAdminMfa(req, res, next); }); }, createAdminProductRouter({ db, auth, sharedDb: sharedDatabase }));
   app.use("/api/farmer/analytics", createFarmerAnalyticsRouter({
     db,
     auth,
@@ -296,8 +305,8 @@ function createApp(options = {}) {
       if (!req.user?.email_verified) return res.status(403).json({ error: "Email verification required" });
       return enforceAdminMfa(req, res, next);
     });
-  }, registerAdminOrderOversightRouter({ db, auth }));
-  app.use("/api/notifications/push", createPushRouter({ db, auth }));
+  }, registerAdminOrderOversightRouter({ db, auth, sharedDb: sharedDatabase }));
+  app.use("/api/notifications/push", createPushRouter({ db, auth, sharedDb: sharedDatabase }));
   app.use("/api/notifications", createNotificationRouter({ db, auth }));
   app.use("/api/customer-experience", createCustomerExperienceRouter({
     db,
@@ -363,7 +372,7 @@ function createApp(options = {}) {
       if (!req.user?.email_verified) return res.status(403).json({ error: "Email verification required" });
       return enforceAdminMfa(req, res, next);
     });
-  }, createAdminRouter({ db, auth, now: options.now }));
+  }, createAdminRouter({ db, auth, now: options.now, sharedDb: sharedDatabase }));
   app.use((_req, res) => res.status(404).json({
     error: "Route not found"
   }));
@@ -538,6 +547,7 @@ async function shutdown(signal) {
     // release() is owner-scoped; if another process replaced the lease it deletes zero rows.
     try { if (global.__instanceLock) { await global.__instanceLock.release(); global.__instanceLock = null; } } catch {}
     await database.closeAsync().catch(() => {});
+    await closePostgresPool().catch(() => {});
   })();
   try { await shutdownPromise; } catch {}
   clearTimeout(forceExit);
@@ -554,6 +564,7 @@ if (require.main === module) startServer().catch(async (error) => {
   console.error("Startup failed:", error?.stack || error?.message || error);
   try { if (global.__instanceLock) { await global.__instanceLock.release(); global.__instanceLock = null; } } catch {}
   await database.closeAsync().catch(() => {});
+  await closePostgresPool().catch(() => {});
   process.exitCode = 1;
 });
 module.exports = {

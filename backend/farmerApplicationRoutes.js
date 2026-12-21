@@ -50,11 +50,11 @@ async function loadApplication(db, userId) {
   app.events = await all(db, "SELECT id,revision,from_status,to_status,event_type,actor_role,comments,application_snapshot_json,created_at FROM farmer_application_events WHERE application_id=? ORDER BY id", [app.id]);
   return app;
 }
-function createApplicantRouter({ db, auth, applicationWriteLimit }) {
+function createApplicantRouter({ db, auth, applicationWriteLimit, sharedDb }) {
   const router = express.Router();
   router.use(auth, requireRoles("customer", "farmer"));
   router.get("/me", async (req, res) => {
-    try { return res.json({ application: await loadApplication(db, req.user.id) }); }
+    try { const handle = sharedDb || require("./sharedDatabase").createSharedDatabase({ env: process.env, sqliteDb: db }); const { loadApplication: loadApplicationRepo } = require("./repositories/farmerApplicationRepository"); return res.json({ application: await loadApplicationRepo(handle, req.user.id) }); }
     catch { return res.status(500).json({ error: "Unable to load farmer application" }); }
   });
   // Existing approved farmers explicitly opt in or out here. The endpoint is scoped to the
@@ -64,24 +64,9 @@ function createApplicantRouter({ db, auth, applicationWriteLimit }) {
       return res.status(400).json({ error: "Provide a directory_consent boolean" });
     }
     try {
-      const result = await transaction(db, async () => {
-        const app = await get(db, "SELECT * FROM farmer_applications WHERE user_id=?", [req.user.id]);
-        if (!app) return { missing: true };
-        if (req.user.role !== "farmer" || app.status !== "approved") return { conflict: true };
-        const now = new Date().toISOString();
-        const consent = req.body.directory_consent ? 1 : 0;
-        await run(db, "UPDATE farmer_applications SET directory_consent=?,directory_consent_updated_at=?,updated_at=? WHERE id=? AND user_id=?", [consent, now, now, app.id, req.user.id]);
-        const updated = await get(db, `${APPLICANT_APPLICATION_SELECT} WHERE id=? AND user_id=?`, [app.id, req.user.id]);
-        await insertEvent(db, app, {
-          status: app.status,
-          type: "saved",
-          actor: req.user.id,
-          role: req.user.role,
-          comments: consent ? "Farmer enabled public directory visibility" : "Farmer disabled public directory visibility",
-          snapshot: { directory_consent: consent, previous_directory_consent: app.directory_consent },
-        });
-        return updated;
-      });
+      const handle = sharedDb || require("./sharedDatabase").createSharedDatabase({ env: process.env, sqliteDb: db });
+      const { updateDirectoryVisibility } = require("./repositories/farmerApplicationRepository");
+      const result = await updateDirectoryVisibility(handle, { userId: req.user.id, userRole: req.user.role, consent: req.body.directory_consent });
       if (result.missing) return res.status(404).json({ error: "Farmer application not found" });
       if (result.conflict) return res.status(409).json({ error: "Only approved farmers can change directory visibility" });
       return res.json({ application: result });

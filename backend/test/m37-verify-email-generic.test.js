@@ -17,8 +17,10 @@ process.env.EMAIL_OUTBOX_ENCRYPTION_KEY = "44".repeat(32);
 process.env.ORDER_ADDRESS_ENCRYPTION_ACTIVE_KEY_VERSION = "1";
 process.env.ORDER_ADDRESS_ENCRYPTION_KEY_V1 = "55".repeat(32);
 process.env.EMAIL_PROVIDER = "none";
-process.env.CORS_ALLOWED_ORIGINS = "http://localhost:5173";
-process.env.FRONTEND_BASE_URL = "http://localhost:5173";
+process.env.CORS_ALLOWED_ORIGINS = "https://store.example.test";
+process.env.FRONTEND_BASE_URL = "https://store.example.test";
+process.env.UPLOAD_DIR = path.join(root, "uploads");
+process.env.TRUST_PROXY = "1";
 process.env.DB_FILE = path.join(root, "default.sqlite");
 process.env.ENV_FILE = path.join(root, "absent.env");
 
