@@ -217,7 +217,9 @@ export async function runPhase6AccountJourneys(ctx) {
     await authPage.locator(".nav-account-toggle").click();
     await authPage.getByRole("button", { name: "Sign out" }).click();
     await authPage.waitForURL(`${AUTH_WEB}/login`, { timeout: 20000 });
+    await authPage.getByRole("heading", { name: "Sign in" }).waitFor();
     assert.equal(await authPage.getByRole("heading", { name: "Your profile" }).count(), 0);
+    assert.equal((await authPage.locator("body").textContent()).includes("Phase Six OTP Customer"), false, "signed-out login page shows no stale profile identity");
     await authPage.goto(`${AUTH_WEB}/profile`);
     await authPage.waitForURL(/\/login\?returnTo=%2Fprofile$/, { timeout: 20000 });
     await authPage.getByRole("heading", { name: "Sign in" }).waitFor();
@@ -396,6 +398,7 @@ export async function runPhase6AccountJourneys(ctx) {
     await accountPage.locator(".nav-account-toggle").click();
     await accountPage.getByRole("button", { name: "Sign out" }).click();
     await accountPage.waitForURL(`${WEB}/login`, { timeout: 20000 });
+    await accountPage.getByRole("heading", { name: "Sign in" }).waitFor();
     assert.equal((await accountPage.locator("body").textContent()).includes("E2E Phase 6 Updated"), false, "signed-out UI shows no stale identity");
     await login(accountPage, "e2e-phase6-other@example.test");
     await accountPage.goto(`${WEB}/profile`);
