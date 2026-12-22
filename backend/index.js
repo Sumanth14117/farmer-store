@@ -73,7 +73,8 @@ const AS = require("./authSessions");
 const securityMode = require("./securityMode");
 const EO = require("./emailOutbox");
 const OTP = require("./otpService");
-const { startReauthCleanupWorker } = require("./reauthCleanup");
+const reauthCleanupModule = require("./reauthCleanup");
+const startReauthCleanupWorker = (...args) => reauthCleanupModule.startReauthCleanupWorker(...args);
 const { acquireInstanceLock } = require("./instanceLock");
 const productImages = require("./productImageStorage");
 const logger = require("./logger");
@@ -409,17 +410,328 @@ const app = createApp();
 let shuttingDown = false;
 let shutdownPromise = null;
 const SHUTDOWN_TIMEOUT_MS = Math.max(1000, Number(process.env.SHUTDOWN_TIMEOUT_MS || 10000));
+let serverHandle = null;
+
+const singleton = {
+  lockHandle: null,
+  acquisitionPromise: null,
+  retryTimer: null,
+  retryAttempt: 0,
+  workersStarted: false,
+  workersStarting: false,
+  workersStartingPromise: null,
+  stopRequested: false,
+  lockLost: false,
+  reacquisitionPending: false,
+  currentOptions: {},
+  currentAcquireLock: null,
+  handles: {
+    cleanupTimer: null,
+    cleanupInFlight: null,
+    reauth: null,
+    expiry: null,
+    retry: null,
+    email: null,
+    push: null,
+  },
+};
+
+let workerCleanupPromise = null;
 let expiryWorkerHandle = null;
 let retryWorkerHandle = null;
 let reauthCleanupWorkerHandle = null;
 let pushWorkerHandle = null;
-let serverHandle = null;
-async function startServer() {
+
+function sleep(ms) { return new Promise((resolve) => setTimeout(resolve, ms)); }
+
+function clearLockRetryTimer() {
+  if (singleton.retryTimer) {
+    clearTimeout(singleton.retryTimer);
+    singleton.retryTimer = null;
+  }
+}
+
+function lockRetryDelay(options = {}) {
+  const base = Math.max(100, Number(options.lockRetryMs ?? process.env.INSTANCE_LOCK_RETRY_MS ?? 500));
+  const max = Math.max(base, Number(options.lockRetryMaxMs ?? process.env.INSTANCE_LOCK_RETRY_MAX_MS ?? 5000));
+  const jitterMax = Math.max(0, Number(options.lockRetryJitterMs ?? process.env.INSTANCE_LOCK_RETRY_JITTER_MS ?? 250));
+  const attempt = singleton.retryAttempt;
+  singleton.retryAttempt += 1;
+  const exponential = Math.min(max, base * Math.pow(2, attempt));
+  const jitter = Math.floor(Math.random() * (jitterMax + 1));
+  return Math.min(max, exponential + jitter);
+}
+
+function scheduleLockAcquisition(delay, options, acquireLock) {
+  if (shuttingDown) return;
+  if (singleton.retryTimer) return;
+  if (singleton.acquisitionPromise) {
+    singleton.reacquisitionPending = true;
+    return;
+  }
+  if (singleton.lockHandle) return;
+  singleton.reacquisitionPending = false;
+  singleton.retryTimer = setTimeout(() => {
+    singleton.retryTimer = null;
+    void tryAcquireLock(options, acquireLock);
+  }, delay);
+  singleton.retryTimer.unref?.();
+}
+
+async function performStopSingletonWorkers() {
+  if (workerCleanupPromise) return workerCleanupPromise;
+  workerCleanupPromise = (async () => {
+    try { if (expiryWorkerHandle) { const p = expiryWorkerHandle.stop(); if (p && typeof p.then === "function") await p; } } catch {}
+    try { if (retryWorkerHandle) { const p = retryWorkerHandle.stop(); if (p && typeof p.then === "function") await p; } } catch {}
+    try { if (reauthCleanupWorkerHandle) await reauthCleanupWorkerHandle.stop(); } catch {}
+    try { if (pushWorkerHandle) { await pushWorkerHandle.stop(); pushWorkerHandle = null; } } catch {}
+    pushService.setWorkerState({ available: false, reason: "shutting_down" });
+    expiryWorkerHandle = null;
+    retryWorkerHandle = null;
+    reauthCleanupWorkerHandle = null;
+    try { if (global.__emailOutboxWorker) { await Promise.resolve(global.__emailOutboxWorker.stop()); global.__emailOutboxWorker = null; } } catch {}
+    try { if (singleton.handles.cleanupTimer) { clearInterval(singleton.handles.cleanupTimer); singleton.handles.cleanupTimer = null; } } catch {}
+    try { if (singleton.handles.cleanupInFlight) await singleton.handles.cleanupInFlight; } catch {}
+    global.__m3CleanupHandle = null;
+    singleton.handles.reauth = null;
+    singleton.handles.expiry = null;
+    singleton.handles.retry = null;
+    singleton.handles.email = null;
+    singleton.handles.push = null;
+    singleton.workersStarted = false;
+    singleton.stopRequested = false;
+  })().finally(() => { workerCleanupPromise = null; });
+  return workerCleanupPromise;
+}
+
+async function stopSingletonWorkers() {
+  if (workerCleanupPromise) return workerCleanupPromise;
+  if (singleton.workersStarting && singleton.workersStartingPromise) {
+    singleton.stopRequested = true;
+    try { await singleton.workersStartingPromise; } catch {}
+  }
+  return performStopSingletonWorkers();
+}
+
+async function startSingletonWorkers(options = {}) {
+  if (workerCleanupPromise) await workerCleanupPromise;
+  if (shuttingDown || singleton.stopRequested || !singleton.lockHandle) return;
+  if (singleton.workersStarting && singleton.workersStartingPromise) return singleton.workersStartingPromise;
+  if (singleton.workersStarted || singleton.workersStarting) return;
+  singleton.workersStarting = true;
+  singleton.workersStartingPromise = (async () => {
+    const ensureLock = () => {
+      if (shuttingDown || singleton.stopRequested || !singleton.lockHandle) throw new Error("singleton_start_aborted");
+    };
+    if (!singleton.handles.cleanupTimer) {
+      const runCleanup = () => {
+        if (shuttingDown || singleton.stopRequested || global.__m3CleanupInFlight) return global.__m3CleanupInFlight;
+        global.__m3CleanupInFlight = (async () => {
+          try { await AS.cleanupExpiredSessions(database); } catch {}
+          try { await SRL.cleanup(database); } catch {}
+          try { await OTP.cleanupExpiredRegistrations(database); } catch {}
+        })().finally(() => { global.__m3CleanupInFlight = null; });
+        return global.__m3CleanupInFlight;
+      };
+      void runCleanup();
+      const timer = setInterval(() => { void runCleanup(); }, 60 * 60 * 1000);
+      timer.unref?.();
+      singleton.handles.cleanupTimer = timer;
+      global.__m3CleanupHandle = timer;
+    }
+    ensureLock();
+    if (!reauthCleanupWorkerHandle) {
+      reauthCleanupWorkerHandle = startReauthCleanupWorker(database, {
+        intervalMs: config.reauthTokenCleanupIntervalMs,
+        batchSize: config.reauthTokenCleanupBatchSize,
+        onError: () => console.error("Reauthentication-token cleanup failed; retrying on the next interval."),
+      });
+      await reauthCleanupWorkerHandle.ready;
+      singleton.handles.reauth = reauthCleanupWorkerHandle;
+    }
+    ensureLock();
+    await productImages.cleanupOrphanedImages(database);
+    ensureLock();
+    if (!expiryWorkerHandle) {
+      expiryWorkerHandle = startReservationExpiryWorker(database, {
+        intervalMs: config.orderReservationExpiryIntervalMs,
+        batchSize: config.orderReservationExpiryBatchSize,
+        isShuttingDown: () => shuttingDown,
+        onError: () => console.error("Order reservation expiry sweep failed; retrying on the next interval.")
+      });
+      singleton.handles.expiry = expiryWorkerHandle;
+    }
+    if (config.paymentRetryWorkerEnabled && !retryWorkerHandle) {
+      retryWorkerHandle = startPaymentApplicationRetryWorker(database, {
+        intervalMs: config.paymentRetryWorkerIntervalMs,
+        batchSize: config.paymentRetryWorkerBatchSize,
+        maxAttempts: config.paymentRetryWorkerMaxAttempts,
+        isShuttingDown: () => shuttingDown,
+        onError: () => console.error("Payment application retry sweep failed; retrying on the next interval.")
+      });
+      singleton.handles.retry = retryWorkerHandle;
+    }
+    ensureLock();
+    if (!global.__emailOutboxWorker) {
+      try { global.__emailOutboxWorker = startEmailOutboxWorker(database, { intervalMs: 5000, timeoutMs: config.emailProviderTimeoutMs }); singleton.handles.email = global.__emailOutboxWorker; } catch (e) { console.error("Email outbox worker not started:", e.message); }
+    }
+    ensureLock();
+    if (config.pushNotificationWorkerEnabled && !pushWorkerHandle) {
+      try {
+        const transport = createWebPushTransport({ timeoutMs: config.pushNotificationTimeoutMs });
+        if (!transport.configured) {
+          console.error(`Push delivery is unavailable (${transport.reason || "not_configured"}); the queue will expire old jobs truthfully.`);
+        }
+        pushWorkerHandle = notificationQueue.startWorker(database, {
+          transport,
+          intervalMs: config.pushNotificationWorkerIntervalMs,
+          batchSize: config.pushNotificationWorkerBatchSize,
+          concurrency: config.pushNotificationWorkerConcurrency,
+          leaseMs: config.pushNotificationLeaseMs,
+          timeoutMs: config.pushNotificationTimeoutMs,
+          onError: () => console.error("Push notification worker failed; retrying on the next interval."),
+        });
+        await pushWorkerHandle.ready;
+        singleton.handles.push = pushWorkerHandle;
+        pushService.reportWorkerStarted({ transport });
+      } catch {
+        console.error("Push notification worker did not start; push delivery is reported as unavailable.");
+        pushService.setWorkerState({ available: false, reason: "worker_start_failed" });
+        pushService.setTransportState({ configured: false, reason: "worker_start_failed" });
+        pushWorkerHandle = null;
+        singleton.handles.push = null;
+      }
+    } else if (!config.pushNotificationWorkerEnabled) {
+      pushService.setWorkerState({ available: false, reason: "worker_disabled" });
+    }
+    ensureLock();
+    singleton.workersStarted = true;
+    if (typeof options.onSingletonWorkersStarted === "function") options.onSingletonWorkersStarted();
+    console.log("Singleton workers started");
+  })();
+  try {
+    await singleton.workersStartingPromise;
+  } catch (error) {
+    console.error("Singleton worker startup failed:", error?.message || error);
+    if (workerCleanupPromise) await workerCleanupPromise.catch(() => {});
+    else await performStopSingletonWorkers();
+    throw error;
+  } finally {
+    singleton.workersStarting = false;
+    singleton.workersStartingPromise = null;
+  }
+}
+
+async function handleLockLost(error, options, acquireLock) {
+  if (shuttingDown) return;
+  console.error("Instance lock lost; keeping HTTP API online and reacquiring.", error?.message || error);
+  singleton.lockHandle = null;
+  global.__instanceLock = null;
+  singleton.lockLost = true;
+  singleton.reacquisitionPending = true;
+  clearLockRetryTimer();
+  const opts = options || singleton.currentOptions || {};
+  const lockFn = acquireLock || singleton.currentAcquireLock || acquireInstanceLock;
+  if (singleton.workersStarting && singleton.workersStartingPromise) {
+    singleton.stopRequested = true;
+    singleton.workersStartingPromise
+      .then(() => performStopSingletonWorkers())
+      .catch(() => performStopSingletonWorkers())
+      .finally(() => {
+        if (!shuttingDown) scheduleLockAcquisition(0, opts, lockFn);
+      });
+    return;
+  }
+  await performStopSingletonWorkers();
+  if (!shuttingDown) scheduleLockAcquisition(0, opts, lockFn);
+}
+
+async function tryAcquireLock(options = {}, acquireLock = acquireInstanceLock) {
+  if (shuttingDown) return;
+  if (singleton.lockHandle) return;
+  if (singleton.acquisitionPromise) return singleton.acquisitionPromise;
+  singleton.currentOptions = options;
+  singleton.currentAcquireLock = acquireLock;
+  let retryDelay = null;
+  let workerStartupFailed = false;
+  let lockLostDuringAcquisition = false;
+  singleton.acquisitionPromise = (async () => {
+    try {
+      clearLockRetryTimer();
+      const lock = await acquireLock(database, {
+        ttlMs: options.instanceLockTtlMs,
+        heartbeatMs: options.instanceLockHeartbeatMs,
+        ownerId: options.instanceLockOwnerId,
+        hostname: options.instanceLockHostname,
+        pid: options.instanceLockPid,
+        onLockLost: (lockError) => {
+          lockLostDuringAcquisition = true;
+          console.error("Instance lock lost; keeping HTTP API online and reacquiring.", lockError?.message || lockError);
+          void handleLockLost(lockError, options, acquireLock);
+        },
+      });
+      if (shuttingDown) {
+        await lock.release().catch(() => {});
+        return;
+      }
+      if (lockLostDuringAcquisition) {
+        await lock.release().catch(() => {});
+        singleton.lockHandle = null;
+        global.__instanceLock = null;
+      } else {
+        singleton.reacquisitionPending = false;
+        singleton.lockHandle = lock;
+        global.__instanceLock = lock;
+        singleton.lockLost = false;
+        singleton.retryAttempt = 0;
+        if (shuttingDown) {
+          await lock.release().catch(() => {});
+          singleton.lockHandle = null;
+          global.__instanceLock = null;
+          return;
+        }
+        try {
+          await startSingletonWorkers(options);
+        } catch (error) {
+          console.error("Singleton worker startup failed:", error?.message || error);
+          if (lockLostDuringAcquisition) {
+            // handleLockLost already scheduled cleanup and reacquisition.
+          } else {
+            await lock.release().catch(() => {});
+            singleton.lockHandle = null;
+            global.__instanceLock = null;
+            workerStartupFailed = true;
+            retryDelay = lockRetryDelay(options);
+          }
+        }
+      }
+    } catch (error) {
+      if (error?.code === "INSTANCE_LOCKED") {
+        console.log("Instance lock is held by another process; keeping API online and retrying.");
+      } else {
+        console.error("Instance lock acquisition failed:", error?.code || "LOCK_ACQUISITION_FAILED", String(error?.message || error || "Unknown lock error"));
+      }
+      retryDelay = lockRetryDelay(options);
+    } finally {
+      singleton.acquisitionPromise = null;
+      if (shuttingDown) return;
+      if (singleton.reacquisitionPending && !singleton.lockHandle && !singleton.retryTimer) {
+        singleton.reacquisitionPending = false;
+        scheduleLockAcquisition(0, singleton.currentOptions || options, singleton.currentAcquireLock || acquireLock);
+      } else if (retryDelay !== null && !singleton.lockHandle) {
+        scheduleLockAcquisition(retryDelay, singleton.currentOptions || options, singleton.currentAcquireLock || acquireLock);
+      }
+    }
+  })();
+  return singleton.acquisitionPromise;
+}
+
+async function startServer(options = {}) {
+  const acquireLock = options.acquireLock || acquireInstanceLock;
   SRL.validateConfig();
   AS.validateConfig();
   HASH_LIMITER.validateConfig();
   EO.validateConfig();
-  // Deployment topology guard: SQLite-backed rate limits require a single instance.
   const instanceCount = Number(process.env.INSTANCE_COUNT || process.env.WEB_CONCURRENCY || process.env.CLUSTER_WORKERS || 1);
   if (!Number.isSafeInteger(instanceCount) || instanceCount < 1 || instanceCount > 1) {
     throw new Error("SQLite-backed rate limiting supports a single application instance only (INSTANCE_COUNT/WEB_CONCURRENCY must be 1)");
@@ -429,104 +741,16 @@ async function startServer() {
     const { getPostgresPool, testPostgresConnection } = require("./postgres");
     await testPostgresConnection(getPostgresPool(config.database));
   }
-  if (!global.__instanceLock) {
-    global.__instanceLock = await acquireInstanceLock(database, {
-      onLockLost: (error) => { console.error("Instance lock lost; shutting down.", error?.message || error); void shutdown("INSTANCE_LOCK_LOST"); }
-    });
-  }
-  // A lease-loss callback can fire while startup is still between awaits. Do not begin
-  // workers or bind the listener after shutdown has already started; the shutdown path
-  // owns cleanup from that point.
   if (shuttingDown) return null;
-  // Periodic bounded cleanup (sessions + rate-limit counters).
-  if (!global.__m3CleanupHandle) {
-    const runCleanup = () => {
-      if (shuttingDown || global.__m3CleanupInFlight) return global.__m3CleanupInFlight;
-      global.__m3CleanupInFlight = (async () => {
-      try { await AS.cleanupExpiredSessions(database); } catch {}
-      try { await SRL.cleanup(database); } catch {}
-      try { await OTP.cleanupExpiredRegistrations(database); } catch {}
-      })().finally(() => { global.__m3CleanupInFlight = null; });
-      return global.__m3CleanupInFlight;
-    };
-    void runCleanup();
-    global.__m3CleanupHandle = setInterval(() => { void runCleanup(); }, 60 * 60 * 1000);
-    global.__m3CleanupHandle.unref?.();
+  if (!serverHandle) {
+    serverHandle = app.listen(config.port, "0.0.0.0", () => console.log(`API listening on port ${config.port}`));
   }
-  if (!reauthCleanupWorkerHandle) {
-    reauthCleanupWorkerHandle = startReauthCleanupWorker(database, {
-      intervalMs: config.reauthTokenCleanupIntervalMs,
-      batchSize: config.reauthTokenCleanupBatchSize,
-      onError: () => console.error("Reauthentication-token cleanup failed; retrying on the next interval."),
-    });
-    await reauthCleanupWorkerHandle.ready;
-  }
-  await productImages.cleanupOrphanedImages(database);
-  // Database-backed reservation expiry: one sweep immediately (recovering every
-  // reservation that came due while this process was down) and then every
-  // interval. Safe to run in several processes at once; each overdue order is
-  // claimed and restocked by exactly one of them.
-  if (!expiryWorkerHandle) {
-    expiryWorkerHandle = startReservationExpiryWorker(database, {
-      intervalMs: config.orderReservationExpiryIntervalMs,
-      batchSize: config.orderReservationExpiryBatchSize,
-      isShuttingDown: () => shuttingDown,
-      onError: () => console.error("Order reservation expiry sweep failed; retrying on the next interval.")
-    });
-  }
-  if (config.paymentRetryWorkerEnabled && !retryWorkerHandle) {
-    retryWorkerHandle = startPaymentApplicationRetryWorker(database, {
-      intervalMs: config.paymentRetryWorkerIntervalMs,
-      batchSize: config.paymentRetryWorkerBatchSize,
-      maxAttempts: config.paymentRetryWorkerMaxAttempts,
-      isShuttingDown: () => shuttingDown,
-      onError: () => console.error("Payment application retry sweep failed; retrying on the next interval.")
-    });
-  }
-  // Email outbox worker (best-effort; fails safely if no provider configured)
-  if (!global.__emailOutboxWorker) {
-    try { global.__emailOutboxWorker = startEmailOutboxWorker(database, { intervalMs: 5000, timeoutMs: config.emailProviderTimeoutMs }); } catch (e) { console.error("Email outbox worker not started:", e.message); }
-  }
-  // Durable push notification worker. It starts even without VAPID configuration:
-  // jobs written while a configuration existed must reach a truthful terminal
-  // state (expired/not configured) instead of staying pending forever. Push is
-  // only reported as operational when VAPID is valid AND this worker started.
-  if (config.pushNotificationWorkerEnabled && !pushWorkerHandle) {
-    try {
-      const transport = createWebPushTransport({ timeoutMs: config.pushNotificationTimeoutMs });
-      if (!transport.configured) {
-        console.error(`Push delivery is unavailable (${transport.reason || "not_configured"}); the queue will expire old jobs truthfully.`);
-      }
-      pushWorkerHandle = notificationQueue.startWorker(database, {
-        transport,
-        intervalMs: config.pushNotificationWorkerIntervalMs,
-        batchSize: config.pushNotificationWorkerBatchSize,
-        concurrency: config.pushNotificationWorkerConcurrency,
-        leaseMs: config.pushNotificationLeaseMs,
-        timeoutMs: config.pushNotificationTimeoutMs,
-        onError: () => console.error("Push notification worker failed; retrying on the next interval."),
-      });
-      await pushWorkerHandle.ready;
-      // The worker reports itself available only when its transport accepted the
-      // configured keys. A structurally valid VAPID value that `web-push` rejects
-      // keeps `deliveryOperational` false instead of claiming readiness.
-      pushService.reportWorkerStarted({ transport });
-    } catch {
-      // Log a fixed message: a library error can echo key material.
-      console.error("Push notification worker did not start; push delivery is reported as unavailable.");
-      pushService.setWorkerState({ available: false, reason: "worker_start_failed" });
-      pushService.setTransportState({ configured: false, reason: "worker_start_failed" });
-      pushWorkerHandle = null;
-    }
-  } else if (!config.pushNotificationWorkerEnabled) {
-    pushService.setWorkerState({ available: false, reason: "worker_disabled" });
-  }
-  // No await occurs between this check and listen(), so a lock-loss callback cannot
-  // interleave and leave a listener running after shutdown was requested.
-  if (shuttingDown) return null;
-  serverHandle = app.listen(config.port, "0.0.0.0", () => console.log(`API listening on port ${config.port}`));
+  singleton.currentOptions = options;
+  singleton.currentAcquireLock = acquireLock;
+  void tryAcquireLock(options, acquireLock);
   return serverHandle;
 }
+
 async function closeHttpServer(timeoutMs) {
   if (!serverHandle) return;
   const server = serverHandle;
@@ -549,10 +773,6 @@ async function closeHttpServer(timeoutMs) {
 
 async function shutdown(signal) {
   if (shutdownPromise) return shutdownPromise;
-  // Mark the process as shutting down immediately so worker loops stop scheduling new work,
-  // then run the cleanup exactly once. This flag must never be used as the idempotency guard
-  // itself: lock loss sets it before entering this function, which previously caused an
-  // immediate no-op return and left the listener and workers alive.
   shuttingDown = true;
   console.log(`Received ${signal}; shutting down gracefully.`);
   const forceExit = setTimeout(() => {
@@ -560,22 +780,21 @@ async function shutdown(signal) {
     process.exit(1);
   }, SHUTDOWN_TIMEOUT_MS);
   shutdownPromise = (async () => {
-    // Stop accepting new connections first, then close idle keep-alive connections. In-flight
-    // requests get the bounded drain window before remaining sockets are forcibly closed.
+    clearLockRetryTimer();
+    singleton.reacquisitionPending = false;
+    if (singleton.acquisitionPromise) {
+      await singleton.acquisitionPromise.catch(() => {});
+    }
     try { await closeHttpServer(Math.min(5000, Math.floor(SHUTDOWN_TIMEOUT_MS / 2))); } catch {}
-    try { if (expiryWorkerHandle) { const p = expiryWorkerHandle.stop(); if (p && typeof p.then === "function") await p; } } catch {}
-    try { if (retryWorkerHandle) { const p = retryWorkerHandle.stop(); if (p && typeof p.then === "function") await p; } } catch {}
-    try { if (reauthCleanupWorkerHandle) await reauthCleanupWorkerHandle.stop(); } catch {}
-    try { if (pushWorkerHandle) { await pushWorkerHandle.stop(); pushWorkerHandle = null; } } catch {}
-    pushService.setWorkerState({ available: false, reason: "shutting_down" });
-    expiryWorkerHandle = null;
-    retryWorkerHandle = null;
-    reauthCleanupWorkerHandle = null;
-    try { if (global.__emailOutboxWorker) { await Promise.resolve(global.__emailOutboxWorker.stop()); global.__emailOutboxWorker = null; } } catch {}
-    try { if (global.__m3CleanupHandle) { clearInterval(global.__m3CleanupHandle); global.__m3CleanupHandle = null; } } catch {}
-    try { if (global.__m3CleanupInFlight) await global.__m3CleanupInFlight; } catch {}
-    // release() is owner-scoped; if another process replaced the lease it deletes zero rows.
-    try { if (global.__instanceLock) { await global.__instanceLock.release(); global.__instanceLock = null; } } catch {}
+    try { await stopSingletonWorkers(); } catch {}
+    try {
+      const lock = singleton.lockHandle || global.__instanceLock;
+      if (lock) {
+        await lock.release();
+        singleton.lockHandle = null;
+        global.__instanceLock = null;
+      }
+    } catch {}
     try {
       if (database && typeof database.closeAsync === "function") await database.closeAsync().catch(() => {});
       else if (database && typeof database.close === "function") await database.close().catch(() => {});
@@ -587,6 +806,7 @@ async function shutdown(signal) {
   if (require.main === module) process.exit(0);
   return shutdownPromise;
 }
+
 if (!process.listeners("SIGINT").some((l) => l.__farmerShutdown)) {
   const handler = (signal) => { void shutdown(signal); };
   handler.__farmerShutdown = true;
@@ -598,7 +818,12 @@ if (require.main === module) startServer().catch(async (error) => {
     code: error?.code || "STARTUP_FAILED",
     message: String(error?.message || error || "Unknown startup error"),
   });
-  try { if (global.__instanceLock) { await global.__instanceLock.release(); global.__instanceLock = null; } } catch {}
+  clearLockRetryTimer();
+  try { await stopSingletonWorkers(); } catch {}
+  try {
+    const lock = singleton.lockHandle || global.__instanceLock;
+    if (lock) { await lock.release(); singleton.lockHandle = null; global.__instanceLock = null; }
+  } catch {}
   try {
     if (database && typeof database.closeAsync === "function") await database.closeAsync().catch(() => {});
     else if (database && typeof database.close === "function") await database.close().catch(() => {});
@@ -609,6 +834,57 @@ if (require.main === module) startServer().catch(async (error) => {
 module.exports = {
   app,
   createApp,
-  startServer
+  startServer,
+  shutdown,
+  __lifecycle: {
+    performStopSingletonWorkers,
+    stopSingletonWorkers,
+    handleLockLost,
+    tryAcquireLock,
+    scheduleLockAcquisition,
+    lockRetryDelay,
+    resetForTests: async () => {
+      clearLockRetryTimer();
+      if (singleton.acquisitionPromise) {
+        await singleton.acquisitionPromise.catch(() => {});
+      }
+      await stopSingletonWorkers().catch(() => {});
+      const lock = singleton.lockHandle || global.__instanceLock;
+      if (lock) await lock.release().catch(() => {});
+      shuttingDown = false;
+      shutdownPromise = null;
+      serverHandle = null;
+      singleton.lockHandle = null;
+      singleton.acquisitionPromise = null;
+      singleton.retryTimer = null;
+      singleton.retryAttempt = 0;
+      singleton.workersStarted = false;
+      singleton.workersStarting = false;
+      singleton.workersStartingPromise = null;
+      singleton.stopRequested = false;
+      singleton.lockLost = false;
+      singleton.reacquisitionPending = false;
+      singleton.currentOptions = {};
+      singleton.currentAcquireLock = null;
+      singleton.handles = {
+        cleanupTimer: null,
+        cleanupInFlight: null,
+        reauth: null,
+        expiry: null,
+        retry: null,
+        email: null,
+        push: null,
+      };
+      global.__instanceLock = null;
+      global.__m3CleanupHandle = null;
+      global.__emailOutboxWorker = null;
+      global.__m3CleanupInFlight = null;
+      workerCleanupPromise = null;
+      expiryWorkerHandle = null;
+      retryWorkerHandle = null;
+      reauthCleanupWorkerHandle = null;
+      pushWorkerHandle = null;
+    },
+  },
 };
 ;

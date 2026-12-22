@@ -123,7 +123,7 @@ test.after(async () => {
   fs.rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
 });
 
-test("lease loss stops the listener, exits in bounded time, and does not release a foreign lease", async () => {
+test("lease loss keeps HTTP online, does not release a foreign lease, and SIGTERM then shuts down", async () => {
   const dbFile = path.join(root, "lock-loss.sqlite");
   const { child, port } = await startChild(dbFile);
   const inspector = database.createDatabase(dbFile);
@@ -133,11 +133,14 @@ test("lease loss stops the listener, exits in bounded time, and does not release
   assert.equal(lease.pid, child.pid);
   const foreignExpiry = new Date(Date.now() + 60_000).toISOString();
   await run(inspector, "UPDATE application_instance_leases SET owner_id='foreign-owner',pid=999999,expires_at=? WHERE lease_key='application_instance'", [foreignExpiry]);
-  const exit = await waitForExit(child, 6000);
-  assert.equal(exit.code, 0, `lock loss should end with a clean shutdown: ${child.logs()}`);
-  assert.equal(await healthRejected(port), true, "the listener must stop accepting after lock loss");
+  await sleep(750);
+  assert.equal(child.exitCode, null, `lock loss must not terminate the HTTP API: ${child.logs()}`);
+  assert.equal(await healthRejected(port), false, "the listener must stay healthy after lock loss");
   const remaining = await get(inspector, "SELECT owner_id FROM application_instance_leases WHERE lease_key='application_instance'");
   assert.equal(remaining.owner_id, "foreign-owner", "the old process must not delete another owner's lease");
+  child.kill("SIGTERM");
+  const exit = await waitForExit(child, 6000);
+  if (!windowsSignalsAreAbrupt) assert.equal(exit.code, 0, `SIGTERM should exit cleanly: ${child.logs()}`);
   await run(inspector, "UPDATE application_instance_leases SET expires_at=? WHERE lease_key='application_instance'", [new Date(Date.now() - 1000).toISOString()]);
   const next = await startChild(dbFile);
   assert.equal(await healthRejected(next.port), false);
