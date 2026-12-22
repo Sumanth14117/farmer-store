@@ -277,8 +277,10 @@ test("Google OAuth email verification SQL uses PostgreSQL-compatible Boolean val
   const insert = capturedSql.find((sql) => /INSERT INTO users\b/i.test(sql) && /email_verified/i.test(sql));
   assert.ok(insert, "Google signup must insert a user");
   assert.match(insert, /,\s*TRUE\s*,\s*CURRENT_TIMESTAMP\s*\)/i, "Google signup must set email_verified with TRUE");
+  assert.match(insert, /RETURNING\s+id/i, "Google signup insert must return its generated PostgreSQL id");
   assert.doesNotMatch(insert, /'customer'\s*,\s*'active'\s*,\s*\?\s*,\s*1\s*,/i, "Google signup must not use an integer for email_verified");
   assert.match(translateSqliteSqlToPostgres(insert), /,\s*TRUE\s*,\s*CURRENT_TIMESTAMP\s*\)/i);
+  assert.match(translateSqliteSqlToPostgres(insert), /RETURNING\s+id/i);
   const inserted = await get(db, "SELECT email_verified, google_sub FROM users WHERE google_sub=?", ["oauth-bool-new-sub"]);
   assert.equal(Number(inserted.email_verified), 1, "SQLite accepts TRUE for the Boolean column");
   assert.equal(inserted.google_sub, "oauth-bool-new-sub");

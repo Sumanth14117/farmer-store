@@ -490,6 +490,8 @@ function createAuthRouter({ db, secret, auth, rateLimit, googleClient, enumerati
     const state = String(req.query.state || ""), code = String(req.query.code || "");
     const oauthError = typeof req.query.error === "string" ? req.query.error : "";
     const stateCookieName = state ? oauthStateCookieName(state) : "";
+    let callbackStage = "validate_state";
+    let operation = "none";
     const stateCookiePresent = Boolean(stateCookieName && req.cookies?.[stateCookieName]);
     const stateCookieMatches = stateCookiePresent && req.cookies[stateCookieName] === state;
     if (stateCookieName) res.clearCookie(stateCookieName, { path: "/api/auth/google", sameSite: "lax", secure: config.cookieSecure });
@@ -526,6 +528,8 @@ function createAuthRouter({ db, secret, auth, rateLimit, googleClient, enumerati
       return res.redirect(`${config.frontendBaseUrl}/auth/callback?error=invalid_state`);
     }
     try {
+      callbackStage = "consume_flow";
+      operation = "oauth_flow.consume";
       const flow = await transaction(db, async () => {
         const now = new Date().toISOString(), stateHash = S.hash(state);
         const ordinary = await get(db, "SELECT * FROM oauth_flows WHERE state_hash=? AND expires_at>?", [stateHash, now]);
@@ -539,6 +543,8 @@ function createAuthRouter({ db, secret, auth, rateLimit, googleClient, enumerati
         return removed.changes === 1 ? { ...reauth, intent: "reauth_password", flow_kind: "reauth" } : null;
       });
       if (!flow) return res.redirect(`${config.frontendBaseUrl}/auth/callback?error=expired_flow`);
+      callbackStage = "verify_google_token";
+      operation = "google.token.verify";
       const { tokens } = await google.getToken({ code, codeVerifier: _dec(flow.code_verifier_ciphertext), redirect_uri: config.googleCallbackUrl });
       const ticket = await google.verifyIdToken({ idToken: tokens.id_token, audience: config.googleClientId });
       const p = ticket.getPayload();
@@ -564,15 +570,19 @@ function createAuthRouter({ db, secret, auth, rateLimit, googleClient, enumerati
         await run(db, "UPDATE users SET google_sub=? WHERE id=?", [p.sub, flow.user_id]);
         return res.redirect(`${config.frontendBaseUrl}/auth/callback?linked=1`);
       }
+      callbackStage = "create_or_link_account";
+      operation = "user.lookup.google_sub";
       const created = await transaction(db, async () => {
         let account = await get(db, "SELECT * FROM users WHERE google_sub=?", [p.sub]);
         if (account) return { account };
+        operation = "user.lookup.email";
         const emailUser = await get(db, "SELECT id,email_verified,google_sub,status FROM users WHERE email=? COLLATE NOCASE", [String(p.email).toLowerCase()]);
         if (emailUser) {
           // A pending password registration whose email Google has just verified is
           // safe to link automatically. A verified password account still requires
           // the explicit link flow so a Google login can never seize it silently.
           if (Number(emailUser.email_verified) === 0 && !emailUser.google_sub && emailUser.status === "active") {
+            operation = "user.update.link_pending";
             await run(db, "UPDATE users SET google_sub=?,email_verified=TRUE,email_verified_at=CURRENT_TIMESTAMP WHERE id=? AND email_verified=FALSE AND google_sub IS NULL", [p.sub, emailUser.id]);
             await run(db, "UPDATE registration_otp_challenges SET invalidated_at=CURRENT_TIMESTAMP WHERE user_id=? AND used_at IS NULL", [emailUser.id]);
             account = await get(db, "SELECT * FROM users WHERE id=?", [emailUser.id]);
@@ -581,14 +591,19 @@ function createAuthRouter({ db, secret, auth, rateLimit, googleClient, enumerati
           return { emailConflict: true };
         }
         const dummy = await bcrypt.hash(S.random(), 12);
-        const insert = await run(db, "INSERT INTO users(name,email,password,password_hash,role,status,google_sub,email_verified,email_verified_at) VALUES(?,?,?,NULL,'customer','active',?,TRUE,CURRENT_TIMESTAMP)", [String(p.name || p.email).slice(0,100), String(p.email).toLowerCase(), dummy, p.sub]);
+        operation = "user.insert.google";
+        const insert = await run(db, "INSERT INTO users(name,email,password,password_hash,role,status,google_sub,email_verified,email_verified_at) VALUES(?,?,?,NULL,'customer','active',?,TRUE,CURRENT_TIMESTAMP) RETURNING id", [String(p.name || p.email).slice(0,100), String(p.email).toLowerCase(), dummy, p.sub]);
+        operation = "user.lookup.created";
         account = await get(db, "SELECT * FROM users WHERE id=?", [insert.lastID]);
         return { account };
       });
       if (created.emailConflict) return res.redirect(`${config.frontendBaseUrl}/auth/callback?error=link_from_account_settings`);
       const u = created.account;
+      callbackStage = "post_account";
       if (u.status !== "active") return res.redirect(`${config.frontendBaseUrl}/auth/callback?error=account_suspended`);
       if (u.mfa_enabled) {
+        callbackStage = "mfa_challenge";
+        operation = "mfa.challenge.cleanup";
         // Google proves the identity, but it is not a second factor. Issue only a short-lived,
         // single-use challenge bound to this account, this Google assertion and this browser.
         // No application session or refresh cookie exists until TOTP/recovery verification wins
@@ -606,6 +621,7 @@ function createAuthRouter({ db, secret, auth, rateLimit, googleClient, enumerati
         })).digest("hex");
         const expires = new Date(Date.now() + MFA_CHALLENGE_TTL_MS).toISOString();
         await run(db, "DELETE FROM mfa_challenges WHERE expires_at<=?", [new Date().toISOString()]);
+        operation = "mfa.challenge.insert";
         await run(db, "INSERT INTO mfa_challenges(id,user_id,challenge_hash,expires_at,purpose,context_hash,binding_hash) VALUES(?,?,?,?,'google',?,?)", [challengeId, u.id, S.hash(challengeSecret), expires, contextHash, S.hash(binding)]);
         const challengeToken = require("jsonwebtoken").sign({
           sub: String(u.id), type: "mfa_challenge", cid: challengeId, csecret: challengeSecret,
@@ -614,10 +630,12 @@ function createAuthRouter({ db, secret, auth, rateLimit, googleClient, enumerati
         res.cookie(MFA_BINDING_COOKIE, binding, mfaBindingCookieOptions());
         return res.redirect(`${config.frontendBaseUrl}/login#mfa_challenge=${encodeURIComponent(challengeToken)}`);
       }
+      callbackStage = "session_create";
+      operation = "session.create";
       await S.makeSession(db, u, req, res, secret);
       return res.redirect(`${config.frontendBaseUrl}/auth/callback?google=success`);
    } catch (error) {
-  console.error("Google OAuth callback failed", { name: error?.name, code: error?.code, status: error?.response?.status });
+  console.error("Google OAuth callback failed", { stage: callbackStage, operation, name: error?.name, code: error?.code, status: error?.response?.status, stack: error?.stack });
   if (res.headersSent) return;
   return res.redirect(`${config.frontendBaseUrl}/auth/callback?error=google_signin_failed`);
  }
