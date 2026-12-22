@@ -134,8 +134,8 @@ async function eligibleDeliveryFarmer(db, farmerUserId, destinationPin) {
     FROM users u JOIN farmer_applications a ON a.user_id=u.id
     JOIN farmer_delivery_profiles p ON p.farmer_user_id=u.id
     WHERE u.id=? AND u.role='farmer' AND u.status='active' AND a.status='approved'
-      AND p.configured=1 AND p.delivery_enabled=1 AND p.coverage_mode='pincode'
-      AND p.delivery_location_consent=1
+      AND p.configured=TRUE AND p.delivery_enabled=TRUE AND p.coverage_mode='pincode'
+      AND p.delivery_location_consent=TRUE
       AND EXISTS (SELECT 1 FROM farmer_delivery_pincodes fp
         WHERE fp.farmer_user_id=u.id AND fp.pin_code=?)`, [farmerUserId, destinationPin]);
 }
@@ -1166,8 +1166,8 @@ function createAdminOrderWorkflowRouter({ db, auth }) {
           FROM users u JOIN farmer_applications a ON a.user_id=u.id
           JOIN farmer_delivery_profiles p ON p.farmer_user_id=u.id
           JOIN farmer_delivery_pincodes fp ON fp.farmer_user_id=u.id AND fp.pin_code=?
-          WHERE u.role='farmer' AND u.status='active' AND a.status='approved' AND p.configured=1
-            AND p.delivery_enabled=1 AND p.coverage_mode='pincode' AND p.delivery_location_consent=1 AND u.id<>?
+          WHERE u.role='farmer' AND u.status='active' AND a.status='approved' AND p.configured=TRUE
+            AND p.delivery_enabled=TRUE AND p.coverage_mode='pincode' AND p.delivery_location_consent=TRUE AND u.id<>?
           ORDER BY farm_name,u.id`, [context.destinationPin, row.responsible_farmer_user_id]);
         fulfillments.push({
           fulfillmentId: Number(row.id), orderId: Number(row.order_id), status: row.status,

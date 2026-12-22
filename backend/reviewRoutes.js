@@ -13,7 +13,7 @@ const { PUBLIC_PRODUCT_PREDICATE } = require("./productVisibility");
 const CUSTOMER_ORDERED_PRODUCT = `SELECT 1 AS found
   FROM orders o
  WHERE o.user_id = ?
-   AND o.legacy = 0
+   AND o.legacy = FALSE
    AND o.payment_status = 'paid'
    AND o.status IN ('confirmed','fulfilled')
    AND json_valid(o.items)

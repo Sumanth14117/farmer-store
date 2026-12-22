@@ -115,7 +115,7 @@ function createCustomerAddressRouter({ db, auth }) {
       const address = await transaction(db, async () => {
         const current = await get(db, "SELECT COUNT(*) AS count FROM customer_delivery_addresses WHERE customer_user_id=? AND deleted_at IS NULL", [req.user.id]);
         const isDefault = payload.isDefault || Number(current.count) === 0;
-        if (isDefault) await run(db, "UPDATE customer_delivery_addresses SET is_default=0,updated_at=CURRENT_TIMESTAMP WHERE customer_user_id=? AND deleted_at IS NULL", [req.user.id]);
+        if (isDefault) await run(db, "UPDATE customer_delivery_addresses SET is_default=FALSE,updated_at=CURRENT_TIMESTAMP WHERE customer_user_id=? AND deleted_at IS NULL", [req.user.id]);
         const inserted = await run(db, `INSERT INTO customer_delivery_addresses
           (customer_user_id,encrypted_payload,encryption_nonce,authentication_tag,key_version,is_default)
           VALUES(?,?,?,?,?,?)`,
@@ -140,7 +140,7 @@ function createCustomerAddressRouter({ db, auth }) {
         const payload = normalizeAddressPayload(merged);
         if (!payload) throw Object.assign(new Error("invalid_address"), { code: "INVALID_ADDRESS" });
         const encrypted = encryptDeliveryPayload(payload, { purpose: "customer-address" });
-        if (payload.isDefault) await run(db, "UPDATE customer_delivery_addresses SET is_default=0,updated_at=CURRENT_TIMESTAMP WHERE customer_user_id=? AND deleted_at IS NULL AND id<>?", [req.user.id, id]);
+        if (payload.isDefault) await run(db, "UPDATE customer_delivery_addresses SET is_default=FALSE,updated_at=CURRENT_TIMESTAMP WHERE customer_user_id=? AND deleted_at IS NULL AND id<>?", [req.user.id, id]);
         const result = await run(db, `UPDATE customer_delivery_addresses SET encrypted_payload=?,encryption_nonce=?,
           authentication_tag=?,key_version=?,is_default=?,updated_at=CURRENT_TIMESTAMP
           WHERE id=? AND customer_user_id=? AND deleted_at IS NULL`,
@@ -165,11 +165,11 @@ function createCustomerAddressRouter({ db, auth }) {
         if (!row) return false;
         const stamp = new Date().toISOString();
         const result = await run(db, `UPDATE customer_delivery_addresses
-          SET is_default=0,deleted_at=?,updated_at=? WHERE id=? AND customer_user_id=? AND deleted_at IS NULL`,
+          SET is_default=FALSE,deleted_at=?,updated_at=? WHERE id=? AND customer_user_id=? AND deleted_at IS NULL`,
         [stamp, stamp, id, req.user.id]);
         if (result.changes === 1 && Number(row.is_default) === 1) {
           const next = await get(db, "SELECT id FROM customer_delivery_addresses WHERE customer_user_id=? AND deleted_at IS NULL ORDER BY created_at DESC,id DESC LIMIT 1", [req.user.id]);
-          if (next) await run(db, "UPDATE customer_delivery_addresses SET is_default=1,updated_at=? WHERE id=? AND customer_user_id=? AND deleted_at IS NULL", [stamp, next.id, req.user.id]);
+          if (next) await run(db, "UPDATE customer_delivery_addresses SET is_default=TRUE,updated_at=? WHERE id=? AND customer_user_id=? AND deleted_at IS NULL", [stamp, next.id, req.user.id]);
         }
         return result.changes === 1;
       });
@@ -296,8 +296,8 @@ function createFarmerDeliverySettingsRouter({ db, auth }) {
           (farmer_user_id,configured,delivery_enabled,pickup_enabled,coverage_mode,service_radius_meters,
            preparation_min_minutes,preparation_max_minutes,location_payload_ciphertext,location_payload_nonce,
            location_payload_tag,key_version,delivery_location_consent,updated_at)
-          VALUES(?,1,?,?,?,?,?,?,?,?,?,?,1,CURRENT_TIMESTAMP)
-          ON CONFLICT(farmer_user_id) DO UPDATE SET configured=1,delivery_enabled=excluded.delivery_enabled,
+          VALUES(?,TRUE,?,?,?,?,?,?,?,?,?,?,TRUE,CURRENT_TIMESTAMP)
+          ON CONFLICT(farmer_user_id) DO UPDATE SET configured=TRUE,delivery_enabled=excluded.delivery_enabled,
             pickup_enabled=excluded.pickup_enabled,coverage_mode=excluded.coverage_mode,
             service_radius_meters=excluded.service_radius_meters,
             preparation_min_minutes=excluded.preparation_min_minutes,
@@ -305,7 +305,7 @@ function createFarmerDeliverySettingsRouter({ db, auth }) {
             location_payload_ciphertext=excluded.location_payload_ciphertext,
             location_payload_nonce=excluded.location_payload_nonce,
             location_payload_tag=excluded.location_payload_tag,key_version=excluded.key_version,
-            delivery_location_consent=1,updated_at=CURRENT_TIMESTAMP`,
+            delivery_location_consent=TRUE,updated_at=CURRENT_TIMESTAMP`,
         [req.user.id, settings.deliveryEnabled ? 1 : 0, settings.pickupEnabled ? 1 : 0,
           settings.coverageMode, settings.radiusMeters, settings.preparationMinMinutes,
           settings.preparationMaxMinutes, encrypted?.ciphertext || null, encrypted?.nonce || null,

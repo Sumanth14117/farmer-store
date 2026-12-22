@@ -173,6 +173,13 @@ jobs:
           DEPLOYMENT_ENV: test
           POSTGRES_ADMIN_SSL: disable
         run: node scripts/postgres-roles.cjs verify
+      - name: Verify migrator default privileges for new objects
+        working-directory: backend
+        env:
+          DEPLOYMENT_ENV: test
+          POSTGRES_ADMIN_SSL: disable
+          POSTGRES_ROLE_INTEGRATION_TESTS: "1"
+        run: node --test test/postgresRoles.integration.test.js
       - name: Run PostgreSQL schema, parity, trigger-security and concurrency tests
         working-directory: backend
         env:

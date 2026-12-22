@@ -338,7 +338,7 @@ function createAuthRouter({ db, secret, auth, rateLimit, googleClient, enumerati
             return { ok: false, invalidChallenge: true };
           }
         }
-        const current = await get(db, "SELECT * FROM users WHERE id=? AND status='active' AND mfa_enabled=1", [u.id]);
+        const current = await get(db, "SELECT * FROM users WHERE id=? AND status='active' AND mfa_enabled=TRUE", [u.id]);
         if (!current) return { ok: false, invalidChallenge: true };
         if (recoveryCode) {
           const codes = current.mfa_recovery_codes_json ? JSON.parse(current.mfa_recovery_codes_json) : [];
@@ -573,7 +573,7 @@ function createAuthRouter({ db, secret, auth, rateLimit, googleClient, enumerati
           // safe to link automatically. A verified password account still requires
           // the explicit link flow so a Google login can never seize it silently.
           if (Number(emailUser.email_verified) === 0 && !emailUser.google_sub && emailUser.status === "active") {
-            await run(db, "UPDATE users SET google_sub=?,email_verified=1,email_verified_at=CURRENT_TIMESTAMP WHERE id=? AND email_verified=0 AND google_sub IS NULL", [p.sub, emailUser.id]);
+            await run(db, "UPDATE users SET google_sub=?,email_verified=TRUE,email_verified_at=CURRENT_TIMESTAMP WHERE id=? AND email_verified=FALSE AND google_sub IS NULL", [p.sub, emailUser.id]);
             await run(db, "UPDATE registration_otp_challenges SET invalidated_at=CURRENT_TIMESTAMP WHERE user_id=? AND used_at IS NULL", [emailUser.id]);
             account = await get(db, "SELECT * FROM users WHERE id=?", [emailUser.id]);
             return { account };
@@ -581,7 +581,7 @@ function createAuthRouter({ db, secret, auth, rateLimit, googleClient, enumerati
           return { emailConflict: true };
         }
         const dummy = await bcrypt.hash(S.random(), 12);
-        const insert = await run(db, "INSERT INTO users(name,email,password,password_hash,role,status,google_sub,email_verified,email_verified_at) VALUES(?,?,?,NULL,'customer','active',?,1,CURRENT_TIMESTAMP)", [String(p.name || p.email).slice(0,100), String(p.email).toLowerCase(), dummy, p.sub]);
+        const insert = await run(db, "INSERT INTO users(name,email,password,password_hash,role,status,google_sub,email_verified,email_verified_at) VALUES(?,?,?,NULL,'customer','active',?,TRUE,CURRENT_TIMESTAMP)", [String(p.name || p.email).slice(0,100), String(p.email).toLowerCase(), dummy, p.sub]);
         account = await get(db, "SELECT * FROM users WHERE id=?", [insert.lastID]);
         return { account };
       });
@@ -700,14 +700,14 @@ function createAuthRouter({ db, secret, auth, rateLimit, googleClient, enumerati
         if (!cons.ok) return;
         const row = cons.row;
         if (purpose === "signup") {
-          await run(db, "UPDATE users SET email_verified=1, email_verified_at=CURRENT_TIMESTAMP WHERE id=?", [row.user_id]);
+          await run(db, "UPDATE users SET email_verified=TRUE, email_verified_at=CURRENT_TIMESTAMP WHERE id=?", [row.user_id]);
         } else if (purpose === "email_change") {
           const user = await get(db, "SELECT pending_email FROM users WHERE id=?", [row.user_id]);
           const newEmail = row.new_email || user?.pending_email;
           if (!newEmail) throw new Error("missing pending email");
           const conflict = await get(db, "SELECT id FROM users WHERE email=? COLLATE NOCASE AND id<>?", [newEmail, row.user_id]);
           if (conflict) throw new Error("email already in use");
-          await run(db, "UPDATE users SET email=?, email_verified=1, email_verified_at=CURRENT_TIMESTAMP, pending_email=NULL WHERE id=?", [newEmail, row.user_id]);
+          await run(db, "UPDATE users SET email=?, email_verified=TRUE, email_verified_at=CURRENT_TIMESTAMP, pending_email=NULL WHERE id=?", [newEmail, row.user_id]);
           await S.revokeAllSessions(db, row.user_id);
         }
         await SE.recordSecurityEvent(db, { userId: row.user_id, eventType: "email_verified", metadata: { purpose }, ipHash: ipHashReq(req) });
@@ -925,7 +925,7 @@ function createAuthRouter({ db, secret, auth, rateLimit, googleClient, enumerati
     if (!r.ok) return res.status(400).json({ error: "Invalid code" });
     const recoveryCodes = MFA.generateRecoveryCodes(10);
     const hashedCodes = recoveryCodes.map(MFA.hashRecoveryCode);
-    await run(db, "UPDATE users SET mfa_enabled=1, mfa_enrolled_at=CURRENT_TIMESTAMP, mfa_recovery_codes_json=?, mfa_last_used_step=? WHERE id=?", [JSON.stringify(hashedCodes), r.step, req.user.id]);
+    await run(db, "UPDATE users SET mfa_enabled=TRUE, mfa_enrolled_at=CURRENT_TIMESTAMP, mfa_recovery_codes_json=?, mfa_last_used_step=? WHERE id=?", [JSON.stringify(hashedCodes), r.step, req.user.id]);
     await SE.recordSecurityEvent(db, { userId: req.user.id, eventType: "mfa_enrolled", ipHash: ipHashReq(req) });
     return res.json({ ok: true, recoveryCodes });
   });
@@ -963,7 +963,7 @@ function createAuthRouter({ db, secret, auth, rateLimit, googleClient, enumerati
           const r = MFA.verifyTotp(secretPlain, code, currentRow.mfa_last_used_step, 1);
           if (!r.ok) throw new Error("Invalid code");
         }
-        const disabled = await run(db, "UPDATE users SET mfa_enabled=0, mfa_secret_ciphertext=NULL, mfa_recovery_codes_json=NULL, mfa_last_used_step=NULL WHERE id=? AND mfa_enabled=1", [req.user.id]);
+        const disabled = await run(db, "UPDATE users SET mfa_enabled=FALSE, mfa_secret_ciphertext=NULL, mfa_recovery_codes_json=NULL, mfa_last_used_step=NULL WHERE id=? AND mfa_enabled=TRUE", [req.user.id]);
         if (disabled.changes !== 1) throw new Error("concurrent MFA disable");
         await S.revokeOtherSessions(db, req.user.id, req.user.session_id);
       });

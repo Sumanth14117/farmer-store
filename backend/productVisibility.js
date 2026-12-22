@@ -14,7 +14,7 @@ function activeCategoryAncestryPredicate(categoryIdExpression = "p.category_id")
         WHERE child.has_cycle=0
       )
       SELECT 1 FROM category_ancestors
-      WHERE active<>1 OR has_cycle=1
+      WHERE active<>TRUE OR has_cycle=1
         OR (parent_id IS NOT NULL AND NOT EXISTS (
           SELECT 1 FROM product_categories parent WHERE parent.id=category_ancestors.parent_id
         ))
@@ -25,7 +25,7 @@ function activeCategoryAncestryPredicate(categoryIdExpression = "p.category_id")
 const ACTIVE_CATEGORY_ANCESTRY_PREDICATE = activeCategoryAncestryPredicate();
 
 const PUBLIC_PRODUCT_PREDICATE = `p.approval_status='approved'
-  AND p.available=1
+  AND p.available=TRUE
   AND p.quantity>0
   AND p.archived_at IS NULL
   AND (p.owner_user_id IS NULL OR (u.status='active' AND u.role='farmer' AND a.status='approved'))

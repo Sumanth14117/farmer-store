@@ -40,9 +40,9 @@ const FARMER_PUBLIC_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3
 // Pending, rejected, archived and otherwise hidden listings are excluded from both.
 const LISTED_PRODUCT = `p.approval_status='approved' AND p.archived_at IS NULL
   AND ${ACTIVE_CATEGORY_ANCESTRY_PREDICATE}`;
-const VISIBLE_PRODUCT = `${LISTED_PRODUCT} AND p.available=1 AND p.quantity>0`;
+const VISIBLE_PRODUCT = `${LISTED_PRODUCT} AND p.available=TRUE AND p.quantity>0`;
 const OWNER_IS_PUBLIC_FARMER = `p.owner_user_id IS NOT NULL AND u.status='active' AND u.role='farmer' AND a.status='approved'`;
-const PUBLIC_FARMER_WHERE = "a.status='approved' AND a.directory_consent=1 AND u.role='farmer' AND u.status='active'";
+const PUBLIC_FARMER_WHERE = "a.status='approved' AND a.directory_consent=TRUE AND u.role='farmer' AND u.status='active'";
 const OFFER_FROM = `products p LEFT JOIN product_categories c ON c.id=p.category_id
   LEFT JOIN users u ON u.id=p.owner_user_id LEFT JOIN farmer_applications a ON a.user_id=u.id
   LEFT JOIN farmer_delivery_profiles dp ON dp.farmer_user_id=u.id
@@ -505,8 +505,8 @@ function parseAvailabilityParam(value) {
 
 function availabilityClause(availability) {
   if (availability === "all") return "";
-  if (availability === "unavailable") return " AND (p.available=0 OR p.quantity<=0)";
-  return " AND p.available=1 AND p.quantity>0";
+  if (availability === "unavailable") return " AND (p.available=FALSE OR p.quantity<=0)";
+  return " AND p.available=TRUE AND p.quantity>0";
 }
 
 // A public farmer identifier is a server-generated v4 UUID. Anything else is a malformed
@@ -548,7 +548,7 @@ function createMarketplaceRouter({ db }) {
         WHERE ${PUBLIC_PRODUCT_PREDICATE} AND instr(COALESCE(p.normalized_name,''),?)>0
         ORDER BY CASE WHEN p.normalized_name=? THEN 0 ELSE 1 END,p.name COLLATE NOCASE,p.id LIMIT 5`, [query, query]);
       const categories = await all(db, `SELECT c.id,c.name FROM product_categories c
-        WHERE c.active=1 AND instr(COALESCE(c.normalized_name,''),?)>0 AND EXISTS(SELECT 1 FROM products p
+        WHERE c.active=TRUE AND instr(COALESCE(c.normalized_name,''),?)>0 AND EXISTS(SELECT 1 FROM products p
           LEFT JOIN users u ON u.id=p.owner_user_id LEFT JOIN farmer_applications a ON a.user_id=u.id
           WHERE p.category_id=c.id AND ${PUBLIC_PRODUCT_PREDICATE})
         ORDER BY c.name COLLATE NOCASE,c.id LIMIT 5`, [query]);

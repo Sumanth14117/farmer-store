@@ -215,11 +215,11 @@ async function restoreReservedStock(db, itemsJson) {
           SET reserved_quantity = reserved_quantity - ?,
               quantity = quantity + ?,
               auto_sold_out = CASE
-                WHEN auto_sold_out = 1 AND archived_at IS NULL AND approval_status = 'approved' THEN 0
+                WHEN auto_sold_out = TRUE AND archived_at IS NULL AND approval_status = 'approved' THEN FALSE
                 ELSE auto_sold_out
               END,
               available = CASE
-                WHEN auto_sold_out = 1 AND archived_at IS NULL AND approval_status = 'approved' THEN 1
+                WHEN auto_sold_out = TRUE AND archived_at IS NULL AND approval_status = 'approved' THEN TRUE
                 ELSE available
               END,
               updated_at = CURRENT_TIMESTAMP
@@ -274,10 +274,10 @@ async function consumeCouponReservation(db, order, timestamp) {
   return true;
 }
 
-const OVERDUE_PREDICATE = `inventory_reserved = 1
+const OVERDUE_PREDICATE = `inventory_reserved = TRUE
   AND status = ?
   AND payment_status = ?
-  AND legacy = 0
+  AND legacy = FALSE
   AND reservation_expires_at IS NOT NULL
   AND reservation_expires_at <= ?`;
 
@@ -308,7 +308,7 @@ async function expireOverdueReservations(db, { limit = 50, now = new Date() } = 
         const updated = await run(
           db,
           `UPDATE orders
-              SET status = ?, expired_at = ?, inventory_reserved = 0, stock_restored_at = ?
+              SET status = ?, expired_at = ?, inventory_reserved = FALSE, stock_restored_at = ?
             WHERE id = ?
               AND ${OVERDUE_PREDICATE}`,
           [ORDER_STATUS.EXPIRED, cutoff, cutoff, id, ORDER_STATUS.PENDING_PAYMENT, PAYMENT_STATUS.PENDING, cutoff],
@@ -500,7 +500,7 @@ function asUtcTimestamp(value, field) {
 async function canonicalProvider(db, value) {
   if (typeof value !== "string" || value.trim().length === 0 || value.length > 80 || !PROVIDER_PATTERN.test(value.trim())) throw new Error("provider is invalid");
   const provider = value.trim().toLowerCase();
-  const row = await get(db, "SELECT provider FROM payment_providers WHERE provider=? AND active=1", [provider]);
+  const row = await get(db, "SELECT provider FROM payment_providers WHERE provider=? AND active=TRUE", [provider]);
   if (!row) throw new Error("provider is not registered for verified payment events");
   return provider;
 }
@@ -560,7 +560,7 @@ async function applyIngestedCapture(db, ingestionId, { retry = false, forceRetry
         let unmatchedId = existing?.id;
         if (!existing) {
           const inserted = await run(db, `INSERT INTO unmatched_payment_events(provider,provider_event_id,event_type,payment_status,amount_minor,currency,provider_payment_intent_id,provider_payment_reference,verified_at,received_at,processing_outcome,reconciliation_required,conflict_reason,applied_at,created_at,ingestion_id)
-          VALUES(?,?,?,?,?,?,?,?,?,?, 'needs_reconciliation',1,'order_not_found',NULL,?,?)`, [ingestion.provider, ingestion.provider_event_id, ingestion.event_type, PAYMENT_STATUS.PAID, ingestion.amount_minor, ingestion.currency, ingestion.provider_payment_intent_id, ingestion.provider_payment_reference || "", ingestion.verified_at, ingestion.received_at, ingestion.received_at, ingestionId]);
+          VALUES(?,?,?,?,?,?,?,?,?,?, 'needs_reconciliation',TRUE,'order_not_found',NULL,?,?)`, [ingestion.provider, ingestion.provider_event_id, ingestion.event_type, PAYMENT_STATUS.PAID, ingestion.amount_minor, ingestion.currency, ingestion.provider_payment_intent_id, ingestion.provider_payment_reference || "", ingestion.verified_at, ingestion.received_at, ingestion.received_at, ingestionId]);
           unmatchedId = inserted.lastID;
         }
         await run(db, "INSERT INTO payment_event_processing_outcomes(ingestion_id,order_id,outcome,reason,ledger,unmatched_event_id,created_at) VALUES(?,NULL,'needs_reconciliation','order_not_found','unmatched',?,?)", [ingestionId, unmatchedId, ingestion.received_at]);
@@ -595,8 +595,8 @@ async function applyIngestedCapture(db, ingestionId, { retry = false, forceRetry
 
       let appliedAt = null;
       if (!reason) {
-        const updated = await run(db, `UPDATE orders SET status=?,payment_status=?,paid_at=?,payment_provider=?,payment_reference=?,payment_intent_id=?,inventory_reserved=0,reservation_expires_at=NULL
-          WHERE id=? AND status=? AND payment_status=? AND legacy=0 AND inventory_reserved=1`, [ORDER_STATUS.CONFIRMED, PAYMENT_STATUS.PAID, ingestion.received_at, ingestion.provider, ingestion.provider_payment_reference, ingestion.provider_payment_intent_id, order.id, ORDER_STATUS.PENDING_PAYMENT, PAYMENT_STATUS.PENDING]);
+        const updated = await run(db, `UPDATE orders SET status=?,payment_status=?,paid_at=?,payment_provider=?,payment_reference=?,payment_intent_id=?,inventory_reserved=FALSE,reservation_expires_at=NULL
+          WHERE id=? AND status=? AND payment_status=? AND legacy=FALSE AND inventory_reserved=TRUE`, [ORDER_STATUS.CONFIRMED, PAYMENT_STATUS.PAID, ingestion.received_at, ingestion.provider, ingestion.provider_payment_reference, ingestion.provider_payment_intent_id, order.id, ORDER_STATUS.PENDING_PAYMENT, PAYMENT_STATUS.PENDING]);
         if (updated.changes !== 1) reason = "order_state_changed";
         else {
           await consumeReservedStock(db, order.items);
@@ -673,7 +673,7 @@ async function applyPaymentSucceeded(db, {
   let ingestionId;
   try {
     const inserted = await transaction(db, async () => run(db, `INSERT INTO payment_event_ingestions(provider,provider_event_id,event_type,amount_minor,currency,provider_payment_intent_id,provider_payment_reference,order_id,verified_at,received_at,legacy_evidence,source,created_at)
-      VALUES(?,?,?,?,?,?,?,?,?,?,0,'verified_capture',?)`, [provider, providerEventId, eventType, amountMinor, currency, providerPaymentIntentId, providerPaymentReference, orderId, verifiedSql, receivedAt, receivedAt]));
+      VALUES(?,?,?,?,?,?,?,?,?,?,FALSE,'verified_capture',?)`, [provider, providerEventId, eventType, amountMinor, currency, providerPaymentIntentId, providerPaymentReference, orderId, verifiedSql, receivedAt, receivedAt]));
     ingestionId = inserted.lastID;
   } catch (error) {
     const existing = await get(db, "SELECT * FROM payment_event_ingestions WHERE provider=? AND provider_event_id=?", [provider, providerEventId]);
@@ -701,8 +701,8 @@ async function applyPaymentFailed(db, { orderId, now = new Date() } = {}) {
       return { conflict: true, reason: "order_not_payable" };
     }
     const updated = await run(db, `UPDATE orders SET status=?,payment_status=?,cancelled_at=?,
-      inventory_reserved=0,stock_restored_at=?,reservation_expires_at=NULL
-      WHERE id=? AND status=? AND payment_status=? AND inventory_reserved=1 AND legacy=0`,
+      inventory_reserved=FALSE,stock_restored_at=?,reservation_expires_at=NULL
+      WHERE id=? AND status=? AND payment_status=? AND inventory_reserved=TRUE AND legacy=FALSE`,
     [ORDER_STATUS.CANCELLED, PAYMENT_STATUS.FAILED, timestamp, timestamp, orderId,
       ORDER_STATUS.PENDING_PAYMENT, PAYMENT_STATUS.PENDING]);
     if (updated.changes !== 1) return { conflict: true, reason: "order_state_changed" };
@@ -887,7 +887,7 @@ async function applyRefundSucceeded(db, {
   let ingestionId;
   try {
     const inserted = await transaction(db, async () => run(db, `INSERT INTO payment_event_ingestions(provider,provider_event_id,event_type,amount_minor,currency,provider_payment_intent_id,provider_payment_reference,order_id,verified_at,received_at,legacy_evidence,source,created_at,order_refund_request_id)
-      VALUES(?,?,?,?,?,?,?,?,?,?,0,'verified_refund',?,?)`, [provider, providerEventId, eventType, amountMinor, currency, providerPaymentIntentId, providerPaymentReference, orderId, verifiedSql, receivedAt, receivedAt, refundRequestId]));
+      VALUES(?,?,?,?,?,?,?,?,?,?,FALSE,'verified_refund',?,?)`, [provider, providerEventId, eventType, amountMinor, currency, providerPaymentIntentId, providerPaymentReference, orderId, verifiedSql, receivedAt, receivedAt, refundRequestId]));
     ingestionId = inserted.lastID;
   } catch (error) {
     const existing = await get(db, "SELECT * FROM payment_event_ingestions WHERE provider=? AND provider_event_id=?", [provider, providerEventId]);

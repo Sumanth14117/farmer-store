@@ -379,10 +379,10 @@ function createOrderRouter({ db, auth, reservationTtlMs, now = () => new Date() 
             `UPDATE products
                 SET quantity = quantity - ?,
                     reserved_quantity = reserved_quantity + ?,
-                    available = CASE WHEN quantity - ? = 0 THEN 0 ELSE available END,
-                    auto_sold_out = CASE WHEN quantity - ? = 0 THEN 1 ELSE auto_sold_out END,
+                    available = CASE WHEN quantity - ? = 0 THEN FALSE ELSE available END,
+                    auto_sold_out = CASE WHEN quantity - ? = 0 THEN TRUE ELSE auto_sold_out END,
                     updated_at = CURRENT_TIMESTAMP
-              WHERE id = ? AND quantity >= ? AND available = 1 AND archived_at IS NULL AND approval_status = 'approved'`,
+              WHERE id = ? AND quantity >= ? AND available = TRUE AND archived_at IS NULL AND approval_status = 'approved'`,
             [quantity, quantity, quantity, quantity, productId, quantity],
           );
           if (update.changes !== 1) throw Object.assign(new Error("stock"), { status: 409, publicMessage: "Product stock changed. Refresh your cart and try again." });
@@ -401,7 +401,7 @@ function createOrderRouter({ db, auth, reservationTtlMs, now = () => new Date() 
           order_address_ciphertext,order_address_nonce,order_address_authentication_tag,order_address_format_version,order_address_key_version,idempotency_key,
           reservation_expires_at,inventory_reserved,legacy,subtotal_minor,discount_minor,payable_minor,coupon_id,coupon_code_snapshot,coupon_snapshot_json,
           delivery_address_id,delivery_request_fingerprint)
-          VALUES(?,?,?,?,?,'INR','{}',NULL,NULL,NULL,NULL,NULL,?,?,1,0,?,?,?,?,?,?,?,?)`,
+          VALUES(?,?,?,?,?,'INR','{}',NULL,NULL,NULL,NULL,NULL,?,?,TRUE,FALSE,?,?,?,?,?,?,?,?)`,
         [req.user.id, JSON.stringify(orderItems), total, ORDER_STATUS.PENDING_PAYMENT, PAYMENT_STATUS.PENDING,
           idempotencyKey, expiresAt, totalPaise, discountPaise, payablePaise,
           couponQuote?.coupon.id ?? null, couponQuote?.coupon.code ?? null, couponSnapshot ? JSON.stringify(couponSnapshot) : null,
@@ -569,8 +569,8 @@ function createOrderRouter({ db, auth, reservationTtlMs, now = () => new Date() 
         const updated = await run(
           db,
           `UPDATE orders
-              SET status = ?, cancelled_at = ?, inventory_reserved = 0, stock_restored_at = ?
-            WHERE id = ? AND user_id = ? AND status = ? AND payment_status = ? AND inventory_reserved = 1 AND legacy = 0`,
+              SET status = ?, cancelled_at = ?, inventory_reserved = FALSE, stock_restored_at = ?
+            WHERE id = ? AND user_id = ? AND status = ? AND payment_status = ? AND inventory_reserved = TRUE AND legacy = FALSE`,
           [ORDER_STATUS.CANCELLED, stamp, stamp, id, req.user.id, ORDER_STATUS.PENDING_PAYMENT, PAYMENT_STATUS.PENDING],
         );
         if (updated.changes !== 1) {

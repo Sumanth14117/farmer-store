@@ -104,7 +104,7 @@ function createApplicantRouter({ db, auth, applicationWriteLimit, sharedDb }) {
           "reviewer_admin_id=NULL",
           "admin_feedback=NULL",
           "rejection_reason=NULL",
-          "directory_consent=0",
+          "directory_consent=FALSE",
           "directory_consent_updated_at=NULL",
           "updated_at=CURRENT_TIMESTAMP",
           ...columns.map((key) => `${key}=?`),
@@ -160,7 +160,7 @@ function createApplicantRouter({ db, auth, applicationWriteLimit, sharedDb }) {
         if (req.user.role !== "customer" || !["draft", "needs_changes"].includes(app.status)) return { conflict: app.status };
         const missing = required.filter((key) => app[key] === null || app[key] === undefined || app[key] === "");
         if (missing.length) return { invalid: missing.map((key) => key.replaceAll("_", " ")) };
-        if (app.directory_consent !== 1) return { invalid: ["public directory consent"] };
+        if (!app.directory_consent) return { invalid: ["public directory consent"] };
         const validation = validatePatch(Object.fromEntries([...required, "latitude", "longitude"].filter((key) => app[key] != null).map((key) => [key, app[key]])));
         if (validation) return { invalid: [validation] };
         const submittedAt = new Date().toISOString();
@@ -232,7 +232,7 @@ function createAdminApplicationsRouter({ db, auth, applicationWriteLimit }) {
         const eventType = action === "approve" ? "approved" : action === "reject" ? "rejected" : "changes_requested";
         await run(db, "UPDATE farmer_applications SET status=?,updated_at=?,reviewed_at=?,reviewer_admin_id=?,admin_feedback=?,rejection_reason=? WHERE id=? AND status='pending'", [next, now, now, req.user.id, feedback || null, action === "reject" ? feedback : null, app.id]);
         if (action === "approve") {
-          const roleUpdate = await run(db, "UPDATE users SET role='farmer',is_admin=0 WHERE id=? AND role='customer' AND status='active'", [app.user_id]);
+          const roleUpdate = await run(db, "UPDATE users SET role='farmer',is_admin=FALSE WHERE id=? AND role='customer' AND status='active'", [app.user_id]);
           if (roleUpdate.changes !== 1) throw Object.assign(new Error("eligibility_changed"), { code: "ELIGIBILITY_CHANGED" });
           await run(db, "UPDATE sessions SET revoked_at=COALESCE(revoked_at,?) WHERE user_id=?", [now, app.user_id]);
           await run(db, "INSERT INTO admin_audit_logs(admin_user_id,target_user_id,action,old_value,new_value) VALUES(?,?, 'role_change','customer','farmer')", [req.user.id, app.user_id]);

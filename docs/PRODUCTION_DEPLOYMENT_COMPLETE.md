@@ -151,6 +151,16 @@ PostgreSQL + S3 architecture.
 Run these from the repository on a trusted machine with the Neon owner URL in
 the environment. Do not put the migrator URL on Render.
 
+`postgres-roles.cjs provision` uses the administrator URL only to create the
+roles and grant database/schema privileges. It then opens a second connection
+as `farmer_store_migrator` to grant existing objects and configure default
+privileges for objects created by future migrations. This is required on Neon,
+where the administrator is not a member of `farmer_store_migrator` and cannot
+change that role's default privileges (`42501: permission denied to change
+default privileges`). No role membership or elevated privilege is added. Both
+steps are transactional, and rerunning `provision` safely completes a partial
+failure.
+
 ```bash
 # 1. Create least-privilege runtime and migrator roles (idempotent).
 POSTGRES_ADMIN_URL='postgresql://<owner>:<password>@<host>/<db>' \

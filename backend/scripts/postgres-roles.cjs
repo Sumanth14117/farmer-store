@@ -49,16 +49,41 @@ function validateAdminUrl(adminUrl) {
   });
 }
 
-async function connectAdmin(adminUrl, options = {}) {
-  validateAdminUrl(adminUrl);
-  const client = new Client({ connectionString: adminUrl, ssl: resolveAdminSsl(options) });
+function buildRoleConnectionUrl(adminUrl, role, password) {
+  const parsed = new URL(validateAdminUrl(adminUrl));
+  parsed.username = role;
+  parsed.password = password;
+  return parsed.toString();
+}
+
+async function connectClient(connectionString, options, failureCode, label) {
+  const createClient = typeof options.createClient === "function"
+    ? options.createClient
+    : (config) => new Client(config);
+  let client;
   try {
+    client = await createClient({ connectionString, ssl: resolveAdminSsl(options) });
     await client.connect();
   } catch (error) {
+    try {
+      if (client && typeof client.end === "function") await client.end();
+    } catch (_) {
+      // Preserve the connection failure.
+    }
     const code = error && typeof error.code === "string" && /^[A-Z0-9_]{1,32}$/.test(error.code) ? ` (${error.code})` : "";
-    throw fail("ADMIN_CONNECTION_FAILED", `Unable to connect with the PostgreSQL administrator URL${code}.`);
+    throw fail(failureCode, `Unable to connect with the PostgreSQL ${label} URL${code}.`);
   }
   return client;
+}
+
+async function connectAdmin(adminUrl, options = {}) {
+  validateAdminUrl(adminUrl);
+  return connectClient(adminUrl, options, "ADMIN_CONNECTION_FAILED", "administrator");
+}
+
+async function connectMigrator(adminUrl, migratorRole, migratorPassword, options = {}) {
+  const migratorUrl = buildRoleConnectionUrl(adminUrl, migratorRole, migratorPassword);
+  return connectClient(migratorUrl, options, "MIGRATOR_CONNECTION_FAILED", "migrator");
 }
 
 async function revokePublicFunctionExecute(admin, schema, migratorRole) {
@@ -120,15 +145,34 @@ async function provisionPostgresRoles(options = {}) {
     await admin.query(`REVOKE CREATE ON DATABASE ${databaseIdent} FROM ${runtimeIdent}`);
     await admin.query(`REVOKE CREATE ON SCHEMA ${schemaIdent} FROM PUBLIC`);
     await admin.query(`GRANT USAGE, CREATE ON SCHEMA ${schemaIdent} TO ${migratorIdent}`);
-    await admin.query(`GRANT ALL PRIVILEGES ON ALL TABLES IN SCHEMA ${schemaIdent} TO ${migratorIdent}`);
-    await admin.query(`GRANT ALL PRIVILEGES ON ALL SEQUENCES IN SCHEMA ${schemaIdent} TO ${migratorIdent}`);
-    await admin.query(`GRANT ALL PRIVILEGES ON ALL FUNCTIONS IN SCHEMA ${schemaIdent} TO ${migratorIdent}`);
 
-    // Runtime: DML on domain tables and function execution only. No DDL, no
-    // schema CREATE, and no write/TRUNCATE access to postgres_schema_migrations.
+    // Runtime: USAGE on the schema only. Object grants are applied by the
+    // migrator role itself, which owns application objects created by migrations.
     await admin.query(`REVOKE CREATE ON SCHEMA ${schemaIdent} FROM ${runtimeIdent}`);
     await admin.query(`GRANT USAGE ON SCHEMA ${schemaIdent} TO ${runtimeIdent}`);
-    await admin.query(`
+    await admin.query("COMMIT");
+  } catch (error) {
+    try { await admin.query("ROLLBACK"); } catch (_) {}
+    throw error;
+  } finally {
+    await admin.end();
+  }
+
+  // PostgreSQL requires membership in the target role for
+  // ALTER DEFAULT PRIVILEGES FOR ROLE, and hosted administrators such as Neon
+  // are not members of application roles. Configure object grants and default
+  // privileges from a separate migrator session, which can always change its
+  // own defaults without granting role membership or elevated privileges.
+  const migrator = await connectMigrator(adminUrl, migratorRole, migratorPassword, options);
+  try {
+    await migrator.query("BEGIN");
+    const identity = await migrator.query("SELECT current_user AS role");
+    const connectedRole = identity && identity.rows && identity.rows[0] && identity.rows[0].role;
+    if (connectedRole !== migratorRole) {
+      throw fail("MIGRATOR_IDENTITY_MISMATCH", "The migrator connection is not running as the migrator role.");
+    }
+
+    await migrator.query(`
       DO $$
       DECLARE
         t record;
@@ -169,22 +213,24 @@ async function provisionPostgresRoles(options = {}) {
       END
       $$;
     `);
-    await admin.query(`GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA ${schemaIdent} TO ${runtimeIdent}`);
-    await admin.query(`GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA ${schemaIdent} TO ${runtimeIdent}`);
+    await migrator.query(`GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA ${schemaIdent} TO ${runtimeIdent}`);
+    await migrator.query(`GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA ${schemaIdent} TO ${runtimeIdent}`);
 
-    // Default privileges are scoped FOR ROLE migrator so objects created by a
-    // fresh migration run as the migrator automatically grant runtime access.
-    await admin.query(`ALTER DEFAULT PRIVILEGES FOR ROLE ${migratorIdent} IN SCHEMA ${schemaIdent} GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO ${runtimeIdent}`);
-    await admin.query(`ALTER DEFAULT PRIVILEGES FOR ROLE ${migratorIdent} IN SCHEMA ${schemaIdent} GRANT USAGE, SELECT ON SEQUENCES TO ${runtimeIdent}`);
-    await admin.query(`ALTER DEFAULT PRIVILEGES FOR ROLE ${migratorIdent} IN SCHEMA ${schemaIdent} GRANT EXECUTE ON FUNCTIONS TO ${runtimeIdent}`);
+    // Scoped FOR ROLE migrator so objects created by future migrations run as
+    // the migrator automatically grant runtime access. Revoke PUBLIC function
+    // execution by default as well, matching the least-privilege verification.
+    await migrator.query(`ALTER DEFAULT PRIVILEGES FOR ROLE ${migratorIdent} IN SCHEMA ${schemaIdent} GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO ${runtimeIdent}`);
+    await migrator.query(`ALTER DEFAULT PRIVILEGES FOR ROLE ${migratorIdent} IN SCHEMA ${schemaIdent} GRANT USAGE, SELECT ON SEQUENCES TO ${runtimeIdent}`);
+    await migrator.query(`ALTER DEFAULT PRIVILEGES FOR ROLE ${migratorIdent} IN SCHEMA ${schemaIdent} GRANT EXECUTE ON FUNCTIONS TO ${runtimeIdent}`);
+    await migrator.query(`ALTER DEFAULT PRIVILEGES FOR ROLE ${migratorIdent} IN SCHEMA ${schemaIdent} REVOKE EXECUTE ON FUNCTIONS FROM PUBLIC`);
 
-    await revokePublicFunctionExecute(admin, schema, migratorRole);
-    await admin.query("COMMIT");
+    await revokePublicFunctionExecute(migrator, schema, migratorRole);
+    await migrator.query("COMMIT");
   } catch (error) {
-    try { await admin.query("ROLLBACK"); } catch (_) {}
+    try { await migrator.query("ROLLBACK"); } catch (_) {}
     throw error;
   } finally {
-    await admin.end();
+    await migrator.end();
   }
 
   return { migratorRole, runtimeRole, schema };
@@ -291,6 +337,46 @@ async function verifyPostgresRoles(options = {}) {
       throw fail("RUNTIME_FUNCTION_PRIVILEGE", "Runtime role lacks EXECUTE on one or more migrator-owned functions.");
     }
 
+    const defaultPrivileges = await admin.query(`
+      SELECT
+        d.defaclobjtype AS objtype,
+        COALESCE(
+          array_agg(DISTINCT (CASE WHEN a.grantee = 0 THEN 'PUBLIC' ELSE grantee.rolname END) || ':' || a.privilege_type),
+          ARRAY[]::text[]
+        ) AS grants
+      FROM pg_default_acl d
+      JOIN pg_roles owner ON owner.oid = d.defaclrole
+      JOIN pg_namespace n ON n.oid = d.defaclnamespace
+      CROSS JOIN LATERAL aclexplode(d.defaclacl) a
+      LEFT JOIN pg_roles grantee ON grantee.oid = a.grantee
+      WHERE owner.rolname = $1 AND n.nspname = $2
+      GROUP BY d.defaclobjtype
+    `, [migratorRole, schema]);
+    const defaultGrantsByType = new Map(
+      defaultPrivileges.rows.map((row) => [
+        row.objtype,
+        new Set(Array.isArray(row.grants) ? row.grants : []),
+      ])
+    );
+    const hasDefault = (objtype, privilege, grantee = runtimeRole) =>
+      defaultGrantsByType.get(objtype)?.has(`${grantee}:${privilege}`) === true;
+    for (const privilege of ["SELECT", "INSERT", "UPDATE", "DELETE"]) {
+      if (!hasDefault("r", privilege)) {
+        throw fail("RUNTIME_DEFAULT_PRIVILEGE", "Migrator default table privileges do not grant the runtime role DML.");
+      }
+    }
+    for (const privilege of ["USAGE", "SELECT"]) {
+      if (!hasDefault("S", privilege)) {
+        throw fail("RUNTIME_DEFAULT_PRIVILEGE", "Migrator default sequence privileges do not grant the runtime role USAGE and SELECT.");
+      }
+    }
+    if (!hasDefault("f", "EXECUTE")) {
+      throw fail("RUNTIME_DEFAULT_PRIVILEGE", "Migrator default function privileges do not grant the runtime role EXECUTE.");
+    }
+    if (hasDefault("f", "EXECUTE", "PUBLIC")) {
+      throw fail("PUBLIC_DEFAULT_FUNCTION_EXECUTE", "Migrator default function privileges still grant EXECUTE to PUBLIC.");
+    }
+
     const tableCount = await admin.query(
       "SELECT count(*)::int AS n FROM information_schema.tables WHERE table_schema = $1 AND table_type = 'BASE TABLE' AND table_name <> 'postgres_schema_migrations'",
       [schema]
@@ -303,6 +389,7 @@ async function verifyPostgresRoles(options = {}) {
       migrationHistoryReadOnly,
       publicFunctionExecute: publicExecute.rows[0].n,
       runtimeSchemaCreate: Boolean(p.runtime_create),
+      migratorDefaultPrivileges: true,
     };
   } finally {
     await admin.end();
@@ -329,4 +416,4 @@ if (require.main === module) {
   });
 }
 
-module.exports = { provisionPostgresRoles, verifyPostgresRoles, resolveAdminSsl, validateAdminUrl };
+module.exports = { provisionPostgresRoles, verifyPostgresRoles, buildRoleConnectionUrl, resolveAdminSsl, validateAdminUrl };

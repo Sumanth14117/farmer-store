@@ -163,7 +163,7 @@ const ELIGIBLE_SQL = `i.status_key NOT IN (${EXCLUDED_ORDER_STATUSES.map(() => "
 // Realised revenue is INR only. The project currently has no supported
 // multi-currency conversion, so a non-INR paid order is reported as excluded
 // rather than being added to an INR total.
-const REALIZED_SQL = `(${ELIGIBLE_SQL} AND i.payment_status = 'paid' AND i.legacy = 0 AND i.currency = 'INR')`;
+const REALIZED_SQL = `(${ELIGIBLE_SQL} AND i.payment_status = 'paid' AND i.legacy = FALSE AND i.currency = 'INR')`;
 const OWNED_LINE_SQL = `FROM items i JOIN products p ON p.id = i.product_id AND p.owner_user_id = ?`;
 
 function pad(value) {
@@ -401,7 +401,7 @@ async function queryBestSeller(db, range, farmerId) {
 async function queryProductCounts(db, farmerId) {
   const row = await get(db, `SELECT
       COUNT(*) AS total,
-      COALESCE(SUM(CASE WHEN approval_status='approved' AND available=1 AND quantity>0 THEN 1 ELSE 0 END), 0) AS active
+      COALESCE(SUM(CASE WHEN approval_status='approved' AND available=TRUE AND quantity>0 THEN 1 ELSE 0 END), 0) AS active
     FROM products WHERE owner_user_id = ? AND archived_at IS NULL`, [farmerId]);
   return { totalProducts: Number(row?.total) || 0, activeProducts: Number(row?.active) || 0 };
 }

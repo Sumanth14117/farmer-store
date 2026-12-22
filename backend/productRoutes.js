@@ -175,8 +175,8 @@ function createProductRouter({ db, auth }) {
       appliedFilters.category = categoryId;
       where.push(`p.category_id IN (
         WITH RECURSIVE descendants(id) AS (
-          SELECT id FROM product_categories WHERE id=? AND active=1
-            UNION SELECT child.id FROM product_categories child JOIN descendants d ON child.parent_id=d.id WHERE child.active=1
+          SELECT id FROM product_categories WHERE id=? AND active=TRUE
+            UNION SELECT child.id FROM product_categories child JOIN descendants d ON child.parent_id=d.id WHERE child.active=TRUE
         ) SELECT id FROM descendants
       )`);
       params.push(categoryId);
@@ -252,8 +252,8 @@ function createProductRouter({ db, auth }) {
         FROM products p LEFT JOIN product_categories c ON c.id=p.category_id LEFT JOIN users u ON u.id=p.owner_user_id LEFT JOIN farmer_applications a ON a.user_id=u.id LEFT JOIN product_images im ON im.id=p.primary_image_id AND im.product_id=p.id AND ${publicProductImagePredicate("im")} LEFT JOIN demo_image_attributions dia ON dia.product_image_id=im.id AND dia.product_id=im.product_id LEFT JOIN provider_images pi ON pi.id=p.primary_external_image_id AND pi.product_id=p.id
         WHERE ${PUBLIC_PRODUCT_PREDICATE} AND p.id<>? AND p.category_id IN (
           WITH RECURSIVE related_categories(id) AS (
-            SELECT id FROM product_categories WHERE id=? AND active=1
-            UNION SELECT child.id FROM product_categories child JOIN related_categories rc ON child.parent_id=rc.id WHERE child.active=1
+            SELECT id FROM product_categories WHERE id=? AND active=TRUE
+            UNION SELECT child.id FROM product_categories child JOIN related_categories rc ON child.parent_id=rc.id WHERE child.active=TRUE
           ) SELECT id FROM related_categories
         )
         ORDER BY CASE WHEN p.owner_user_id IS NOT NULL AND p.owner_user_id=? THEN 0 ELSE 1 END, CASE WHEN p.category_id=? THEN 0 ELSE 1 END, p.id DESC LIMIT ?`,[parsedId.value,current.category_id,current.owner_user_id,current.category_id,limit]);
@@ -280,15 +280,15 @@ function createProductRouter({ db, auth }) {
     if(q){where.push("(instr(COALESCE(p.normalized_name,''),?)>0 OR instr(lower(COALESCE(p.description,'')),?)>0)");params.push(q,q);}
     if(categoryId!==null){where.push(`p.category_id IN (
       WITH RECURSIVE mine_descendants(id) AS (
-        SELECT id FROM product_categories WHERE id=? AND active=1
-          UNION SELECT child.id FROM product_categories child JOIN mine_descendants d ON child.parent_id=d.id WHERE child.active=1
+        SELECT id FROM product_categories WHERE id=? AND active=TRUE
+          UNION SELECT child.id FROM product_categories child JOIN mine_descendants d ON child.parent_id=d.id WHERE child.active=TRUE
       ) SELECT id FROM mine_descendants
     )`);params.push(categoryId);}
     if(status){where.push("p.approval_status=?");params.push(status);}
-    if(availability==="available")where.push("p.available=1");
-    else if(availability==="unavailable")where.push("p.available=0");
+    if(availability==="available")where.push("p.available=TRUE");
+    else if(availability==="unavailable")where.push("p.available=FALSE");
     const whereSql=where.join(" AND ");
-    try { const total=(await get(db,`SELECT COUNT(*) AS total FROM products p WHERE ${whereSql}`,params)).total;const rows=await all(db,`SELECT p.*,c.name AS category_name,im.storage_key AS primary_storage_key,im.source_type AS primary_image_source_type,im.rights_status AS primary_image_rights_status,im.rights_attribution_text AS primary_image_attribution_text,im.rights_attribution_url AS primary_image_attribution_url,im.rights_license_name AS primary_image_license_name,im.rights_license_url AS primary_image_license_url,pi.image_url AS primary_external_image_url,pi.provider AS primary_external_provider,pi.source_url AS primary_external_source_url,pi.creator AS primary_external_creator,pi.attribution_text AS primary_external_attribution_text,pi.attribution_url AS primary_external_attribution_url,pi.license_name AS primary_external_license_name,pi.license_url AS primary_external_license_url,COALESCE(NULLIF(a.farm_name,''),u.name) AS farmer_name FROM products p LEFT JOIN product_categories c ON c.id=p.category_id LEFT JOIN product_images im ON im.id=p.primary_image_id AND im.product_id=p.id AND im.rights_status<>'rejected' LEFT JOIN provider_images pi ON pi.id=p.primary_external_image_id AND pi.product_id=p.id LEFT JOIN users u ON u.id=p.owner_user_id LEFT JOIN farmer_applications a ON a.user_id=u.id WHERE ${whereSql} ORDER BY p.updated_at DESC,p.id DESC LIMIT ? OFFSET ?`,[...params,limit,offset]);const summary=await get(db,`SELECT COUNT(*) AS total,SUM(CASE WHEN approval_status='approved' THEN 1 ELSE 0 END) AS approved,SUM(CASE WHEN approval_status='pending' THEN 1 ELSE 0 END) AS pending,SUM(CASE WHEN approval_status='rejected' THEN 1 ELSE 0 END) AS rejected,SUM(CASE WHEN available=0 THEN 1 ELSE 0 END) AS unavailable FROM products WHERE owner_user_id=? AND archived_at IS NULL`,[req.user.id]);const products=rows.map(row=>({...makeProduct(row),approval_status:row.approval_status,moderation_reason:row.moderation_reason,harvest_date:row.harvest_date,updated_at:row.updated_at}));return res.json({...listingEnvelope({products,total,limit,offset,filters:{...(q?{q}:{}),...(categoryId!==null?{category:categoryId}:{}),...(status?{status}:{}),...(availability?{availability}:{})}}),summary:Object.fromEntries(Object.entries(summary).map(([key,value])=>[key,Number(value||0)]))}); }
+    try { const total=(await get(db,`SELECT COUNT(*) AS total FROM products p WHERE ${whereSql}`,params)).total;const rows=await all(db,`SELECT p.*,c.name AS category_name,im.storage_key AS primary_storage_key,im.source_type AS primary_image_source_type,im.rights_status AS primary_image_rights_status,im.rights_attribution_text AS primary_image_attribution_text,im.rights_attribution_url AS primary_image_attribution_url,im.rights_license_name AS primary_image_license_name,im.rights_license_url AS primary_image_license_url,pi.image_url AS primary_external_image_url,pi.provider AS primary_external_provider,pi.source_url AS primary_external_source_url,pi.creator AS primary_external_creator,pi.attribution_text AS primary_external_attribution_text,pi.attribution_url AS primary_external_attribution_url,pi.license_name AS primary_external_license_name,pi.license_url AS primary_external_license_url,COALESCE(NULLIF(a.farm_name,''),u.name) AS farmer_name FROM products p LEFT JOIN product_categories c ON c.id=p.category_id LEFT JOIN product_images im ON im.id=p.primary_image_id AND im.product_id=p.id AND im.rights_status<>'rejected' LEFT JOIN provider_images pi ON pi.id=p.primary_external_image_id AND pi.product_id=p.id LEFT JOIN users u ON u.id=p.owner_user_id LEFT JOIN farmer_applications a ON a.user_id=u.id WHERE ${whereSql} ORDER BY p.updated_at DESC,p.id DESC LIMIT ? OFFSET ?`,[...params,limit,offset]);const summary=await get(db,`SELECT COUNT(*) AS total,SUM(CASE WHEN approval_status='approved' THEN 1 ELSE 0 END) AS approved,SUM(CASE WHEN approval_status='pending' THEN 1 ELSE 0 END) AS pending,SUM(CASE WHEN approval_status='rejected' THEN 1 ELSE 0 END) AS rejected,SUM(CASE WHEN available=FALSE THEN 1 ELSE 0 END) AS unavailable FROM products WHERE owner_user_id=? AND archived_at IS NULL`,[req.user.id]);const products=rows.map(row=>({...makeProduct(row),approval_status:row.approval_status,moderation_reason:row.moderation_reason,harvest_date:row.harvest_date,updated_at:row.updated_at}));return res.json({...listingEnvelope({products,total,limit,offset,filters:{...(q?{q}:{}),...(categoryId!==null?{category:categoryId}:{}),...(status?{status}:{}),...(availability?{availability}:{})}}),summary:Object.fromEntries(Object.entries(summary).map(([key,value])=>[key,Number(value||0)]))}); }
     catch { return res.status(500).json({error:"Unable to load your products"}); }
   });
   router.post("/farmer", productWriteLimit, async (req,res) => {
@@ -426,7 +426,7 @@ function createProductRouter({ db, auth }) {
         ) AS n`, [id,id,id])).n > 0;
         const files = await all(db, "SELECT storage_key FROM product_images WHERE product_id=? ORDER BY id", [id]);
         if (hasHistory) {
-          const archived = await run(db, "UPDATE products SET archived_at=CURRENT_TIMESTAMP,available=0,updated_at=CURRENT_TIMESTAMP WHERE id=? AND owner_user_id=? AND archived_at IS NULL", [id, req.user.id]);
+          const archived = await run(db, "UPDATE products SET archived_at=CURRENT_TIMESTAMP,available=FALSE,updated_at=CURRENT_TIMESTAMP WHERE id=? AND owner_user_id=? AND archived_at IS NULL", [id, req.user.id]);
           if (archived.changes !== 1) return { notFound: true };
           await run(db, "DELETE FROM product_images WHERE product_id=?", [id]);
           return { archived: true, files };

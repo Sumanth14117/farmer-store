@@ -268,8 +268,8 @@ async function restorePaidFulfillmentStock(db, fulfillment, now = new Date()) {
   for (const [productId, quantity] of totals) {
     const result = await run(db, `UPDATE products
       SET quantity=quantity+?,
-          available=CASE WHEN auto_sold_out=1 AND archived_at IS NULL AND approval_status='approved' THEN 1 ELSE available END,
-          auto_sold_out=CASE WHEN auto_sold_out=1 AND archived_at IS NULL AND approval_status='approved' THEN 0 ELSE auto_sold_out END,
+          available=CASE WHEN auto_sold_out=TRUE AND archived_at IS NULL AND approval_status='approved' THEN TRUE ELSE available END,
+          auto_sold_out=CASE WHEN auto_sold_out=TRUE AND archived_at IS NULL AND approval_status='approved' THEN FALSE ELSE auto_sold_out END,
           updated_at=?
       WHERE id=?`,
     [quantity, safeTimestamp(now), productId]);

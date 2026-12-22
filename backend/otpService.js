@@ -128,8 +128,8 @@ async function verifyRegistrationOtp(db, { email, otp, now = new Date() } = {}) 
         SET used_at=?, attempts_remaining=0
         WHERE id=? AND used_at IS NULL AND invalidated_at IS NULL AND expires_at>?`, [nowIso, challenge.id, nowIso]);
       if (consumed.changes !== 1) return { ok: false, reason: "invalid", message: INVALID_MESSAGE };
-      const activated = await run(db, `UPDATE users SET email_verified=1, email_verified_at=?
-        WHERE id=? AND email_verified=0`, [nowIso, user.id]);
+      const activated = await run(db, `UPDATE users SET email_verified=TRUE, email_verified_at=?
+        WHERE id=? AND email_verified=FALSE`, [nowIso, user.id]);
       if (activated.changes !== 1) {
         const current = await get(db, "SELECT * FROM users WHERE id=?", [user.id]);
         if (current && Number(current.email_verified) === 1) return { ok: true, alreadyVerified: true, user: current };
@@ -185,7 +185,7 @@ async function cleanupExpiredRegistrations(db, { now = new Date(), batchSize = 1
       SET invalidated_at=COALESCE(invalidated_at,?)
       WHERE used_at IS NULL AND expires_at<datetime(?)`, [now.toISOString(), cutoff])).changes;
     const candidates = await allSafe(db, `SELECT u.id FROM users u
-      WHERE u.email_verified=0 AND u.google_sub IS NULL AND u.role='customer' AND u.is_demo=0
+      WHERE u.email_verified=FALSE AND u.google_sub IS NULL AND u.role='customer' AND u.is_demo=FALSE
         AND datetime(u.created_at)<datetime(?)
         AND NOT EXISTS (SELECT 1 FROM orders o WHERE o.user_id=u.id)
         AND NOT EXISTS (SELECT 1 FROM farmer_applications a WHERE a.user_id=u.id)
@@ -209,7 +209,7 @@ async function cleanupExpiredRegistrations(db, { now = new Date(), batchSize = 1
       await run(db, "DROP TRIGGER IF EXISTS security_events_no_delete");
       try {
         await run(db, "UPDATE security_events SET user_id=NULL WHERE user_id=?", [candidate.id]);
-        const removed = await run(db, `DELETE FROM users WHERE id=? AND email_verified=0 AND google_sub IS NULL
+        const removed = await run(db, `DELETE FROM users WHERE id=? AND email_verified=FALSE AND google_sub IS NULL
           AND NOT EXISTS (SELECT 1 FROM orders WHERE user_id=?)`, [candidate.id, candidate.id]);
         deleted += removed.changes;
       } finally {

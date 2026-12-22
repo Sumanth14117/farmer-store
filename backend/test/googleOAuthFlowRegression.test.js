@@ -23,6 +23,8 @@ const database = require("../db");
 const { createApp } = require("../index");
 const { get, run } = require("../sqlite");
 const { oauthStateCookieName } = require("../authRoutes");
+const { wrapSqliteConnection } = require("../databaseHandle");
+const { translateSqliteSqlToPostgres } = require("../sqliteToPostgres");
 
 const hash = (value) => crypto.createHash("sha256").update(value).digest("hex");
 
@@ -32,6 +34,7 @@ let base;
 let tokenMode = "valid";
 let identityFor = () => ({});
 const optionsByState = new Map();
+const capturedSql = [];
 
 const googleClient = {
   async generateCodeVerifierAsync() { return { codeVerifier: "verifier-for-tests", codeChallenge: "s256-challenge" }; },
@@ -124,8 +127,20 @@ async function callback(flow, { state = flow.state, code = "mock-code", error, i
 test.before(async () => {
   db = database.createDatabase(path.join(root, "oauth.sqlite"));
   await db.ready;
+  const sqliteHandle = wrapSqliteConnection(db, { client: "sqlite" });
+  const capturedHandle = {
+    ...sqliteHandle,
+    run: async (sql, params = []) => {
+      capturedSql.push(sql);
+      return sqliteHandle.run(sql, params);
+    },
+    get: async (sql, params = []) => {
+      capturedSql.push(sql);
+      return sqliteHandle.get(sql, params);
+    },
+  };
   const app = createApp({
-    database: db,
+    database: capturedHandle,
     secret: process.env.JWT_SECRET,
     rateLimit: (_req, _res, next) => next(),
     googleClient,
@@ -252,4 +267,36 @@ test("successful authentication establishes a backend-confirmed session", async 
   assert.ok(refreshed.data.accessToken);
   assert.equal(refreshed.data.user.email, "success@example.test");
   assert.equal(flow.cookies.headers.fs_refresh.includes("HttpOnly"), true);
+});
+
+test("Google OAuth email verification SQL uses PostgreSQL-compatible Boolean values", async () => {
+  capturedSql.length = 0;
+  const signupFlow = await startFlow();
+  const signup = await callback(signupFlow, { identity: { sub: "oauth-bool-new-sub", email: "oauth-bool-new@example.test" } });
+  assert.match(signup.response.headers.get("location"), /\/auth\/callback\?google=success$/);
+  const insert = capturedSql.find((sql) => /INSERT INTO users\b/i.test(sql) && /email_verified/i.test(sql));
+  assert.ok(insert, "Google signup must insert a user");
+  assert.match(insert, /,\s*TRUE\s*,\s*CURRENT_TIMESTAMP\s*\)/i, "Google signup must set email_verified with TRUE");
+  assert.doesNotMatch(insert, /'customer'\s*,\s*'active'\s*,\s*\?\s*,\s*1\s*,/i, "Google signup must not use an integer for email_verified");
+  assert.match(translateSqliteSqlToPostgres(insert), /,\s*TRUE\s*,\s*CURRENT_TIMESTAMP\s*\)/i);
+  const inserted = await get(db, "SELECT email_verified, google_sub FROM users WHERE google_sub=?", ["oauth-bool-new-sub"]);
+  assert.equal(Number(inserted.email_verified), 1, "SQLite accepts TRUE for the Boolean column");
+  assert.equal(inserted.google_sub, "oauth-bool-new-sub");
+
+  await run(db, "INSERT INTO users(name,email,password,password_hash,role,status,email_verified,email_verified_at) VALUES(?,?,?,?,?,'active',0,NULL)", ["Pending OAuth User", "oauth-bool-pending@example.test", "x", "x", "customer"]);
+  capturedSql.length = 0;
+  const linkFlow = await startFlow();
+  const linked = await callback(linkFlow, { identity: { sub: "oauth-bool-link-sub", email: "oauth-bool-pending@example.test" } });
+  assert.match(linked.response.headers.get("location"), /\/auth\/callback\?google=success$/);
+  const update = capturedSql.find((sql) => /UPDATE users SET google_sub=\?/i.test(sql) && /email_verified/i.test(sql));
+  assert.ok(update, "Google login must verify and link an existing pending account");
+  assert.match(update, /email_verified\s*=\s*TRUE/i, "Google link must set email_verified with TRUE");
+  assert.match(update, /email_verified\s*=\s*FALSE/i, "Google link must compare email_verified with FALSE");
+  assert.doesNotMatch(update, /email_verified\s*=\s*[01]\b/i, "Google link must not use integer Boolean values");
+  const translatedUpdate = translateSqliteSqlToPostgres(update);
+  assert.match(translatedUpdate, /email_verified\s*=\s*TRUE/i);
+  assert.match(translatedUpdate, /email_verified\s*=\s*FALSE/i);
+  const linkedRow = await get(db, "SELECT email_verified, google_sub FROM users WHERE email=?", ["oauth-bool-pending@example.test"]);
+  assert.equal(Number(linkedRow.email_verified), 1, "SQLite accepts TRUE and FALSE for the Boolean column");
+  assert.equal(linkedRow.google_sub, "oauth-bool-link-sub");
 });
