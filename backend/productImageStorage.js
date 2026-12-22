@@ -3,6 +3,37 @@ const path = require("node:path");
 const os = require("node:os");
 const crypto = require("node:crypto");
 const sharp = require("sharp");
+const { get } = require("./sqlite");
+const { createStorageProvider } = require("./storageAdapter");
+
+let storageProviderOverride = null;
+let cachedStorageProvider = null;
+let cachedStorageFingerprint = null;
+
+function storageFingerprint(env) {
+  return JSON.stringify([
+    env.STORAGE_PROVIDER || "", env.STORAGE_LOCAL_ROOT || "", env.UPLOAD_DIR || "",
+    env.STORAGE_BUCKET || "", env.STORAGE_S3_ENDPOINT || env.S3_ENDPOINT || "",
+    env.STORAGE_S3_REGION || env.S3_REGION || "", env.STORAGE_S3_ACCESS_KEY_ID || env.S3_ACCESS_KEY_ID || "",
+    env.STORAGE_S3_SECRET_ACCESS_KEY || env.S3_SECRET_ACCESS_KEY || "",
+    env.STORAGE_S3_FORCE_PATH_STYLE || env.S3_FORCE_PATH_STYLE || "",
+    env.S3_CLIENT ? "injected" : "", env.DEPLOYMENT_ENV || env.NODE_ENV || "",
+  ]);
+}
+
+function getStorageProvider(env = process.env) {
+  if (storageProviderOverride) return storageProviderOverride;
+  const fingerprint = storageFingerprint(env);
+  if (!cachedStorageProvider || cachedStorageFingerprint !== fingerprint) {
+    cachedStorageProvider = createStorageProvider(env);
+    cachedStorageFingerprint = fingerprint;
+  }
+  return cachedStorageProvider;
+}
+
+function setStorageProvider(provider) {
+  storageProviderOverride = provider || null;
+}
 
 const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
 const MAX_INPUT_PIXELS = 40 * 1000 * 1000;
@@ -11,9 +42,12 @@ const IMAGE_TYPES = new Map([["jpeg", "image/jpeg"], ["png", "image/png"], ["web
 // Fail closed in production: uploads must live on persistent, absolute storage.
 const _deploymentEnv = (process.env.DEPLOYMENT_ENV || process.env.NODE_ENV || "development").toLowerCase();
 if (_deploymentEnv === "production") {
-  const _uploadDir = process.env.UPLOAD_DIR || "";
-  if (!_uploadDir || !path.isAbsolute(_uploadDir)) {
-    throw new Error("Startup blocked: UPLOAD_DIR must be an absolute path to persistent storage in production.");
+  const _storageProvider = String(process.env.STORAGE_PROVIDER || "local").trim().toLowerCase();
+  if (_storageProvider === "local") {
+    const _uploadDir = process.env.STORAGE_LOCAL_ROOT || process.env.UPLOAD_DIR || "";
+    if (!_uploadDir || !path.isAbsolute(_uploadDir)) {
+      throw new Error("Startup blocked: UPLOAD_DIR must be an absolute path to persistent storage in production.");
+    }
   }
 }
 function storageDirectory() {
@@ -123,13 +157,15 @@ async function ensureFreeSpace(directory, requiredBytes, minFreeBytes = DEFAULT_
   if (available - requiredBytes < minFreeBytes) throw Object.assign(new Error("disk_full"), { code: "DISK_FULL" });
 }
 
-function aggregateBytes(db, userId) {
-  return new Promise((resolve, reject) => db.get(
+async function aggregateBytes(db, userId) {
+  const row = await get(db,
     "SELECT COALESCE(SUM(im.file_size),0) AS bytes FROM product_images im JOIN products p ON p.id=im.product_id WHERE p.owner_user_id=?",
-    [userId],
-    (error, row) => error ? reject(error) : resolve(Number(row?.bytes || 0))
-  ));
+    [userId]
+  );
+  return Number(row?.bytes || 0);
 }
+
+const MANAGED_IMAGE_KEY_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.(jpg|png|webp)$/i;
 
 async function writeImage(file, { minFreeBytes = DEFAULT_MIN_FREE_BYTES } = {}) {
   if (!file || !Buffer.isBuffer(file.buffer) || file.buffer.length < 1 || file.buffer.length > MAX_IMAGE_BYTES) {
@@ -140,26 +176,108 @@ async function writeImage(file, { minFreeBytes = DEFAULT_MIN_FREE_BYTES } = {}) 
   const normalised = await normaliseImage(file.buffer, type);
   const ext = type === "image/jpeg" ? ".jpg" : type === "image/png" ? ".png" : ".webp";
   const key = `${crypto.randomUUID()}${ext}`;
-  const directory = storageDirectory();
-  await fs.mkdir(directory, { recursive: true, mode: 0o750 });
-  await ensureFreeSpace(directory, normalised.size, minFreeBytes);
-  const target = path.join(directory, key);
-  await fs.writeFile(target, normalised.buffer, { flag: "wx", mode: 0o640 });
-  return { key, path: target, mimeType: type, size: normalised.size, width: normalised.width, height: normalised.height };
+  const provider = getStorageProvider();
+  let localPath = null;
+  if (provider.kind === "local") {
+    const directory = provider.rootDirectory || storageDirectory();
+    await fs.mkdir(directory, { recursive: true, mode: 0o750 });
+    await ensureFreeSpace(directory, normalised.size, minFreeBytes);
+    localPath = path.join(directory, key);
+  }
+  const stored = await provider.put(key, normalised.buffer, { mimeType: type });
+  if (stored && stored.ok === false) {
+    throw Object.assign(new Error("storage_unavailable"), { code: "STORAGE_UNAVAILABLE" });
+  }
+  return { key, path: localPath, mimeType: type, size: normalised.size, width: normalised.width, height: normalised.height };
 }
+
 async function removeImage(key) {
-  if (typeof key !== "string" || !/^[0-9a-f-]{36}\.(jpg|png|webp)$/.test(key)) return false;
-  try { await fs.unlink(path.join(storageDirectory(), key)); return true; } catch (error) { if (error.code === "ENOENT") return false; throw error; }
+  if (typeof key !== "string" || !MANAGED_IMAGE_KEY_PATTERN.test(key)) return false;
+  const result = await getStorageProvider().delete(key);
+  return result.deleted !== false;
 }
+
+async function readImage(key) {
+  if (typeof key !== "string" || !MANAGED_IMAGE_KEY_PATTERN.test(key)) return null;
+  const mimeType = key.toLowerCase().endsWith(".jpg") ? "image/jpeg" : key.toLowerCase().endsWith(".png") ? "image/png" : "image/webp";
+  try {
+    const result = await getStorageProvider().get(key);
+    if (!result || !Buffer.isBuffer(result.buffer)) return null;
+    return { buffer: result.buffer, mimeType };
+  } catch (error) {
+    if (error && error.code === "STORAGE_NOT_FOUND") return null;
+    throw error;
+  }
+}
+
 async function imagePath(key) {
   if (typeof key !== "string" || !/^[0-9a-f-]{36}\.(jpg|png|webp)$/.test(key)) return null;
-  const candidate = path.resolve(storageDirectory(), key);
-  if (path.dirname(candidate) !== storageDirectory()) return null;
+  const provider = getStorageProvider();
+  if (provider.kind !== "local") return null;
+  const directory = provider.rootDirectory || storageDirectory();
+  const candidate = path.resolve(directory, key);
+  if (path.dirname(candidate) !== path.resolve(directory)) return null;
   try { return (await fs.lstat(candidate)).isFile() ? candidate : null; } catch { return null; }
 }
+
+async function keyIsReferenced(db, key) {
+  if (typeof key !== "string" || !key) return false;
+  const row = await get(db, "SELECT 1 AS found FROM product_images WHERE storage_key=? LIMIT 1", [key]);
+  return Boolean(row && row.found);
+}
+
+async function removeImageIfUnreferenced(db, key) {
+  if (typeof key !== "string" || !MANAGED_IMAGE_KEY_PATTERN.test(key)) return false;
+  if (await keyIsReferenced(db, key)) return false;
+  return removeImage(key);
+}
+
+async function recordStorageCleanupFailure(storageKey, reason, action = "cleanup") {
+  const journalPath = String(process.env.STORAGE_RECONCILE_JOURNAL || "").trim();
+  if (!journalPath) return false;
+  const entry = { timestamp: new Date().toISOString(), storageKey: String(storageKey || ""), action: String(action || "cleanup"), reason: String(reason || "cleanup_failed").slice(0, 120) };
+  await fs.appendFile(journalPath, JSON.stringify(entry) + "\n", { encoding: "utf8", mode: 0o600 });
+  return true;
+}
+
+function protectedImageKeys() {
+  const manifestPath = path.join(__dirname, "catalogue", "m13-image-manifest.json");
+  let raw;
+  try { raw = require("node:fs").readFileSync(manifestPath, "utf8"); }
+  catch (error) {
+    // The production runtime image intentionally excludes catalogue evidence.
+    if (error && error.code === "ENOENT") return new Set();
+    throw error;
+  }
+  let manifest;
+  try { manifest = JSON.parse(raw); } catch { throw new Error("Protected image manifest is unreadable; refusing orphan cleanup."); }
+  const keys = new Set();
+  for (const item of [...(manifest.items || []), ...(manifest.rejectedItems || [])]) {
+    for (const field of ["localFileName", "storageKey", "localStorageKey"]) {
+      if (item && typeof item[field] === "string" && item[field].trim()) keys.add(item[field].trim());
+    }
+  }
+  return keys;
+}
+
 async function cleanupOrphanedImages(db) {
-  const directory=storageDirectory();let entries;try{entries=await fs.readdir(directory,{withFileTypes:true});}catch(error){if(error.code==="ENOENT")return 0;throw error;}let removed=0;
-  for(const entry of entries){if(!entry.isFile()||!/^[0-9a-f-]{36}\.(jpg|png|webp)$/.test(entry.name))continue;const used=await new Promise((resolve,reject)=>db.get("SELECT 1 AS found FROM product_images WHERE storage_key=? LIMIT 1",[entry.name],(error,row)=>error?reject(error):resolve(Boolean(row))));if(!used){await fs.unlink(path.join(directory,entry.name)).catch(error=>{if(error.code!=="ENOENT")throw error});removed++;}}
+  const provider = getStorageProvider();
+  if (typeof provider.listKeys !== "function") return 0;
+  let keys;
+  try { keys = await provider.listKeys(); }
+  catch (error) {
+    if (error && (error.code === "STORAGE_LIST_UNSUPPORTED" || error.code === "ENOENT")) return 0;
+    throw error;
+  }
+  const protectedKeys = protectedImageKeys();
+  let removed = 0;
+  for (const key of keys) {
+    if (typeof key !== "string" || !MANAGED_IMAGE_KEY_PATTERN.test(key)) continue;
+    if (protectedKeys.has(key)) continue;
+    if (await keyIsReferenced(db, key)) continue;
+    await provider.delete(key);
+    removed += 1;
+  }
   return removed;
 }
-module.exports = { MAX_IMAGE_BYTES, MAX_INPUT_PIXELS, storageDirectory, detectImage, parseMultipartFile, readRequest, normaliseImage, ensureFreeSpace, aggregateBytes, writeImage, removeImage, imagePath, cleanupOrphanedImages };
+module.exports = { MAX_IMAGE_BYTES, MAX_INPUT_PIXELS, MANAGED_IMAGE_KEY_PATTERN, storageDirectory, detectImage, parseMultipartFile, readRequest, normaliseImage, ensureFreeSpace, aggregateBytes, writeImage, removeImage, readImage, imagePath, keyIsReferenced, removeImageIfUnreferenced, cleanupOrphanedImages, recordStorageCleanupFailure, protectedImageKeys, getStorageProvider, setStorageProvider };

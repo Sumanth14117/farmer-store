@@ -100,7 +100,15 @@ test("Landing page removes floating farmer-photo caption", () => {
 
 test("Landing CSS reduces hero bottom padding and footer spacing", () => {
   const css = readFileSync(path.join(frontendRoot, "src", "LandingPage.css"), "utf8");
-  assert.match(css, /padding:140px clamp\(32px,8vw,128px\) 72px/);
+  const hero = /\.landing-hero\s*\{([^}]*)\}/.exec(css);
+  assert.ok(hero, "landing hero rule exists");
+  const padding = /(?:^|;)\s*padding:([^;]+);/.exec(hero[1]);
+  assert.ok(padding, "landing hero declares padding");
+  const parts = padding[1].trim().split(/\s+/);
+  assert.equal(parts.length, 3, "landing hero padding uses top horizontal bottom shorthand");
+  assert.equal(parts[0], "116px", "hero top padding leaves room for the fixed nav");
+  assert.match(parts[1], /^clamp\(32px,8vw,128px\)$/, "hero horizontal padding stays responsive");
+  assert.equal(parts[2], "58px", "hero bottom padding stays reduced");
   assert.match(css, /\.landing-final-cta \{[^}]*min-height:400px/);
   assert.match(css, /\.landing-footer \{[^}]*padding:28px/);
 });

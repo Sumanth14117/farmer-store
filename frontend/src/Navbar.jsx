@@ -22,18 +22,22 @@ export default function Navbar({ cart }) {
   const [scrolled, setScrolled] = useState(() => (typeof window !== "undefined" ? window.scrollY > 8 : false));
   const [accountOpen, setAccountOpen] = useState(false);
   const [moreOpen, setMoreOpen] = useState(false);
+  const [cartPreviewOpen, setCartPreviewOpen] = useState(false);
   const toggleRef = useRef(null);
   const panelRef = useRef(null);
   const accountRef = useRef(null);
   const accountToggleRef = useRef(null);
   const moreRef = useRef(null);
   const moreToggleRef = useRef(null);
+  const cartPreviewRef = useRef(null);
+  const cartPreviewToggleRef = useRef(null);
   const {
     user,
     logout,
     unverified
   } = useAuth();
   const cartCount = cart.reduce((sum, item) => sum + (Number(item.qty) || 0), 0);
+  const cartSubtotal = cart.reduce((sum, item) => sum + Number(item.price || 0) * Number(item.qty || 0), 0);
   const [menuState, menuDispatch] = useReducer(navigationMenuReducer, initialNavigationMenu);
   const closeMenu = useCallback((restoreFocus = false) => {
     menuDispatch({ type: "close" });
@@ -45,6 +49,7 @@ export default function Navbar({ cart }) {
     // eslint-disable-next-line react-hooks/set-state-in-effect
     setAccountOpen(false);
     setMoreOpen(false);
+    setCartPreviewOpen(false);
   }, [location.pathname]);
 
   useEffect(() => {
@@ -110,6 +115,24 @@ export default function Navbar({ cart }) {
     return () => document.removeEventListener("keydown", onKey);
   }, [moreOpen]);
 
+  useEffect(() => {
+    if (!cartPreviewOpen) return undefined;
+    const onClick = (event) => {
+      if (cartPreviewRef.current && !cartPreviewRef.current.contains(event.target)) setCartPreviewOpen(false);
+    };
+    const onKey = (event) => {
+      if (event.key !== "Escape") return;
+      cartPreviewToggleRef.current?.focus();
+      setCartPreviewOpen(false);
+    };
+    document.addEventListener("mousedown", onClick);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("mousedown", onClick);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [cartPreviewOpen]);
+
   function closeAccountMenu(restoreFocus = false) {
     if (restoreFocus) accountToggleRef.current?.focus();
     setAccountOpen(false);
@@ -119,6 +142,7 @@ export default function Navbar({ cart }) {
     menuDispatch({ type: "close" });
     setAccountOpen(false);
     setMoreOpen(false);
+    setCartPreviewOpen(false);
     forgetReturnTo();
     logout();
     navigate("/login", { replace: true });
@@ -127,6 +151,7 @@ export default function Navbar({ cart }) {
   const closeOnNavigate = () => {
     setMoreOpen(false);
     setAccountOpen(false);
+    setCartPreviewOpen(false);
     closeMenu(false);
   };
 
@@ -232,6 +257,55 @@ export default function Navbar({ cart }) {
             <button type="button" className="nav-icon-button" aria-label="Search products" title="Search products" onClick={openSearch}>
               <UiIcon name="search" />
             </button>
+            <div className="nav-cart-preview" ref={cartPreviewRef}>
+              <button
+                ref={cartPreviewToggleRef}
+                type="button"
+                className="nav-icon-button nav-cart-preview-toggle"
+                aria-expanded={cartPreviewOpen}
+                aria-controls="nav-cart-popover"
+                aria-label={`Preview cart, ${cartCount} ${cartCount === 1 ? "item" : "items"}`}
+                title="Quick cart preview"
+                onClick={() => {
+                  setAccountOpen(false);
+                  setMoreOpen(false);
+                  setCartPreviewOpen(value => !value);
+                }}>
+                <UiIcon name="cart" />
+                {cartCount > 0 && <span className="nav-cart-dot" aria-hidden="true">{cartCount > 99 ? "99+" : cartCount}</span>}
+              </button>
+              {cartPreviewOpen && (
+                <div id="nav-cart-popover" className="nav-cart-popover" role="region" aria-label="Cart preview">
+                  <div className="nav-cart-popover-head">
+                    <strong>Your cart</strong>
+                    <span>{cartCount} {cartCount === 1 ? "item" : "items"}</span>
+                  </div>
+                  {cart.length === 0 ? (
+                    <p className="nav-cart-popover-empty">Your cart is empty. Add fresh produce from the marketplace.</p>
+                  ) : (
+                    <>
+                      <ul className="nav-cart-popover-list">
+                        {cart.slice(0, 5).map((item, idx) => (
+                          <li key={`${item.productId ?? item.id ?? item.name}-${idx}`}>
+                            <span className="nav-cart-popover-name">{item.name}</span>
+                            <span className="nav-cart-popover-meta">{Number(item.qty) || 0} × ₹{Number(item.price || 0).toFixed(2)}</span>
+                          </li>
+                        ))}
+                      </ul>
+                      {cart.length > 5 && <p className="nav-cart-popover-more">+{cart.length - 5} more {cart.length - 5 === 1 ? "item" : "items"} in cart</p>}
+                      <div className="nav-cart-popover-subtotal">
+                        <span>Subtotal</span>
+                        <strong>₹{cartSubtotal.toFixed(2)}</strong>
+                      </div>
+                    </>
+                  )}
+                  <div className="nav-cart-popover-actions">
+                    <Link className="secondary-button" to="/cart" onClick={closeOnNavigate}>View cart</Link>
+                    {cart.length > 0 && <Link className="primary-button" to="/checkout" onClick={closeOnNavigate}>Checkout</Link>}
+                  </div>
+                </div>
+              )}
+            </div>
             {user?.role === "customer" && (
               <NavLink to="/wishlist" className="nav-icon-button" aria-label="Wishlist" title="Wishlist" onClick={closeOnNavigate}>
                 <UiIcon name="heart" />

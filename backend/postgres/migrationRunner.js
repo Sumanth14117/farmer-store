@@ -163,6 +163,38 @@ async function runPostgresMigrations(options = {}) {
     await client.query("BEGIN");
     try {
       await client.query(trackingTableSql(trackingTable));
+      // Ensure non-owner roles never retain write/DDL-like privileges on the
+      // migration history table even when default privileges grant DML on new tables.
+      await client.query(`
+        DO $$
+        DECLARE
+          v_table regclass := to_regclass(${`'${trackingTable}'`});
+          v_owner oid;
+          v_grantee oid;
+          v_role text;
+        BEGIN
+          IF v_table IS NULL THEN
+            RETURN;
+          END IF;
+          SELECT c.relowner INTO v_owner FROM pg_class c WHERE c.oid = v_table;
+          EXECUTE format('REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON TABLE %s FROM PUBLIC', v_table);
+          FOR v_grantee IN
+            SELECT DISTINCT a.grantee
+            FROM pg_class c
+            CROSS JOIN LATERAL aclexplode(COALESCE(c.relacl, acldefault('r', c.relowner))) AS a
+            WHERE c.oid = v_table
+              AND a.grantee <> 0
+              AND a.grantee <> v_owner
+              AND a.privilege_type IN ('INSERT', 'UPDATE', 'DELETE', 'TRUNCATE')
+          LOOP
+            SELECT r.rolname INTO v_role FROM pg_roles r WHERE r.oid = v_grantee;
+            IF v_role IS NOT NULL THEN
+              EXECUTE format('REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON TABLE %s FROM %I', v_table, v_role);
+            END IF;
+          END LOOP;
+        END
+        $$;
+      `);
       await client.query("COMMIT");
     } catch (error) {
       try {

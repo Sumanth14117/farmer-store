@@ -1,0 +1,109 @@
+# Render Blueprint for the Farmer Store backend (free web service).
+# The free instance has no persistent disk, so the app must use managed
+# PostgreSQL (Neon) and S3-compatible object storage (Backblaze B2 / Cloudflare R2).
+# Values with sync: false are entered in the Render dashboard and never committed.
+services:
+  - type: web
+    name: farmer-store-backend
+    runtime: docker
+    plan: free
+    region: singapore
+    dockerfilePath: ./backend/Dockerfile.production
+    dockerContext: ./backend
+    healthCheckPath: /health
+    autoDeploy: false
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: DEPLOYMENT_ENV
+        value: production
+      - key: M3_TEST_SECURITY_BYPASS
+        value: "false"
+      - key: INSTANCE_COUNT
+        value: "1"
+      - key: TRUST_PROXY
+        value: "1"
+      - key: DATABASE_CLIENT
+        value: postgres
+      - key: DATABASE_SSL
+        value: verify-full
+      - key: DATABASE_POOL_MAX
+        value: "10"
+      - key: DATABASE_CONNECTION_TIMEOUT_MS
+        value: "10000"
+      - key: DATABASE_IDLE_TIMEOUT_MS
+        value: "30000"
+      - key: DATABASE_URL
+        sync: false
+      - key: STORAGE_PROVIDER
+        value: s3
+      - key: STORAGE_BUCKET
+        sync: false
+      - key: STORAGE_S3_ENDPOINT
+        sync: false
+      - key: STORAGE_S3_REGION
+        sync: false
+      - key: STORAGE_S3_ACCESS_KEY_ID
+        sync: false
+      - key: STORAGE_S3_SECRET_ACCESS_KEY
+        sync: false
+      - key: STORAGE_S3_FORCE_PATH_STYLE
+        value: "true"
+      - key: JWT_SECRET
+        sync: false
+      - key: MFA_ENCRYPTION_KEY
+        sync: false
+      - key: OAUTH_FLOW_ENCRYPTION_KEY
+        sync: false
+      - key: AUTH_RATE_LIMIT_HMAC_SECRET
+        sync: false
+      - key: EMAIL_OUTBOX_ENCRYPTION_KEY
+        sync: false
+      - key: DELIVERY_LOCATION_ENCRYPTION_KEY
+        sync: false
+      - key: ORDER_ADDRESS_ENCRYPTION_ACTIVE_KEY_VERSION
+        value: "1"
+      - key: ORDER_ADDRESS_ENCRYPTION_KEY_V1
+        sync: false
+      - key: EMAIL_PROVIDER
+        value: resend
+      - key: RESEND_API_KEY
+        sync: false
+      - key: EMAIL_FROM
+        sync: false
+      - key: CORS_ALLOWED_ORIGINS
+        sync: false
+      - key: FRONTEND_BASE_URL
+        sync: false
+      - key: COOKIE_SECURE
+        value: "true"
+      - key: SESSION_COOKIE_SAME_SITE
+        value: lax
+      - key: GOOGLE_CLIENT_ID
+        sync: false
+      - key: GOOGLE_CLIENT_SECRET
+        sync: false
+      - key: GOOGLE_CALLBACK_URL
+        sync: false
+      - key: AUTH_RATE_LIMIT_MAX
+        value: "10"
+      - key: AUTH_RATE_LIMIT_WINDOW_MS
+        value: "900000"
+      - key: MARKETPLACE_READ_RATE_LIMIT_MAX
+        value: "120"
+      - key: MARKETPLACE_READ_RATE_LIMIT_WINDOW_MS
+        value: "60000"
+      - key: MARKETPLACE_READ_RATE_LIMIT_GLOBAL_MAX
+        value: "12000"
+      - key: FARMER_APPLICATION_WRITE_RATE_LIMIT_MAX
+        value: "20"
+      - key: FARMER_APPLICATION_WRITE_RATE_LIMIT_WINDOW_MS
+        value: "900000"
+      - key: UPLOAD_MAX_BYTES_PER_FARMER
+        value: "104857600"
+      - key: UPLOAD_MAX_UPLOADS_PER_HOUR
+        value: "30"
+      - key: UPLOAD_MIN_FREE_BYTES
+        value: "52428800"
+      - key: PUSH_NOTIFICATION_WORKER_ENABLED
+        value: "true"

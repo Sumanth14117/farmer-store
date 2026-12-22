@@ -96,3 +96,94 @@ jobs:
       - name: Run the browser workflows
         working-directory: e2e
         run: npm test
+
+  security:
+    name: Dependency audit
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: backend/package-lock.json
+      - name: Install backend dependencies
+        working-directory: backend
+        run: npm ci
+      - name: Audit backend dependencies
+        working-directory: backend
+        run: npm audit --audit-level=high
+
+  postgres:
+    name: PostgreSQL migrations, parity, security and concurrency
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: ci_disposable_postgres_password
+          POSTGRES_DB: farmer_store_ci
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d farmer_store_ci"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: backend/package-lock.json
+      - name: Install backend dependencies
+        working-directory: backend
+        run: npm ci
+      - name: Prepare disposable CI role credentials
+        shell: bash
+        run: |
+          MIG_PW="$(node -e "console.log(require('node:crypto').randomBytes(24).toString('hex'))")"
+          RUN_PW="$(node -e "console.log(require('node:crypto').randomBytes(24).toString('hex'))")"
+          echo "::add-mask::${MIG_PW}"
+          echo "::add-mask::${RUN_PW}"
+          echo "POSTGRES_MIGRATOR_PASSWORD=${MIG_PW}" >> "$GITHUB_ENV"
+          echo "POSTGRES_RUNTIME_PASSWORD=${RUN_PW}" >> "$GITHUB_ENV"
+          echo "POSTGRES_MIGRATOR_URL=postgresql://farmer_store_migrator:${MIG_PW}@127.0.0.1:5432/farmer_store_ci" >> "$GITHUB_ENV"
+          echo "POSTGRES_ADMIN_URL=postgresql://postgres:ci_disposable_postgres_password@127.0.0.1:5432/farmer_store_ci" >> "$GITHUB_ENV"
+          echo "::add-mask::postgresql://farmer_store_migrator:${MIG_PW}@127.0.0.1:5432/farmer_store_ci"
+      - name: Provision least-privilege PostgreSQL roles
+        working-directory: backend
+        env:
+          DEPLOYMENT_ENV: test
+          POSTGRES_ADMIN_SSL: disable
+        run: node scripts/postgres-roles.cjs provision
+      - name: Run PostgreSQL migrations (fresh and idempotent repeat)
+        working-directory: backend
+        env:
+          DATABASE_CLIENT: postgres
+          DATABASE_SSL: disable
+        run: |
+          DATABASE_URL="$POSTGRES_MIGRATOR_URL" node postgres/migrate.js
+          DATABASE_URL="$POSTGRES_MIGRATOR_URL" node postgres/migrate.js
+      - name: Verify least-privilege PostgreSQL roles
+        working-directory: backend
+        env:
+          DEPLOYMENT_ENV: test
+          POSTGRES_ADMIN_SSL: disable
+        run: node scripts/postgres-roles.cjs verify
+      - name: Run PostgreSQL schema, parity, trigger-security and concurrency tests
+        working-directory: backend
+        env:
+          NODE_ENV: test
+          DATABASE_SSL: disable
+          POSTGRES_INTEGRATION_TESTS: "1"
+        run: |
+          POSTGRES_TEST_DATABASE_URL="$POSTGRES_MIGRATOR_URL" node --test \
+            test/postgresMigrationRunner.test.js \
+            test/schemaParity.test.js \
+            test/postgresSchema.integration.test.js \
+            test/postgresTriggerSecurity.test.js \
+            test/postgresConcurrency.test.js \
+            test/postgresTriggerParity.test.js

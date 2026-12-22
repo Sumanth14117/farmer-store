@@ -11,7 +11,8 @@ try {
   }
   throw error;
 }
-const database = require("./db");
+const { createDatabaseHandle, adaptDatabaseOption } = require("./databaseHandle");
+const database = createDatabaseHandle(process.env);
 const { closePostgresPool } = require("./postgres");
 const { get } = require("./sqlite");
 const {
@@ -75,6 +76,7 @@ const OTP = require("./otpService");
 const { startReauthCleanupWorker } = require("./reauthCleanup");
 const { acquireInstanceLock } = require("./instanceLock");
 const productImages = require("./productImageStorage");
+const logger = require("./logger");
 const { createPexelsProvider } = require("./pexelsProvider");
 const { PUBLIC_PRODUCT_PREDICATE } = require("./productVisibility");
 function parseCookies(req, _res, next) {
@@ -90,14 +92,10 @@ function parseCookies(req, _res, next) {
   next();
 }
 function createApp(options = {}) {
-  const db = options.database || database,
+  const db = adaptDatabaseOption(options.database, database),
     secret = options.secret || config.jwtSecret,
-    // When a caller injects an explicit database handle, the data layer must use
-    // that same handle. Otherwise tests running with DATABASE_CLIENT=postgres in
-    // the environment would silently mix SQLite auth with PostgreSQL data.
-    sharedDatabase = options.sharedDatabase || (options.database
-      ? require("./sharedDatabase").createSharedDatabase({ env: { ...process.env, DATABASE_CLIENT: "sqlite" }, sqliteDb: db })
-      : require("./sharedDatabase").createSharedDatabase({ env: process.env, sqliteDb: db }))
+    // The selected handle is the only database used by routes and services.
+    sharedDatabase = options.sharedDatabase || db
   if (typeof secret !== "string" || secret.length < 32) throw new Error("A strong JWT_SECRET is required");
   const origins = options.allowedOrigins || config.allowedOrigins,
     auth = createAuthMiddleware(db, secret),
@@ -247,16 +245,45 @@ function createApp(options = {}) {
   app.get("/health", async (_req, res) => {
     let timer;
     try {
-      await Promise.race([
-        get(db, "SELECT 1 AS ok"),
+      const result = await Promise.race([
+        sharedDatabase.query("SELECT 1 AS ok"),
         new Promise((_resolve, reject) => {
           timer = setTimeout(() => reject(new Error("health_timeout")), config.healthTimeoutMs);
           timer.unref?.();
         })
       ]);
-      return res.json({ ok: true });
+      if (!result || !Array.isArray(result.rows) || Number(result.rows[0]?.ok) !== 1) {
+        throw new Error("health_probe_failed");
+      }
+      return res.json({ ok: true, client: sharedDatabase.client });
     } catch {
       return res.status(503).json({ ok: false, error: "Service unavailable" });
+    } finally {
+      clearTimeout(timer);
+    }
+  });
+  app.get("/ready", async (_req, res) => {
+    let timer;
+    try {
+      const storageProbe = Promise.resolve()
+        .then(() => productImages.getStorageProvider().healthCheck())
+        .then((result) => result || { ok: false });
+      const [result, storage] = await Promise.race([
+        Promise.all([sharedDatabase.query("SELECT 1 AS ok"), storageProbe]),
+        new Promise((_resolve, reject) => {
+          timer = setTimeout(() => reject(new Error("readiness_timeout")), config.healthTimeoutMs);
+          timer.unref?.();
+        })
+      ]);
+      if (!result || !Array.isArray(result.rows) || Number(result.rows[0]?.ok) !== 1) {
+        throw new Error("readiness_probe_failed");
+      }
+      if (!storage || storage.ok !== true) {
+        return res.status(503).json({ ok: false, status: "not_ready", error: "Service unavailable" });
+      }
+      return res.json({ ok: true, status: "ready", client: sharedDatabase.client, storage: storage.provider || "unknown" });
+    } catch {
+      return res.status(503).json({ ok: false, status: "not_ready", error: "Service unavailable" });
     } finally {
       clearTimeout(timer);
     }
@@ -322,25 +349,24 @@ function createApp(options = {}) {
       return res.status(404).json({ error: "Image not found" });
     }
     try {
-      const image = await new Promise((resolve, reject) => db.get(`SELECT pi.rights_status,p.owner_user_id,
+      const image = await get(db, `SELECT pi.rights_status,p.owner_user_id,
         u.status AS owner_status,u.role AS owner_role,a.status AS application_status,
         ((${PUBLIC_PRODUCT_PREDICATE}) AND ${publicProductImagePredicate("pi")}) AS is_public
         FROM product_images pi JOIN products p ON p.id=pi.product_id
         LEFT JOIN users u ON u.id=p.owner_user_id
         LEFT JOIN farmer_applications a ON a.user_id=u.id
-        WHERE pi.storage_key=?`, [req.params.key], (error, row) => error ? reject(error) : resolve(row)));
+        WHERE pi.storage_key=?`, [req.params.key]);
       if (!image) return res.status(404).json({ error: "Image not found" });
       const publicAccess = Boolean(image.is_public);
       const ownerAccess = req.user?.id === image.owner_user_id &&
         image.owner_status === "active" && image.owner_role === "farmer" &&
         image.application_status === "approved";
       if (!publicAccess && req.user?.role !== "admin" && !ownerAccess) return res.status(404).json({ error: "Image not found" });
-      const file = await productImages.imagePath(req.params.key);
-      if (!file) return res.status(404).json({ error: "Image not found" });
-      const type = req.params.key.endsWith(".jpg") ? "image/jpeg" : req.params.key.endsWith(".png") ? "image/png" : "image/webp";
+      const stored = await productImages.readImage(req.params.key);
+      if (!stored) return res.status(404).json({ error: "Image not found" });
       // Do not let a client retain a public image after its listing is archived or deleted.
-      res.set({ "Content-Type": type, "X-Content-Type-Options": "nosniff", "Content-Security-Policy": "default-src 'none'; sandbox", "Cross-Origin-Resource-Policy": "cross-origin" });
-      return res.sendFile(file, { dotfiles: "deny", acceptRanges: false });
+      res.set({ "Content-Type": stored.mimeType, "Content-Length": String(stored.buffer.length), "X-Content-Type-Options": "nosniff", "Content-Security-Policy": "default-src 'none'; sandbox", "Cross-Origin-Resource-Policy": "cross-origin" });
+      return res.send(stored.buffer);
     } catch { return res.status(404).json({ error: "Image not found" }); }
   });
   app.use("/api/marketplace", marketplaceReadLimit, createMarketplaceRouter({ db }));
@@ -399,6 +425,10 @@ async function startServer() {
     throw new Error("SQLite-backed rate limiting supports a single application instance only (INSTANCE_COUNT/WEB_CONCURRENCY must be 1)");
   }
   await database.ready;
+  if (config.database.client === "postgres") {
+    const { getPostgresPool, testPostgresConnection } = require("./postgres");
+    await testPostgresConnection(getPostgresPool(config.database));
+  }
   if (!global.__instanceLock) {
     global.__instanceLock = await acquireInstanceLock(database, {
       onLockLost: (error) => { console.error("Instance lock lost; shutting down.", error?.message || error); void shutdown("INSTANCE_LOCK_LOST"); }
@@ -546,7 +576,10 @@ async function shutdown(signal) {
     try { if (global.__m3CleanupInFlight) await global.__m3CleanupInFlight; } catch {}
     // release() is owner-scoped; if another process replaced the lease it deletes zero rows.
     try { if (global.__instanceLock) { await global.__instanceLock.release(); global.__instanceLock = null; } } catch {}
-    await database.closeAsync().catch(() => {});
+    try {
+      if (database && typeof database.closeAsync === "function") await database.closeAsync().catch(() => {});
+      else if (database && typeof database.close === "function") await database.close().catch(() => {});
+    } catch {}
     await closePostgresPool().catch(() => {});
   })();
   try { await shutdownPromise; } catch {}
@@ -561,9 +594,15 @@ if (!process.listeners("SIGINT").some((l) => l.__farmerShutdown)) {
   process.on("SIGTERM", handler);
 }
 if (require.main === module) startServer().catch(async (error) => {
-  console.error("Startup failed:", error?.stack || error?.message || error);
+  logger.error("Startup failed", {
+    code: error?.code || "STARTUP_FAILED",
+    message: String(error?.message || error || "Unknown startup error"),
+  });
   try { if (global.__instanceLock) { await global.__instanceLock.release(); global.__instanceLock = null; } } catch {}
-  await database.closeAsync().catch(() => {});
+  try {
+    if (database && typeof database.closeAsync === "function") await database.closeAsync().catch(() => {});
+    else if (database && typeof database.close === "function") await database.close().catch(() => {});
+  } catch {}
   await closePostgresPool().catch(() => {});
   process.exitCode = 1;
 });

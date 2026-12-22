@@ -10132,6 +10132,13 @@
           "sourceExpression": "reconciliation_required IN (0,1)",
           "pgExpression": null,
           "status": "replaced-by-boolean-type"
+        },
+        {
+          "name": "chk_payment_events_provider_normalized",
+          "column": null,
+          "sourceExpression": "provider normalized",
+          "pgExpression": "provider = lower(btrim(provider)) AND provider <> ''",
+          "status": "check"
         }
       ],
       "foreignKeys": [
@@ -14740,6 +14747,13 @@
           "sourceExpression": "reconciliation_required IN (0,1)",
           "pgExpression": null,
           "status": "replaced-by-boolean-type"
+        },
+        {
+          "name": "chk_unmatched_payment_events_provider_normalized",
+          "column": null,
+          "sourceExpression": "provider normalized",
+          "pgExpression": "provider = lower(btrim(provider)) AND provider <> ''",
+          "status": "check"
         }
       ],
       "foreignKeys": [
@@ -17516,6 +17530,21 @@
       "partial": false,
       "functional": true,
       "sql": "CREATE UNIQUE INDEX \"idx_users_email_nocase\" ON \"users\" USING btree (lower(email));"
+    },
+    {
+      "name": "uq_payment_event_ingestions_provider_event",
+      "table": "payment_event_ingestions",
+      "unique": true,
+      "keysSource": "lower(btrim(provider)),provider_event_id",
+      "keysPg": [
+        "lower(btrim(provider))",
+        "provider_event_id"
+      ],
+      "predicateSource": null,
+      "predicatePg": null,
+      "partial": false,
+      "functional": false,
+      "sql": "CREATE UNIQUE INDEX ..."
     }
   ],
   "triggers": {

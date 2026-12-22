@@ -245,8 +245,8 @@ export default function LandingPage({ onAdd }) {
         <span className="landing-hero-shade" aria-hidden="true" />
         <div className="landing-hero-copy">
           <span className="landing-eyebrow"><i /> Farm to home, made closer</span>
-          <h1>Fresh from<br />the farm.<br /><em>Goodness for home.</em></h1>
-          <p>Discover fresh produce, meet the farmers who grow it, and enjoy a more direct connection to your food.</p>
+          <h1>Fresh From Farms,<br />Straight to Your Home.</h1>
+          <p>Buy directly from farmers. Fresh farm products, transparent farmer and product information, and convenient shopping.</p>
           <div className="landing-hero-actions"><Link className="landing-button landing-button--primary" to="/store">Explore Fresh Produce <span aria-hidden="true">↗</span></Link><Link className="landing-button landing-button--glass" to="/nearby">Meet Our Farmers</Link></div>
           <small className="landing-photo-note">Farm photography is representative; farmer listings come from the public directory.</small>
         </div>

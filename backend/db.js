@@ -2729,13 +2729,24 @@ function createDatabase(filePath = process.env.DB_FILE || path.join(__dirname, "
     await migrateDatabase(db);
     await installAdminActivityTriggers(db);
   })();
+  db.ready.catch(() => {});
   db.filePath = resolved;
-  db.closeAsync = () => new Promise((resolve, reject) => {
-    // Checkpoint WAL before close so no committed data is left in the WAL file.
-    db.run("PRAGMA wal_checkpoint(TRUNCATE)", () => {
-      db.close((error) => error ? reject(error) : resolve());
-    });
-  });
+  let closePromise = null;
+  db.closeAsync = () => {
+    if (closePromise) return closePromise;
+    closePromise = (async () => {
+      // Never close the handle underneath an in-flight startup/migration; wait
+      // for initialization to settle so pending callbacks reject cleanly or commit.
+      try { await db.ready; } catch (_) {}
+      await new Promise((resolve, reject) => {
+        // Checkpoint WAL before close so no committed data is left in the WAL file.
+        db.run("PRAGMA wal_checkpoint(TRUNCATE)", () => {
+          db.close((error) => error ? reject(error) : resolve());
+        });
+      });
+    })();
+    return closePromise;
+  };
   // Expose WAL mode for verification/tests.
   db.getJournalMode = async () => {
     const row = await get(db, "PRAGMA journal_mode");

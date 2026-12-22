@@ -157,10 +157,10 @@ test("marketplace puts products first and keeps discovery below the catalogue", 
   });
   await waitFor(() => requests.some(url => url.includes("category=1")), "category chip did not apply the category filter");
   await waitFor(() => dom.window.document.body.textContent.includes("Matching products"), "filtered result summary did not render");
-  assert.ok([...dom.window.document.querySelectorAll("button")].some(button => button.textContent.trim() === "Clear filters"));
+  assert.ok([...dom.window.document.querySelectorAll("button")].some(button => button.textContent.trim() === "Clear all filters"));
 
   catalogue = [];
-  const clear = [...dom.window.document.querySelectorAll("button")].find(button => button.textContent.trim() === "Clear filters");
+  const clear = [...dom.window.document.querySelectorAll("button")].find(button => button.textContent.trim() === "Clear all filters");
   await act(async () => {
     clear.dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true }));
   });

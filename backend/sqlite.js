@@ -19,6 +19,7 @@ function observeTransactionEnqueues(db, observer) {
   };
 }
 function run(db, sql, params = []) {
+  if (db && (db.client === "sqlite" || db.client === "postgres") && typeof db.run === "function") return db.run(sql, params);
   return new Promise((resolve, reject) => {
     db.run(sql, params, function (error) {
       if (error) reject(error);
@@ -27,12 +28,15 @@ function run(db, sql, params = []) {
   });
 }
 function get(db, sql, params = []) {
+  if (db && (db.client === "sqlite" || db.client === "postgres") && typeof db.get === "function") return db.get(sql, params);
   return new Promise((resolve, reject) => db.get(sql, params, (error, row) => error ? reject(error) : resolve(row)));
 }
 function all(db, sql, params = []) {
+  if (db && (db.client === "sqlite" || db.client === "postgres") && typeof db.all === "function") return db.all(sql, params);
   return new Promise((resolve, reject) => db.all(sql, params, (error, rows) => error ? reject(error) : resolve(rows)));
 }
 function transaction(db, callback) {
+  if (db && (db.client === "sqlite" || db.client === "postgres") && typeof db.transaction === "function") return db.transaction(callback);
   const parent = transactionContext.getStore();
   if (parent?.db === db && parent.active && openTransactions.get(db) === parent) {
     // Reuse the caller's transaction. A nested helper never owns its commit or

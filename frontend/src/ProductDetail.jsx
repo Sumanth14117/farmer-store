@@ -94,7 +94,14 @@ export default function ProductDetail({ cart, setCart }) {
     setAdding(true);
     try {
       const offer = await validateOfferForCart(data);
+      const maxAvailable = Number.isFinite(Number(offer.quantity)) ? Math.max(0, Math.floor(Number(offer.quantity))) : null;
+      const existingLine = cart.find((item) => Number(item.productId ?? item.id) === offer.id);
+      const existingQty = existingLine ? Math.max(0, Number(existingLine.qty) || 0) : 0;
       const selectedQuantity = Math.max(1, Number(quantity) || 1);
+      if (maxAvailable !== null && existingQty + selectedQuantity > maxAvailable) {
+        const remaining = Math.max(0, maxAvailable - existingQty);
+        throw new Error(remaining === 0 ? `All ${maxAvailable} available are already in your cart.` : `Only ${remaining} more available (max ${maxAvailable}).`);
+      }
       setCart((current) => {
         const found = current.find((item) => Number(item.productId ?? item.id) === offer.id);
         return found
@@ -123,6 +130,13 @@ export default function ProductDetail({ cart, setCart }) {
   const mainImageSource = selectedImage ? galleryImageUrl(selectedImage) : localProductImage(currentProduct);
   const availability = availabilityState(currentProduct);
   const hasStock = availability.state !== "sold_out";
+  const maxStock = (() => {
+    const raw = currentProduct.quantity;
+    if (raw === undefined || raw === null || raw === "") return null;
+    const value = Number(raw);
+    return Number.isFinite(value) && value >= 0 ? Math.floor(value) : null;
+  })();
+  const atMaxStock = maxStock !== null && quantity >= maxStock;
   const unit = currentProduct.unit || "kg";
   const profileHref = currentProduct.farmer_public_id ? farmerProfilePath(currentProduct.farmer_public_id) : "";
   const farmerLocation = conciseLocation(currentProduct.farmer_location);
@@ -173,9 +187,9 @@ export default function ProductDetail({ cart, setCart }) {
         </div>}
         <div className="pdp-buy-row">
           <div className="quantity-stepper" aria-label="Quantity">
-            <button type="button" aria-label="Decrease quantity" onClick={() => setQuantity((value) => Math.max(1, value - 1))} disabled={!hasStock}>−</button>
+            <button type="button" aria-label="Decrease quantity" onClick={() => setQuantity((value) => Math.max(1, value - 1))} disabled={!hasStock || quantity <= 1}>−</button>
             <span aria-live="polite">{quantity}</span>
-            <button type="button" aria-label="Increase quantity" onClick={() => setQuantity((value) => value + 1)} disabled={!hasStock}>+</button>
+            <button type="button" aria-label="Increase quantity" onClick={() => setQuantity((value) => maxStock !== null ? Math.min(maxStock, value + 1) : value + 1)} disabled={!hasStock || atMaxStock}>+</button>
           </div>
           <button className="primary-button pdp-add-button" onClick={add} disabled={adding || !hasStock}>{adding ? "Adding…" : hasStock ? "Add to cart" : "Out of stock"}</button>
           <Link className="secondary-button" to="/cart">View cart ({cartCount})</Link>

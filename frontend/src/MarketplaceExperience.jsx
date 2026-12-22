@@ -45,21 +45,22 @@ export function MarketplaceHighlights({ onAdd }) {
     return () => { active = false; };
   }, [user]);
   return <div className="marketplace-highlights">
-    <ExperienceSection title="Featured from local farms" state={featured} onAdd={onAdd} onRetry={loadFeatured} empty="New featured picks will appear here when farmers publish them." />
-    <ExperienceSection title="Trending with customers" state={trending} onAdd={onAdd} onRetry={loadTrending} empty="Trending picks will appear here once customers start viewing and ordering products." />
-    {user?.role === "customer" && recent.ownerId === user.id && recent.products.length > 0 && <ExperienceSection title="Recently viewed" state={recent} onAdd={onAdd} empty="Products you open will appear here." link={<Link to="/recently-viewed">View history</Link>} />}
+    <ExperienceSection title="Featured from local farms" state={featured} onAdd={onAdd} onRetry={loadFeatured} hideWhenEmpty />
+    <ExperienceSection title="Trending with customers" state={trending} onAdd={onAdd} onRetry={loadTrending} hideWhenEmpty />
+    {user?.role === "customer" && recent.ownerId === user.id && recent.products.length > 0 && <ExperienceSection title="Recently viewed" state={recent} onAdd={onAdd} hideWhenEmpty link={<Link to="/recently-viewed">View history</Link>} />}
     {user?.role === "customer" && !recent.loading && recent.error && <p className="state-error" role="alert">Recently viewed products could not be loaded. <button type="button" onClick={loadRecent}>Retry</button></p>}
   </div>;
 }
 
-function ExperienceSection({ title, state, onAdd, onRetry, empty, link }) {
+function ExperienceSection({ title, state, onAdd, onRetry, empty, link, hideWhenEmpty = false }) {
   const isEmpty = !state.loading && !state.error && state.products.length === 0;
+  if (hideWhenEmpty && isEmpty) return null;
   return <section className={`experience-section${isEmpty ? " experience-section--empty" : ""}`} aria-label={title}>
     <div className="experience-heading"><div><h2>{title}</h2></div>{link}</div>
     {state.loading && <div className="experience-skeletons" role="status" aria-label={`Loading ${title}`}><span /><span /><span /></div>}
     {!state.loading && state.error && <p className="state-error" role="alert">{state.error} <button type="button" onClick={onRetry}>Retry</button></p>}
     {!state.loading && !state.error && state.products.length > 0 && <ProductGrid products={state.products.slice(0, 6)} onAdd={onAdd} />}
-    {isEmpty && <p className="experience-empty-copy">{empty}</p>}
+    {isEmpty && empty && <p className="experience-empty-copy">{empty}</p>}
   </section>;
 }
 

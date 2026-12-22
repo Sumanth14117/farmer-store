@@ -34,7 +34,7 @@ function createSqliteSharedDatabase(db, config) {
   async function run(text, params = []) {
     if (db.ready) await db.ready;
     const result = await sqliteTools.run(db, text, params);
-    return { rowCount: result.changes || 0, lastId: result.lastID };
+    return { rowCount: result.changes || 0, lastId: result.lastID, lastID: result.lastID };
   }
   async function transaction(callback) {
     if (db.ready) await db.ready;
@@ -72,7 +72,8 @@ function createPostgresSharedDatabase(config, options = {}) {
   }
   async function run(text, params = []) {
     const result = await pool.query(text, params);
-    return { rowCount: result.rowCount || 0, lastId: result.rows && result.rows[0] ? result.rows[0].id : undefined };
+    const lastId = result.rows && result.rows[0] ? result.rows[0].id : undefined;
+    return { rowCount: result.rowCount || 0, lastId, lastID: lastId };
   }
   async function transaction(callback) {
     const client = await pool.connect();
@@ -90,7 +91,8 @@ function createPostgresSharedDatabase(config, options = {}) {
         },
         run: async (t, p = []) => {
           const r = await client.query(t, p);
-          return { rowCount: r.rowCount || 0, lastId: r.rows && r.rows[0] ? r.rows[0].id : undefined };
+          const lastId = r.rows && r.rows[0] ? r.rows[0].id : undefined;
+          return { rowCount: r.rowCount || 0, lastId, lastID: lastId };
         },
       };
       const value = await callback(tx);

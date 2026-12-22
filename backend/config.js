@@ -156,15 +156,37 @@ const databaseConfiguration = readDatabaseConfig(process.env);
 
 // Production safety validation (fail closed).
 if (isProduction) {
-  // DB_FILE must be an absolute path to a persistent location.
-  const dbFile = String(process.env.DB_FILE || "").trim();
-  if (!dbFile || dbFile === "undefined" || !path.isAbsolute(dbFile)) {
-    throw new Error("Startup blocked: DB_FILE must be an absolute path to a persistent database file in production.");
+  if (databaseConfiguration.client === "sqlite") {
+    // DB_FILE must be an absolute path to a persistent location.
+    const dbFile = String(process.env.DB_FILE || "").trim();
+    if (!dbFile || dbFile === "undefined" || !path.isAbsolute(dbFile)) {
+      throw new Error("Startup blocked: DB_FILE must be an absolute path to a persistent database file in production.");
+    }
   }
-  // UPLOAD_DIR must be an absolute path to persistent storage.
-  const uploadDir = String(process.env.UPLOAD_DIR || "").trim();
-  if (!uploadDir || uploadDir === "undefined" || !path.isAbsolute(uploadDir)) {
-    throw new Error("Startup blocked: UPLOAD_DIR must be an absolute path to persistent storage in production.");
+  // Local storage requires an absolute path to persistent storage. Remote
+  // providers must be explicitly configured with validated credentials; never
+  // fall back to local disk in production.
+  const storageProvider = String(process.env.STORAGE_PROVIDER || "local").trim().toLowerCase();
+  if (storageProvider === "local") {
+    const uploadDir = String(process.env.STORAGE_LOCAL_ROOT || process.env.UPLOAD_DIR || "").trim();
+    if (!uploadDir || uploadDir === "undefined" || !path.isAbsolute(uploadDir)) {
+      throw new Error("Startup blocked: UPLOAD_DIR must be an absolute path to persistent storage in production.");
+    }
+  } else if (storageProvider === "s3" || storageProvider === "supabase") {
+    const { readS3Configuration } = require("./storageAdapter");
+    const s3 = readS3Configuration(process.env, storageProvider);
+    if (!s3.endpoint || !s3.accessKeyId || !s3.secretAccessKey) {
+      throw new Error("Startup blocked: S3-compatible storage requires STORAGE_BUCKET, STORAGE_S3_ENDPOINT, STORAGE_S3_ACCESS_KEY_ID and STORAGE_S3_SECRET_ACCESS_KEY in production.");
+    }
+    let endpointUrl;
+    try { endpointUrl = new URL(s3.endpoint); } catch {
+      throw new Error("Startup blocked: STORAGE_S3_ENDPOINT must be a valid HTTPS URL in production.");
+    }
+    if (endpointUrl.protocol !== "https:") {
+      throw new Error("Startup blocked: STORAGE_S3_ENDPOINT must use HTTPS in production.");
+    }
+  } else {
+    throw new Error("Startup blocked: STORAGE_PROVIDER must be local, s3 or supabase.");
   }
   // TRUST_PROXY must be explicitly configured (even 0) so the operator decides.
   const _trustProxyRaw = String(process.env.TRUST_PROXY || "").trim();

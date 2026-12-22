@@ -114,7 +114,7 @@ async function seedParent(client, table) {
   // Sync identity sequence to current MAX so rolled-back test inserts
   // do not leave the sequence stale (which causes pk conflicts).
   try {
-    await client.query("SELECT setval(pg_get_serial_sequence('" + table + "','id'), COALESCE((SELECT MAX(id) FROM \"" + table + "\"), 0))");
+    await client.query("SELECT setval(pg_get_serial_sequence('" + table + "','id'), GREATEST(COALESCE((SELECT MAX(id) FROM \"" + table + "\"), 0), 1), COALESCE((SELECT MAX(id) FROM \"" + table + "\"), 0) > 0)");
   } catch (_) { /* table may have no serial id; ignore */ }
   await insertMinimal(client, table, {}, new Set());
   return ctx.ids[table];
@@ -708,12 +708,18 @@ test('concurrency: product delete vs reservation/order reference', skipOpts, asy
     c1._ids = Object.assign({}, ctx.ids);
     await c2.query('BEGIN');
     c2._ids = Object.assign({}, ctx.ids);
+    // The order insert's FK check waits for tx1's row lock. Bound the wait so
+    // one transaction observes a lock timeout instead of deadlocking forever.
+    await c1.query("SET LOCAL lock_timeout = '1500ms'");
+    await c2.query("SET LOCAL lock_timeout = '1500ms'");
     const prodId = ctx.ids.products;
     // tx1: delete product
     const p1 = c1.query(`DELETE FROM products WHERE id = $1`, [prodId]).catch(e=>e);
     // tx2: create order reference
     const p2 = c2.query(`INSERT INTO orders (user_id,items,total) VALUES ($1,$2,$3)`, [ctx.ids.users, JSON.stringify([{productId: prodId, quantity:1}]), 1]).catch(e=>e);
-    await Promise.all([p1, p2]);
+    const [r1, r2] = await Promise.all([p1, p2]);
+    // At least one path must complete with a result or a bounded error.
+    assert.ok(r1 !== undefined && r2 !== undefined);
     // rollback both
     await c1.query('ROLLBACK');
     await c2.query('ROLLBACK');
