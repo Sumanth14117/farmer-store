@@ -231,15 +231,20 @@ test("marketplace initializes from URL, uses server filters, pagination metadata
   await waitFor(() => container.textContent.includes("Server Product 13"), "page 2 results did not render");
   assert.match(container.textContent, /Showing 13–14 of 30 available products/);
   assert.match(container.querySelector(".farmer-pagination").textContent, /Page 2 of 3 · 30 products/);
-  const buttons = [...container.querySelectorAll(".farmer-pagination button")];
-  assert.equal(buttons[0].disabled, false);
-  assert.equal(buttons[1].disabled, false);
+  const paginationElement = () => container.querySelector(".farmer-pagination");
+  const pageButtons = () => [...paginationElement().querySelectorAll(".pagination-page")];
+  const navButton = label => [...paginationElement().querySelectorAll("button")].find(button => button.textContent.trim() === label);
+  assert.deepEqual(pageButtons().map(button => button.textContent.trim()), ["1", "2", "3"], "numbered pagination renders every page for three pages");
+  assert.equal(pageButtons().find(button => button.getAttribute("aria-current") === "page").textContent.trim(), "2");
+  assert.equal(navButton("Previous").disabled, false);
+  assert.equal(navButton("Next").disabled, false);
 
-  await act(async () => { buttons[1].dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true })); });
+  await act(async () => { navButton("Next").dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true })); });
   await waitFor(() => probe.location.search.includes("page=3"), "next page updated the URL");
   await waitFor(() => container.textContent.includes("Server Product 25"), "page 3 results did not render");
-  assert.match(container.querySelector(".farmer-pagination").textContent, /Page 3 of 3 · 30 products/);
-  assert.equal([...container.querySelectorAll(".farmer-pagination button")][1].disabled, true, "next is disabled on the last page");
+  assert.match(paginationElement().textContent, /Page 3 of 3 · 30 products/);
+  assert.equal(pageButtons().find(button => button.getAttribute("aria-current") === "page").textContent.trim(), "3");
+  assert.equal(navButton("Next").disabled, true, "next is disabled on the last page");
 
   const categorySelect = container.querySelector(".market-toolbar select");
   await setSelect(dom, act, categorySelect, "2");
