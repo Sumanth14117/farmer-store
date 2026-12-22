@@ -177,6 +177,48 @@ export default function FarmerStore({ cart, setCart }) {
     navigateTo(buildMarketplaceSearch(next, 1));
   }
 
+  function removeFilter(name, attributeKey) {
+    let next;
+    if (name === "attribute") {
+      const nextAttributes = { ...(appliedFilters.attributes || {}) };
+      delete nextAttributes[attributeKey];
+      next = { ...appliedFilters, attributes: nextAttributes };
+    } else if (name === "category") {
+      next = { ...appliedFilters, category: "", attributes: {} };
+    } else {
+      next = { ...appliedFilters, [name]: "" };
+    }
+    setFilters(next);
+    navigateTo(buildMarketplaceSearch(next, 1));
+  }
+
+  const activeFilterChips = [];
+  if (appliedFilters.q) activeFilterChips.push({ key: "q", label: `Search: "${appliedFilters.q}"`, onRemove: () => removeFilter("q") });
+  if (appliedFilters.category) {
+    const cat = categories.find(item => String(item.id) === String(appliedFilters.category));
+    activeFilterChips.push({ key: "category", label: `Category: ${cat?.name || appliedFilters.category}`, onRemove: () => removeFilter("category") });
+  }
+  if (appliedFilters.minPrice !== "") activeFilterChips.push({ key: "minPrice", label: `Min: ₹${appliedFilters.minPrice}`, onRemove: () => removeFilter("minPrice") });
+  if (appliedFilters.maxPrice !== "") activeFilterChips.push({ key: "maxPrice", label: `Max: ₹${appliedFilters.maxPrice}`, onRemove: () => removeFilter("maxPrice") });
+  if (appliedFilters.availability === "available") activeFilterChips.push({ key: "availability", label: "Available only", onRemove: () => removeFilter("availability") });
+  if (appliedFilters.farmer) activeFilterChips.push({ key: "farmer", label: `Farmer: ${appliedFilters.farmer}`, onRemove: () => removeFilter("farmer") });
+  Object.entries(appliedFilters.attributes || {}).forEach(([key, value]) => {
+    const text = Array.isArray(value) ? value.join(", ") : String(value);
+    if (text) activeFilterChips.push({ key: `attr:${key}`, label: `${key}: ${text}`, onRemove: () => removeFilter("attribute", key) });
+  });
+
+  function pageNumbers(current, totalCount) {
+    if (totalCount <= 7) return Array.from({ length: totalCount }, (_, i) => i + 1);
+    const items = [1];
+    const start = Math.max(2, current - 1);
+    const end = Math.min(totalCount - 1, current + 1);
+    if (start > 2) items.push("ellipsis-start");
+    for (let i = start; i <= end; i += 1) items.push(i);
+    if (end < totalCount - 1) items.push("ellipsis-end");
+    items.push(totalCount);
+    return items;
+  }
+
   function goToPage(nextPage) {
     navigateTo(buildMarketplaceSearch(appliedFilters, nextPage));
   }
@@ -217,8 +259,8 @@ export default function FarmerStore({ cart, setCart }) {
     <div className="store-heading">
       <div>
         <p className="eyebrow">From Our Farms, Fresh to You.</p>
-        <h1>Farmer marketplace</h1>
-        <p>Search fresh, available produce from verified growers or browse by category.</p>
+        <h1>Fresh From Farms, Straight to Your Home.</h1>
+        <p>Shop fresh products directly from local farmers with transparent prices and convenient delivery options, backed by clear product and grower information.</p>
       </div>
       <div className="store-shortcuts">
         <Link className="button-link" to="/cart">View cart ({cartCount})</Link>
@@ -254,8 +296,23 @@ export default function FarmerStore({ cart, setCart }) {
         <h2>{hasAppliedFilters ? "Matching products" : "Fresh listings"}</h2>
         <p className="market-result-count" aria-live="polite">{resultText}</p>
       </div>
-      {hasAppliedFilters && <button type="button" className="text-button" onClick={clearFilters}>Clear filters</button>}
+      {hasAppliedFilters && <button type="button" className="text-button" onClick={clearFilters}>Clear all filters</button>}
     </div>
+    {activeFilterChips.length > 0 && (
+      <div className="active-filter-chips" role="group" aria-label="Active filters">
+        {activeFilterChips.map(chip => (
+          <button
+            key={chip.key}
+            type="button"
+            className="active-filter-chip"
+            aria-label={`Remove filter ${chip.label}`}
+            onClick={chip.onRemove}>
+            <span>{chip.label}</span>
+            <span aria-hidden="true">×</span>
+          </button>
+        ))}
+      </div>
+    )}
     {noticeText && <p className="marketplace-notice" role="status">{noticeText}</p>}
     {showingLoading && <><div className="product-grid product-grid-skeleton" aria-hidden="true">{Array.from({ length: 8 }, (_, index) => <div className="product-skeleton" key={index}><span className="product-skeleton-image" /><span className="product-skeleton-line" /><span className="product-skeleton-line product-skeleton-line-short" /><span className="product-skeleton-line product-skeleton-line-price" /></div>)}</div><p className="sr-only" role="status">{activeResult ? "Updating products…" : "Loading products…"}</p></>}
     {!showingLoading && error && <p className="state-error" role="alert">{error} <button type="button" onClick={retry}>Retry</button></p>}
@@ -268,8 +325,25 @@ export default function FarmerStore({ cart, setCart }) {
       <div className="product-grid">{currentProducts.map(product => <ProductCard key={product.id} product={product} onAdd={addToCart} showAttribution />)}</div>
       {totalPages > 1 && <nav className="farmer-pagination" aria-label="Marketplace product pages">
         <span aria-live="polite">Page {page} of {totalPages} · {total} product{total === 1 ? "" : "s"}</span>
-        <button className="secondary-button" type="button" disabled={page <= 1} onClick={() => goToPage(page - 1)}>Previous</button>
-        <button className="secondary-button" type="button" disabled={!hasNextPage || page >= totalPages} onClick={() => goToPage(page + 1)}>Next</button>
+        <div className="pagination-controls">
+          <button className="secondary-button" type="button" disabled={page <= 1} onClick={() => goToPage(page - 1)}>Previous</button>
+          {pageNumbers(page, totalPages).map(entry =>
+            typeof entry === "number" ? (
+              <button
+                key={entry}
+                type="button"
+                className={`pagination-page${entry === page ? " is-current" : ""}`}
+                aria-current={entry === page ? "page" : undefined}
+                aria-label={`Page ${entry}`}
+                onClick={() => goToPage(entry)}>
+                {entry}
+              </button>
+            ) : (
+              <span key={entry} className="pagination-ellipsis" aria-hidden="true">…</span>
+            )
+          )}
+          <button className="secondary-button" type="button" disabled={!hasNextPage || page >= totalPages} onClick={() => goToPage(page + 1)}>Next</button>
+        </div>
       </nav>}
     </>}
     <div className="store-discovery">

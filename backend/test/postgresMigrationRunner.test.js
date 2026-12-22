@@ -1,6 +1,8 @@
 "use strict";
 
 const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const os = require("node:os");
 const path = require("node:path");
 const { test } = require("node:test");
 
@@ -82,10 +84,10 @@ test("PostgreSQL migration runner applies pending migrations in order", async ()
     migrationsDir: MIGRATIONS_DIR,
   });
 
-  assert.equal(result.total, 6);
-  assert.equal(result.applied.length, 6);
+  assert.equal(result.total, 10);
+  assert.equal(result.applied.length, 10);
   assert.equal(result.alreadyApplied.length, 0);
-  assert.deepEqual(result.applied.map((item) => item.version), [1, 2, 3, 4, 5, 6]);
+  assert.deepEqual(result.applied.map((item) => item.version), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
   assert.equal(fake.connectCalls, 1);
 });
 
@@ -105,7 +107,7 @@ test("PostgreSQL migration runner reports already applied migrations", async () 
   });
 
   assert.equal(result.applied.length, 0);
-  assert.equal(result.alreadyApplied.length, 6);
+  assert.equal(result.alreadyApplied.length, 10);
 });
 
 test("PostgreSQL migration runner rejects checksum mismatches", async () => {
@@ -167,4 +169,94 @@ test("PostgreSQL migration runner reports lock acquisition failure", async () =>
   );
 
   assert.equal(fake.released, true);
+});
+
+test("PostgreSQL migration runner discovers migrations 0001-0010 in version order with valid SHA-256 checksums", () => {
+  const migrations = loadMigrations(DEFAULT_MIGRATIONS_DIR);
+  assert.equal(migrations.length, 10);
+  assert.deepEqual(
+    migrations.map((m) => m.version),
+    [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+  );
+  for (const migration of migrations) {
+    assert.match(migration.checksum, /^[a-f0-9]{64}$/);
+  }
+  assert.equal(migrations[8].name, "0009_sqlite_compatibility");
+  assert.equal(migrations[9].name, "0010_compat_function_security");
+});
+
+test("PostgreSQL migration runner detects modified migration file content via checksum", async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fs-pg-mig-tamper-"));
+  try {
+    const firstFile = path.join(tmpDir, "0001_init.sql");
+    fs.writeFileSync(firstFile, "CREATE TABLE t (id integer PRIMARY KEY);\n", "utf8");
+    const fake = createFakePool();
+
+    const firstRun = await runPostgresMigrations({ pool: fake.pool, migrationsDir: tmpDir });
+    assert.equal(firstRun.applied.length, 1);
+
+    // Repeat execution is safe and idempotent.
+    const secondRun = await runPostgresMigrations({ pool: fake.pool, migrationsDir: tmpDir });
+    assert.equal(secondRun.applied.length, 0);
+    assert.equal(secondRun.alreadyApplied.length, 1);
+
+    // Modify file content after recording checksum -> must fail.
+    fs.writeFileSync(firstFile, "CREATE TABLE t (id bigint PRIMARY KEY);\n", "utf8");
+    await assert.rejects(
+      () => runPostgresMigrations({ pool: fake.pool, migrationsDir: tmpDir }),
+      (error) => error.code === "MIGRATION_CHECKSUM_MISMATCH"
+    );
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("PostgreSQL migration runner upgrades existing 0009 database by applying only migration 0010", async () => {
+  const migrations = loadMigrations(MIGRATIONS_DIR);
+  const existing = migrations.slice(0, 9).map((m) => ({
+    version: m.version,
+    name: m.name,
+    checksum: m.checksum,
+  }));
+  const fake = createFakePool({ applied: existing });
+
+  const result = await runPostgresMigrations({
+    pool: fake.pool,
+    migrationsDir: MIGRATIONS_DIR,
+  });
+
+  assert.equal(result.total, 10);
+  assert.equal(result.alreadyApplied.length, 9);
+  assert.equal(result.applied.length, 1);
+  assert.equal(result.applied[0].version, 10);
+  assert.equal(result.applied[0].name, "0010_compat_function_security");
+});
+
+test("PostgreSQL migration runner rejects name mismatch and duplicate versions", async () => {
+  const migrations = loadMigrations(MIGRATIONS_DIR);
+  const fake = createFakePool({
+    applied: [
+      {
+        version: migrations[0].version,
+        name: "0001_renamed_migration",
+        checksum: migrations[0].checksum,
+      },
+    ],
+  });
+  await assert.rejects(
+    () => runPostgresMigrations({ pool: fake.pool, migrationsDir: MIGRATIONS_DIR }),
+    (error) => error.code === "MIGRATION_NAME_MISMATCH"
+  );
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fs-pg-mig-dup-"));
+  try {
+    fs.writeFileSync(path.join(tmpDir, "0001_a.sql"), "SELECT 1;\n", "utf8");
+    fs.writeFileSync(path.join(tmpDir, "0001_b.sql"), "SELECT 2;\n", "utf8");
+    assert.throws(
+      () => loadMigrations(tmpDir),
+      (error) => error.code === "MIGRATION_VERSION_DUPLICATE"
+    );
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
 });

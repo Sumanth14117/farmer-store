@@ -169,7 +169,7 @@ function createAuthRouter({ db, secret, auth, rateLimit, googleClient, enumerati
           return;
         }
         const autoVerified = securityMode.testSecurityBypass ? 1 : 0;
-        const insert = await run(db, "INSERT INTO users(name,email,password,password_hash,is_admin,role,status,email_verified,email_verified_at) VALUES(?,?,?, ?,0,'customer','active',?,?)", [name, email, hashed, hashed, autoVerified, autoVerified ? new Date().toISOString() : null]);
+        const insert = await run(db, "INSERT INTO users(name,email,password,password_hash,is_admin,role,status,email_verified,email_verified_at) VALUES(?,?,?, ?,?,'customer','active',?,?) RETURNING id", [name, email, hashed, hashed, false, autoVerified, autoVerified ? new Date().toISOString() : null]);
         const u = { id: insert.lastID, name, email, role: "customer", status: "active", created_at: new Date().toISOString(), password_hash: hashed, email_verified: autoVerified, mfa_enabled: 0 };
         // Isolated tests retain the legacy immediate session. Every real
         // deployment creates an unverified account and sends a single-use OTP.

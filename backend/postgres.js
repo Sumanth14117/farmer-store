@@ -2,17 +2,8 @@
 
 const { createHash } = require("node:crypto");
 const { readDatabaseConfig } = require("./databaseConfig");
+const { URL_SSL_PARAMETERS } = require("./postgresSsl");
 const { registerPostgresTypeParsers } = require("./databaseSerialization");
-
-const URL_SSL_PARAMETERS = Object.freeze([
-  "sslmode",
-  "ssl",
-  "sslcert",
-  "sslkey",
-  "sslrootcert",
-  "uselibpqcompat",
-  "sslnegotiation",
-]);
 
 let sharedPool = null;
 let sharedPoolFingerprint = null;

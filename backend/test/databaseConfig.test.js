@@ -14,7 +14,7 @@ const {
 
 const backendRoot = path.join(__dirname, "..");
 const TEST_SECRET = "fixture-database-password-not-a-real-secret";
-const VALID_URL = `postgresql://app_user:${TEST_SECRET}@db.example.invalid:5432/farmer_store?sslmode=require&options=-c%20search_path%3Dpublic`;
+const VALID_URL = `postgresql://app_user:${TEST_SECRET}@db.example.invalid:5432/farmer_store?options=-c%20search_path%3Dpublic`;
 const VALID_URL_WITHOUT_SSL_QUERY = `postgresql://app_user:${TEST_SECRET}@db.example.invalid:5432/farmer_store?options=-c%20search_path%3Dpublic`;
 
 function postgresEnv(overrides = {}) {
@@ -77,7 +77,7 @@ test("PostgreSQL selection validates the URL and applies conservative defaults",
 test("PostgreSQL selection accepts explicit pool values and postgres:// URLs", () => {
   const config = readDatabaseConfig({
     DATABASE_CLIENT: "postgres",
-    DATABASE_URL: `postgres://app_user:${TEST_SECRET}@localhost:5432/app?sslmode=verify-full`,
+    DATABASE_URL: `postgres://app_user:${TEST_SECRET}@localhost:5432/app`,
     DATABASE_POOL_MAX: String(POSTGRES_LIMITS.poolMax.min),
     DATABASE_CONNECTION_TIMEOUT_MS: "4500",
     DATABASE_IDLE_TIMEOUT_MS: "12000",
@@ -89,23 +89,21 @@ test("PostgreSQL selection accepts explicit pool values and postgres:// URLs", (
   assert.deepEqual(config.postgres.ssl, { rejectUnauthorized: true });
 });
 
-test("SSL can be disabled only through an explicit, consistent configuration", () => {
+test("SSL can be disabled only through an explicit DATABASE_SSL setting", () => {
   const disabled = readDatabaseConfig(postgresEnv({
     DATABASE_URL: VALID_URL_WITHOUT_SSL_QUERY,
     DATABASE_SSL: "disable",
   }));
   assert.equal(disabled.postgres.ssl, false);
 
-  const disabledFromUrl = readDatabaseConfig(postgresEnv({
-    DATABASE_URL: `${VALID_URL_WITHOUT_SSL_QUERY}&sslmode=disable&ssl=0`,
+  const disabledFalse = readDatabaseConfig(postgresEnv({
+    DATABASE_URL: VALID_URL_WITHOUT_SSL_QUERY,
     DATABASE_SSL: "false",
   }));
-  assert.equal(disabledFromUrl.postgres.ssl, false);
-  assert.equal(disabledFromUrl.postgres.connectionString.includes("sslmode"), false);
-  assert.equal(disabledFromUrl.postgres.connectionString.includes("ssl="), false);
+  assert.equal(disabledFalse.postgres.ssl, false);
 
-  const enabledFromUrl = readDatabaseConfig(postgresEnv({ DATABASE_SSL: "true" }));
-  assert.deepEqual(enabledFromUrl.postgres.ssl, { rejectUnauthorized: true });
+  const enabledTrue = readDatabaseConfig(postgresEnv({ DATABASE_SSL: "true" }));
+  assert.deepEqual(enabledTrue.postgres.ssl, { rejectUnauthorized: true });
 });
 
 test("PostgreSQL selection rejects invalid database clients", () => {
@@ -179,33 +177,37 @@ test("SSL configuration rejects insecure or ambiguous values", () => {
   }
 });
 
-test("DATABASE_URL SSL parameters cannot weaken or conflict with DATABASE_SSL", () => {
-  const invalidSslModes = ["no-verify", "prefer", "allow", "verify-ca", "unknown"];
-  for (const mode of invalidSslModes) {
+test("DATABASE_URL rejects all SSL query parameters consistently with POSTGRES_ADMIN_URL", () => {
+  const rejectedParams = [
+    "sslmode=require",
+    "sslmode=verify-full",
+    "sslmode=disable",
+    "sslmode=no-verify",
+    "sslmode=prefer",
+    "sslmode=allow",
+    "sslmode=verify-ca",
+    "ssl=true",
+    "ssl=false",
+    "ssl=1",
+    "ssl=0",
+    "ssl=no-verify",
+    "sslcert=%2Ftmp%2Fclient.crt",
+    "sslkey=%2Ftmp%2Fclient.key",
+    "sslrootcert=%2Ftmp%2Fca.crt",
+    "uselibpqcompat=true",
+    "sslnegotiation=direct",
+  ];
+  for (const param of rejectedParams) {
     assert.throws(
       () => readDatabaseConfig(postgresEnv({
-        DATABASE_URL: `${VALID_URL_WITHOUT_SSL_QUERY}&sslmode=${mode}`,
+        DATABASE_URL: `${VALID_URL_WITHOUT_SSL_QUERY}&${param}`,
       })),
-      (error) => error.code === "DATABASE_SSL_CONFIG_INVALID" && !error.message.includes(TEST_SECRET)
-    );
-  }
-
-  const conflicts = [
-    postgresEnv({ DATABASE_URL: `${VALID_URL_WITHOUT_SSL_QUERY}&sslmode=disable` }),
-    postgresEnv({ DATABASE_SSL: "disable" }),
-    postgresEnv({ DATABASE_URL: `${VALID_URL_WITHOUT_SSL_QUERY}&sslmode=disable&ssl=true`, DATABASE_SSL: "disable" }),
-    postgresEnv({ DATABASE_URL: `${VALID_URL_WITHOUT_SSL_QUERY}&ssl=no-verify` }),
-    postgresEnv({ DATABASE_URL: `${VALID_URL_WITHOUT_SSL_QUERY}&sslcert=%2Ftmp%2Fclient.crt`, DATABASE_SSL: "disable" }),
-    postgresEnv({ DATABASE_URL: `${VALID_URL_WITHOUT_SSL_QUERY}&uselibpqcompat=true`, DATABASE_SSL: "disable" }),
-  ];
-  for (const env of conflicts) {
-    assert.throws(
-      () => readDatabaseConfig(env),
       (error) => {
-        assert.ok(["DATABASE_SSL_CONFIG_CONFLICT", "DATABASE_SSL_CONFIG_INVALID"].includes(error.code));
+        assert.equal(error.code, "DATABASE_SSL_CONFIG_INVALID");
         assertNoFixtureSecret(error);
         return true;
-      }
+      },
+      `Expected ${param} to be rejected`
     );
   }
 });

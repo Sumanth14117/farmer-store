@@ -13,7 +13,7 @@ const {
 } = require("../postgres");
 
 const TEST_SECRET = "fixture-postgres-password-not-a-real-secret";
-const DATABASE_URL = `postgresql://app_user:${TEST_SECRET}@db.example.invalid:5432/farmer_store?sslmode=require`;
+const DATABASE_URL = `postgresql://app_user:${TEST_SECRET}@db.example.invalid:5432/farmer_store`;
 
 function makeEnv(overrides = {}) {
   return {

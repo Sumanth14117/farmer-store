@@ -52,10 +52,20 @@ COPY --chown=node:node index.js config.js db.js sqlite.js middleware.js \
     enumerationTiming.js farmerAnalytics.js instanceLock.js ipPrivacy.js mfaService.js notificationQueue.js \
     orderLifecycle.js orderTrackingRoutes.js orderTrackingService.js otpEmail.js otpService.js passwordRecovery.js \
     passwordResetHashLimiter.js passwordService.js pushEndpoint.js pushPolicy.js pushRoutes.js pushService.js \
-    pushTransport.js reauthCleanup.js securityEvents.js securityMode.js securityRateLimit.js units.js ./
+    pushTransport.js reauthCleanup.js securityEvents.js securityMode.js securityRateLimit.js units.js \
+    databaseConfig.js databaseHandle.js databaseSerialization.js deliveryExceptionService.js etaTransparency.js \
+    orderAddressCrypto.js postgres.js postgresSsl.js productContentVersion.js productDiscoveryQuery.js sharedDatabase.js \
+    sqliteToPostgres.js storageAdapter.js logger.js ./
+
+COPY --chown=node:node repositories/adminAuditRepository.js repositories/adminCategoryRepository.js \
+    repositories/adminOrderOversightRepository.js repositories/adminProductRepository.js \
+    repositories/couponRepository.js repositories/farmerApplicationRepository.js \
+    repositories/featuredProductsRepository.js repositories/notificationRepository.js \
+    repositories/notificationRetryRepository.js repositories/productAvailabilityRepository.js \
+    repositories/pushSubscriptionRepository.js ./repositories/
 
 # JavaScript modules and package.json do not need execute bits; COPY preserves a 0755 mode.
-RUN chmod 0644 /app/*.js /app/package.json
+RUN chmod 0644 /app/*.js /app/repositories/*.js /app/package.json
 
 USER node
 

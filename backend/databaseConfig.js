@@ -1,6 +1,11 @@
 "use strict";
 
 const path = require("node:path");
+const {
+  URL_SSL_PARAMETERS,
+  parsePostgresSslMode,
+  validatePostgresConnectionUrl,
+} = require("./postgresSsl");
 
 const DEFAULT_DATABASE_CLIENT = "sqlite";
 const SUPPORTED_DATABASE_CLIENTS = Object.freeze(["sqlite", "postgres"]);
@@ -18,22 +23,6 @@ const POSTGRES_LIMITS = Object.freeze({
   connectionTimeoutMs: Object.freeze({ min: 100, max: 120000 }),
   idleTimeoutMs: Object.freeze({ min: 1000, max: 600000 }),
 });
-const URL_SSL_PARAMETERS = Object.freeze([
-  "sslmode",
-  "ssl",
-  "sslcert",
-  "sslkey",
-  "sslrootcert",
-  "uselibpqcompat",
-  "sslnegotiation",
-]);
-const UNSUPPORTED_URL_SSL_PARAMETERS = Object.freeze([
-  "sslcert",
-  "sslkey",
-  "sslrootcert",
-  "uselibpqcompat",
-  "sslnegotiation",
-]);
 
 function databaseConfigError(code, message) {
   const error = new Error(message);
@@ -62,111 +51,22 @@ function parseBoundedInteger(env, name, fallback, min, max) {
 }
 
 function parseSslEnabled(raw) {
-  if (raw === undefined || raw === null || String(raw).trim() === "") return true;
-  const value = String(raw).trim().toLowerCase();
-  if (value === "verify-full" || value === "true") return true;
-  if (value === "disable" || value === "false") return false;
-  throw databaseConfigError(
-    "DATABASE_SSL_INVALID",
-    "DATABASE_SSL must be verify-full, true, disable, or false."
-  );
+  return parsePostgresSslMode(raw, {
+    envName: "DATABASE_SSL",
+    invalidCode: "DATABASE_SSL_INVALID",
+    insecureCode: "DATABASE_SSL_INVALID",
+  }).enabled;
 }
 
-function assertNoUnsupportedUrlSslParameters(parsed) {
-  if (UNSUPPORTED_URL_SSL_PARAMETERS.some((name) => parsed.searchParams.has(name))) {
-    throw databaseConfigError(
-      "DATABASE_SSL_CONFIG_INVALID",
-      "DATABASE_URL contains unsupported SSL parameters; configure verified TLS with DATABASE_SSL."
-    );
-  }
-}
-
-function parsePostgresUrl(raw, sslEnabled) {
-  if (typeof raw !== "string" || raw.trim() === "") {
-    throw databaseConfigError(
-      "DATABASE_URL_REQUIRED",
-      "DATABASE_URL is required when DATABASE_CLIENT=postgres."
-    );
-  }
-
-  let parsed;
-  try {
-    parsed = new URL(raw.trim());
-  } catch {
-    // Never include the rejected value: it can contain credentials.
-    throw databaseConfigError(
-      "DATABASE_URL_INVALID",
-      "DATABASE_URL must be a valid postgres:// or postgresql:// URL."
-    );
-  }
-  if (parsed.protocol !== "postgres:" && parsed.protocol !== "postgresql:") {
-    throw databaseConfigError(
-      "DATABASE_URL_INVALID",
-      "DATABASE_URL must be a valid postgres:// or postgresql:// URL."
-    );
-  }
-  if (!parsed.hostname) {
-    throw databaseConfigError(
-      "DATABASE_URL_INVALID",
-      "DATABASE_URL must include a PostgreSQL host."
-    );
-  }
-
-  assertNoUnsupportedUrlSslParameters(parsed);
-
-  let urlSslEnabled = null;
-  for (const rawMode of parsed.searchParams.getAll("sslmode")) {
-    const mode = rawMode.trim().toLowerCase();
-    let modeSsl;
-    if (mode === "require" || mode === "verify-full") modeSsl = true;
-    else if (mode === "disable") modeSsl = false;
-    else {
-      throw databaseConfigError(
-        "DATABASE_SSL_CONFIG_INVALID",
-        "DATABASE_URL sslmode must be require, verify-full, or disable."
-      );
-    }
-    if (urlSslEnabled !== null && urlSslEnabled !== modeSsl) {
-      throw databaseConfigError(
-        "DATABASE_SSL_CONFIG_CONFLICT",
-        "DATABASE_URL contains conflicting SSL settings."
-      );
-    }
-    urlSslEnabled = modeSsl;
-  }
-
-  for (const rawFlag of parsed.searchParams.getAll("ssl")) {
-    const flag = rawFlag.trim().toLowerCase();
-    let flagSsl;
-    if (flag === "true" || flag === "1") flagSsl = true;
-    else if (flag === "false" || flag === "0") flagSsl = false;
-    else {
-      throw databaseConfigError(
-        "DATABASE_SSL_CONFIG_INVALID",
-        "DATABASE_URL ssl must be true, false, 1, or 0."
-      );
-    }
-    if (urlSslEnabled !== null && urlSslEnabled !== flagSsl) {
-      throw databaseConfigError(
-        "DATABASE_SSL_CONFIG_CONFLICT",
-        "DATABASE_URL contains conflicting SSL settings."
-      );
-    }
-    urlSslEnabled = flagSsl;
-  }
-
-  if (urlSslEnabled !== null && urlSslEnabled !== sslEnabled) {
-    throw databaseConfigError(
-      "DATABASE_SSL_CONFIG_CONFLICT",
-      "DATABASE_URL SSL settings conflict with DATABASE_SSL."
-    );
-  }
-
-  // pg's connection-string parser lets URL SSL parameters override an explicit
-  // ssl option. Remove them only after validation so callers cannot disable
-  // certificate verification through the URL.
-  for (const name of URL_SSL_PARAMETERS) parsed.searchParams.delete(name);
-  return parsed.toString();
+function parsePostgresUrl(raw) {
+  return validatePostgresConnectionUrl(raw, {
+    envName: "DATABASE_URL",
+    sslEnvName: "DATABASE_SSL",
+    requiredCode: "DATABASE_URL_REQUIRED",
+    requiredMessage: "DATABASE_URL is required when DATABASE_CLIENT=postgres.",
+    invalidCode: "DATABASE_URL_INVALID",
+    sslParamCode: "DATABASE_SSL_CONFIG_INVALID",
+  });
 }
 
 function readDatabaseConfig(env = process.env) {

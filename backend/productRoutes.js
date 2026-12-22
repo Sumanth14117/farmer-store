@@ -1,6 +1,5 @@
 const express = require("express");
 const { createWriteLimiter } = require("./writeLimits");
-const fs = require("node:fs/promises");
 const crypto = require("node:crypto");
 const { get, all, run, transaction } = require("./sqlite");
 const { requireRoles, requireAdmin } = require("./middleware");
@@ -228,7 +227,7 @@ function createProductRouter({ db, auth }) {
       pi.attribution_text AS primary_external_attribution_text,pi.attribution_url AS primary_external_attribution_url,
       pi.license_name AS primary_external_license_name,pi.license_url AS primary_external_license_url,
       CASE WHEN p.owner_user_id IS NULL THEN NULL ELSE COALESCE(NULLIF(a.farm_name,''),u.name) END AS farmer_name,a.public_id AS farmer_public_id,a.city_village AS farmer_city,a.district AS farmer_district,a.state AS farmer_state,u.is_demo AS farmer_is_demo,p.catalogue_product_id ${base} ORDER BY ${order} LIMIT ? OFFSET ?`, [...params,limit,offset]); const products=rows.map(makePublicProduct); return res.json(listingEnvelope({ products, total, limit, offset, filters: { ...appliedFilters, ...(Object.keys(appliedAttributes).length ? { attributes: appliedAttributes } : {}) }, sort })); }
-    catch { return res.status(500).json({ error: "Unable to load products" }); }
+    catch (error) { return res.status(500).json({ error: "Unable to load products" }); }
   });
   router.get("/:id/related", async (req,res)=>{
     const parsedId=parsePositiveId(req.params.id,"product ID");
@@ -439,9 +438,15 @@ function createProductRouter({ db, auth }) {
       if (outcome.notFound) return res.status(404).json({ error: "Product not found" });
       for (const file of outcome.files) {
         try {
-          await images.removeImage(file.storage_key);
-        } catch {
-          console.error("Product image cleanup failed after database commit; startup orphan cleanup will retry.");
+          await images.removeImageIfUnreferenced(db, file.storage_key);
+        } catch (error) {
+          await images.recordStorageCleanupFailure(file.storage_key, error?.code || "cleanup_failed", "product_image_cleanup").catch(() => {});
+          console.error(JSON.stringify({
+            level: "error",
+            message: "Product image cleanup failed after database commit; reconciliation required",
+            storageKey: file.storage_key,
+            code: error?.code || "STORAGE_CLEANUP_FAILED",
+          }));
         }
       }
       if (outcome.archived) return res.json({ archived: true, message: "Product archived. Its moderation history and audit trail are preserved." });
@@ -497,7 +502,18 @@ function createProductRouter({ db, auth }) {
       });
       return res.status(201).json({image:{id:result.id,url:`/api/product-images/${file.key}`,mime_type:file.mimeType,file_size:file.size}});
     } catch(e) {
-      if(file)await fs.unlink(file.path).catch(()=>{});
+      if(file){
+        try { await images.removeImage(file.key); }
+        catch(error){
+          await images.recordStorageCleanupFailure(file.key, error?.code || "cleanup_failed", "rejected_upload_cleanup").catch(() => {});
+          console.error(JSON.stringify({
+            level: "error",
+            message: "Rejected image upload cleanup failed; reconciliation required",
+            storageKey: file.key,
+            code: error?.code || "STORAGE_CLEANUP_FAILED",
+          }));
+        }
+      }
       if(e.code==="TOO_LARGE")return res.status(413).json({error:"Image must be 5 MB or smaller"});
       if(e.code==="INVALID_IMAGE")return res.status(400).json({error:"Image could not be processed"});
       if(e.code==="PRODUCT_UNAVAILABLE")return res.status(404).json({error:"Product not found"});
@@ -530,7 +546,17 @@ function createProductRouter({ db, auth }) {
       });
       if(result===null)return res.status(404).json({error:"Product not found"});
       if(result===false)return res.status(404).json({error:"Image not found"});
-      await images.removeImage(result.storage_key);
+      try {
+        await images.removeImageIfUnreferenced(db, result.storage_key);
+      } catch (error) {
+        await images.recordStorageCleanupFailure(result.storage_key, error?.code || "cleanup_failed", "image_delete_cleanup").catch(() => {});
+        console.error(JSON.stringify({
+          level: "error",
+          message: "Image cleanup failed after database commit; reconciliation required",
+          storageKey: result.storage_key,
+          code: error?.code || "STORAGE_CLEANUP_FAILED",
+        }));
+      }
       return res.status(204).end();
     }catch{return res.status(500).json({error:"Unable to remove image"});}
   });

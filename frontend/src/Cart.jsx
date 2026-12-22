@@ -139,6 +139,7 @@ export default function Cart({ cart, setCart, notice = "", user = null, unverifi
         </div>
         <aside className="cart-summary">
           <h2>Order summary</h2>
+          <div className="summary-line"><span>Items</span><span>{cart.reduce((count, item) => count + (Number(item.qty) || 0), 0)}</span></div>
           <div className="summary-line"><span>Subtotal</span><span>₹{total.toFixed(2)}</span></div>
           <div className="summary-line summary-total"><span>Estimated total</span><strong>₹{total.toFixed(2)}</strong></div>
           <p className="cart-summary-note">Final prices and delivery costs are confirmed at checkout.</p>

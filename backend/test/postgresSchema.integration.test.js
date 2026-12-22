@@ -20,7 +20,7 @@ test(
 
     const { runPostgresMigrations } = require("../postgres/migrationRunner");
     const migrationResult = await runPostgresMigrations({ env, logger: console });
-    assert.equal(migrationResult.total, 6);
+    assert.equal(migrationResult.total, 10);
 
     const { runSchemaParity } = require("../postgres/schemaParity");
     const parity = await runSchemaParity({ env });
@@ -34,7 +34,7 @@ test(
     try {
       const client = await pool.connect();
       try {
-        await client.query("SELECT setval(pg_get_serial_sequence('users','id'), COALESCE((SELECT MAX(id) FROM users), 0))");
+        await client.query("SELECT setval(pg_get_serial_sequence('users','id'), GREATEST(COALESCE((SELECT MAX(id) FROM users), 0), 1), (SELECT COUNT(*) > 0 FROM users))");
         // Unique email per run keeps this probe idempotent across repeated runs.
         const probeEmail = `integration-${process.pid}-${Date.now()}@example.test`;
         const identity = await client.query(

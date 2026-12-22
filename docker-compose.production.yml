@@ -17,6 +17,25 @@ services:
       PORT: 4000
       DB_FILE: /data/db/db.sqlite
       UPLOAD_DIR: /data/uploads
+      # Selected database handle. SQLite remains the default; postgres requires
+      # DATABASE_URL for the least-privilege farmer_store_runtime role and verified TLS.
+      DATABASE_CLIENT: ${DATABASE_CLIENT:-sqlite}
+      DATABASE_URL: ${DATABASE_URL:-}
+      DATABASE_SSL: ${DATABASE_SSL:-verify-full}
+      DATABASE_POOL_MAX: ${DATABASE_POOL_MAX:-10}
+      DATABASE_CONNECTION_TIMEOUT_MS: ${DATABASE_CONNECTION_TIMEOUT_MS:-10000}
+      DATABASE_IDLE_TIMEOUT_MS: ${DATABASE_IDLE_TIMEOUT_MS:-30000}
+      # Product storage. local uses /data/uploads; s3/supabase require the
+      # @aws-sdk/client-s3 dependency and validated bucket/endpoint credentials.
+      STORAGE_PROVIDER: ${STORAGE_PROVIDER:-local}
+      STORAGE_LOCAL_ROOT: ${STORAGE_LOCAL_ROOT:-/data/uploads}
+      STORAGE_BUCKET: ${STORAGE_BUCKET:-}
+      STORAGE_S3_ENDPOINT: ${STORAGE_S3_ENDPOINT:-}
+      STORAGE_S3_REGION: ${STORAGE_S3_REGION:-us-east-1}
+      STORAGE_S3_ACCESS_KEY_ID: ${STORAGE_S3_ACCESS_KEY_ID:-}
+      STORAGE_S3_SECRET_ACCESS_KEY: ${STORAGE_S3_SECRET_ACCESS_KEY:-}
+      STORAGE_S3_FORCE_PATH_STYLE: ${STORAGE_S3_FORCE_PATH_STYLE:-true}
+      STORAGE_RECONCILE_JOURNAL: ${STORAGE_RECONCILE_JOURNAL:-}
       JWT_SECRET: ${JWT_SECRET:?JWT_SECRET must be set in the production env file}
       MFA_ENCRYPTION_KEY: ${MFA_ENCRYPTION_KEY:?MFA_ENCRYPTION_KEY must be set in the production env file}
       OAUTH_FLOW_ENCRYPTION_KEY: ${OAUTH_FLOW_ENCRYPTION_KEY:?OAUTH_FLOW_ENCRYPTION_KEY must be set in the production env file}
