@@ -165,6 +165,7 @@ export default function ProductDetail({ cart, setCart }) {
       <div className="pdp-info">
         <p className="eyebrow">{currentProduct.category || "Farm fresh"}</p>
         <h1>{currentProduct.name}</h1>
+        {currentProduct.is_demo && <p className="demo-listing-label"><span className="demo-farm-badge">DEMO</span> Catalogue listing — not a live farmer offer.</p>}
         <p className="pdp-summary">{currentProduct.description || "Freshly offered by a local grower."}</p>
         {currentProduct.farmer_name && <div className="pdp-farmer-card">
           <p><span>Grown by</span> {profileHref ? <Link to={profileHref}>{currentProduct.farmer_name}</Link> : <span>{currentProduct.farmer_name}</span>}{currentProduct.farmer_is_demo ? <span className="demo-farm-badge">Demo farm</span> : null}</p>

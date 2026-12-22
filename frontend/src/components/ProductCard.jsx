@@ -91,6 +91,7 @@ export default function ProductCard({ product, onAdd, showReviews = false, showA
     <div className="product-content">
       <p className="product-meta">
         <span>{product.category || "Farm fresh"}</span>
+        {product.is_demo && <span className="demo-farm-badge">DEMO</span>}
         <span className={`status-pill availability-pill availability-pill--${availability.state}`}>{availability.label}</span>
       </p>
       <h2 title={product.name}><Link className="product-title-link" to={`/products/${product.id}`}>{product.name}</Link></h2>

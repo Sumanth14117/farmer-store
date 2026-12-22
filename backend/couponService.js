@@ -63,7 +63,7 @@ async function loadCartProducts(db, items) {
     FROM products p
     LEFT JOIN users u ON u.id=p.owner_user_id
     LEFT JOIN farmer_applications a ON a.user_id=u.id
-    WHERE p.id IN (${marks}) AND ${PUBLIC_PRODUCT_PREDICATE}`, ids);
+    WHERE p.id IN (${marks}) AND ${PUBLIC_PRODUCT_PREDICATE} AND p.is_demo = FALSE`, ids);
   const byId = new Map(rows.map((row) => [Number(row.id), row]));
   if (byId.size !== ids.length) throw Object.assign(new Error("One or more products are unavailable"), { reason: "unavailable" });
   for (const item of items) {

@@ -12674,6 +12674,19 @@
           "timestamp": false
         },
         {
+          "name": "is_demo",
+          "sourceType": "INTEGER",
+          "pgType": "BOOLEAN",
+          "mapping": "boolean",
+          "identity": false,
+          "nullableSource": false,
+          "nullableTarget": true,
+          "defaultPg": "FALSE",
+          "boolean": true,
+          "jsonb": false,
+          "timestamp": false
+        },
+        {
           "name": "approval_status",
           "sourceType": "TEXT",
           "pgType": "TEXT",
@@ -13034,7 +13047,8 @@
         "idx_products_archived",
         "idx_products_owner",
         "idx_products_public",
-        "idx_products_name"
+        "idx_products_name",
+        "idx_products_is_demo"
       ]
     },
     {
@@ -17545,6 +17559,22 @@
       "partial": false,
       "functional": false,
       "sql": "CREATE UNIQUE INDEX ..."
+    },
+    {
+      "name": "idx_products_is_demo",
+      "table": "products",
+      "unique": false,
+      "keysSource": "is_demo, approval_status, available",
+      "keysPg": [
+        "is_demo",
+        "approval_status",
+        "available"
+      ],
+      "predicateSource": null,
+      "predicatePg": null,
+      "partial": false,
+      "functional": false,
+      "sql": "CREATE INDEX \"idx_products_is_demo\" ON \"products\" USING btree (is_demo, approval_status, available);"
     }
   ],
   "triggers": {

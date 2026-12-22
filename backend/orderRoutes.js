@@ -298,7 +298,7 @@ function createOrderRouter({ db, auth, reservationTtlMs, now = () => new Date() 
           }
         }
         const marks = items.map(() => "?").join(",");
-        const rows = await all(db, `SELECT p.id,p.name,p.price,p.price_minor,p.owner_user_id,p.category_id,p.quantity,p.reserved_quantity,p.available,p.auto_sold_out,p.approval_status,p.archived_at,u.role AS owner_role,u.status AS owner_status,a.status AS farmer_status FROM products p LEFT JOIN users u ON u.id=p.owner_user_id LEFT JOIN farmer_applications a ON a.user_id=u.id WHERE p.id IN (${marks}) AND ${PUBLIC_PRODUCT_PREDICATE}`, items.map((item) => item.productId));
+        const rows = await all(db, `SELECT p.id,p.name,p.price,p.price_minor,p.owner_user_id,p.category_id,p.quantity,p.reserved_quantity,p.available,p.auto_sold_out,p.approval_status,p.archived_at,u.role AS owner_role,u.status AS owner_status,a.status AS farmer_status FROM products p LEFT JOIN users u ON u.id=p.owner_user_id LEFT JOIN farmer_applications a ON a.user_id=u.id WHERE p.id IN (${marks}) AND ${PUBLIC_PRODUCT_PREDICATE} AND p.is_demo = FALSE`, items.map((item) => item.productId));
         const byId = new Map(rows.map((row) => [Number(row.id), row]));
         if (byId.size !== items.length) throw Object.assign(new Error("unavailable"), { status: 400, publicMessage: "One or more products are unavailable" });
         for (const { productId, quantity } of items) {

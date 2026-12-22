@@ -20,7 +20,7 @@ test(
 
     const { runPostgresMigrations } = require("../postgres/migrationRunner");
     const migrationResult = await runPostgresMigrations({ env, logger: console });
-    assert.equal(migrationResult.total, 10);
+    assert.equal(migrationResult.total, 12);
 
     const { runSchemaParity } = require("../postgres/schemaParity");
     const parity = await runSchemaParity({ env });

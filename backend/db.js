@@ -2637,6 +2637,15 @@ async function migrateDatabase(db) {
       await run(db, "INSERT INTO schema_migrations(version,name) VALUES(46,'product-discovery-listing-indexes')");
     }
 
+    if (!versions.has(47)) {
+      const productColumns = new Set((await all(db, "PRAGMA table_info(products)")).map((row) => row.name));
+      if (!productColumns.has("is_demo")) {
+        await run(db, "ALTER TABLE products ADD COLUMN is_demo INTEGER NOT NULL DEFAULT 0 CHECK (is_demo IN (0,1))");
+      }
+      await run(db, "CREATE INDEX IF NOT EXISTS idx_products_is_demo ON products(is_demo,approval_status,available)");
+      await run(db, "INSERT INTO schema_migrations(version,name) VALUES(47,'product-demo-listing-flag')");
+    }
+
     await run(db, "COMMIT");
   } catch (error) {
     await run(db, "ROLLBACK").catch(() => {});

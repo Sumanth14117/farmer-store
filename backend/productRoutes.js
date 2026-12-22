@@ -55,6 +55,7 @@ function makeProduct(row) {
     farmer_public_id: row.farmer_public_id || null,
     farmer_location: [row.farmer_city, row.farmer_district, row.farmer_state].filter(Boolean).join(", "),
     farmer_is_demo: Boolean(row.farmer_is_demo),
+    is_demo: Boolean(row.is_demo),
     attributes: parseJson(row.attributes_json || "{}", {}), primary_image: primaryImage };
 }
 function makePublicProduct(row) {
@@ -226,7 +227,7 @@ function createProductRouter({ db, auth }) {
       pi.image_url AS primary_external_image_url,pi.provider AS primary_external_provider,pi.source_url AS primary_external_source_url,pi.creator AS primary_external_creator,
       pi.attribution_text AS primary_external_attribution_text,pi.attribution_url AS primary_external_attribution_url,
       pi.license_name AS primary_external_license_name,pi.license_url AS primary_external_license_url,
-      CASE WHEN p.owner_user_id IS NULL THEN NULL ELSE COALESCE(NULLIF(a.farm_name,''),u.name) END AS farmer_name,a.public_id AS farmer_public_id,a.city_village AS farmer_city,a.district AS farmer_district,a.state AS farmer_state,u.is_demo AS farmer_is_demo,p.catalogue_product_id ${base} ORDER BY ${order} LIMIT ? OFFSET ?`, [...params,limit,offset]); const products=rows.map(makePublicProduct); return res.json(listingEnvelope({ products, total, limit, offset, filters: { ...appliedFilters, ...(Object.keys(appliedAttributes).length ? { attributes: appliedAttributes } : {}) }, sort })); }
+      CASE WHEN p.owner_user_id IS NULL THEN NULL ELSE COALESCE(NULLIF(a.farm_name,''),u.name) END AS farmer_name,a.public_id AS farmer_public_id,a.city_village AS farmer_city,a.district AS farmer_district,a.state AS farmer_state,u.is_demo AS farmer_is_demo,p.catalogue_product_id,p.is_demo ${base} ORDER BY ${order} LIMIT ? OFFSET ?`, [...params,limit,offset]); const products=rows.map(makePublicProduct); return res.json(listingEnvelope({ products, total, limit, offset, filters: { ...appliedFilters, ...(Object.keys(appliedAttributes).length ? { attributes: appliedAttributes } : {}) }, sort })); }
     catch (error) { return res.status(500).json({ error: "Unable to load products" }); }
   });
   router.get("/:id/related", async (req,res)=>{
@@ -248,7 +249,7 @@ function createProductRouter({ db, auth }) {
         pi.image_url AS primary_external_image_url,pi.provider AS primary_external_provider,pi.source_url AS primary_external_source_url,pi.creator AS primary_external_creator,
         pi.attribution_text AS primary_external_attribution_text,pi.attribution_url AS primary_external_attribution_url,
         pi.license_name AS primary_external_license_name,pi.license_url AS primary_external_license_url,
-        CASE WHEN p.owner_user_id IS NULL THEN NULL ELSE COALESCE(NULLIF(a.farm_name,''),u.name) END AS farmer_name,a.public_id AS farmer_public_id,a.city_village AS farmer_city,a.district AS farmer_district,a.state AS farmer_state,u.is_demo AS farmer_is_demo,p.catalogue_product_id
+        CASE WHEN p.owner_user_id IS NULL THEN NULL ELSE COALESCE(NULLIF(a.farm_name,''),u.name) END AS farmer_name,a.public_id AS farmer_public_id,a.city_village AS farmer_city,a.district AS farmer_district,a.state AS farmer_state,u.is_demo AS farmer_is_demo,p.catalogue_product_id,p.is_demo
         FROM products p LEFT JOIN product_categories c ON c.id=p.category_id LEFT JOIN users u ON u.id=p.owner_user_id LEFT JOIN farmer_applications a ON a.user_id=u.id LEFT JOIN product_images im ON im.id=p.primary_image_id AND im.product_id=p.id AND ${publicProductImagePredicate("im")} LEFT JOIN demo_image_attributions dia ON dia.product_image_id=im.id AND dia.product_id=im.product_id LEFT JOIN provider_images pi ON pi.id=p.primary_external_image_id AND pi.product_id=p.id
         WHERE ${PUBLIC_PRODUCT_PREDICATE} AND p.id<>? AND p.category_id IN (
           WITH RECURSIVE related_categories(id) AS (

@@ -252,6 +252,7 @@ function makeOffer(row) {
     farmer_name: row.farmer_name || null,
     farmer_location: [row.farmer_city, row.farmer_district, row.farmer_state].filter(Boolean).join(", "),
     farmer_is_demo: Boolean(row.farmer_is_demo),
+    is_demo: Boolean(row.is_demo),
     catalogue_product_id: row.catalogue_product_id ?? null,
     offer_id: row.id,
     // Opaque public farm identifier so an offer can link to the farm profile without exposing
@@ -683,7 +684,7 @@ function createMarketplaceRouter({ db }) {
     // Each aggregate is selected once; rounding stays a display rule in the UI.
     const rows = await all(db, `SELECT p.id,p.name,p.price_minor,p.price,p.unit,p.quantity,p.available,p.category_id,p.catalogue_product_id,c.name AS category_name,
       p.owner_user_id,a.public_id AS farmer_public_id,a.city_village AS farmer_city,a.district AS farmer_district,a.state AS farmer_state,
-      u.is_demo AS farmer_is_demo,COALESCE(NULLIF(a.farm_name,''),u.name) AS farmer_name,im.storage_key AS primary_storage_key,
+      u.is_demo AS farmer_is_demo,p.is_demo,COALESCE(NULLIF(a.farm_name,''),u.name) AS farmer_name,im.storage_key AS primary_storage_key,
       CASE WHEN a.public_id IS NOT NULL AND ${PUBLIC_FARMER_WHERE} THEN 1 ELSE 0 END AS farmer_profile_available,
       dp.delivery_enabled,dp.pickup_enabled,dp.preparation_min_minutes,dp.preparation_max_minutes,
       dp.location_payload_ciphertext,dp.location_payload_nonce,dp.location_payload_tag,dp.key_version,
