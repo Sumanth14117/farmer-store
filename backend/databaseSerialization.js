@@ -94,6 +94,23 @@ function normalizeTimestamp(value) {
   return date.toISOString();
 }
 
+function timestampMs(value) {
+  if (value === null || value === undefined) return NaN;
+  if (value instanceof Date) return value.getTime();
+  if (typeof value === "number") return Number.isFinite(value) ? value : NaN;
+  const text = String(value).trim();
+  if (text === "") return NaN;
+  try {
+    const normalized = normalizeTimestamp(text);
+    if (normalized === null) return NaN;
+    const ms = Date.parse(normalized);
+    return Number.isFinite(ms) ? ms : NaN;
+  } catch (_) {
+    const ms = Date.parse(text);
+    return Number.isFinite(ms) ? ms : NaN;
+  }
+}
+
 function normalizeJsonValue(value) {
   if (isNullish(value)) return null;
   if (typeof value === "string") {
@@ -223,6 +240,17 @@ module.exports = {
   normalizeMoney,
   normalizeMinorUnits,
   normalizeTimestamp,
+  timestampMs,
+  toTimestampMs: timestampMs,
+  timestampToMs: timestampMs,
+  toMs: timestampMs,
+  asTimestampMs: timestampMs,
+  parseTimestampMs: timestampMs,
+  timestampToMilliseconds: timestampMs,
+  toTimestampMilliseconds: timestampMs,
+  normalizeTimestampMs: timestampMs,
+  normalizeTimestampToMs: timestampMs,
+  normalizeTimestampToMilliseconds: timestampMs,
   normalizeJsonValue,
   normalizeRow,
   // postgres parsers

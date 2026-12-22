@@ -2,6 +2,7 @@ const crypto = require("node:crypto");
 const jwt = require("jsonwebtoken");
 const config = require("./config");
 const { run, get, transaction } = require("./sqlite");
+const { normalizeTimestamp, timestampMs } = require("./databaseSerialization");
 const { recordSecurityEvent } = require("./securityEvents");
 const ipPrivacy = require("./ipPrivacy");
 
@@ -151,13 +152,22 @@ async function ensureCsrf(req, _res, db) {
   if (origin && !config.allowedOrigins.includes(origin)) return false;
   const c = req.cookies?.[csrfCookie], h = req.get("x-csrf-token"), refresh = req.cookies?.[cookieName];
   if (!c || !h || !refresh || Buffer.byteLength(c) !== Buffer.byteLength(h) || !crypto.timingSafeEqual(Buffer.from(c), Buffer.from(h))) return false;
-  const now = new Date().toISOString();
+  const nowMs = Date.now();
   const row = await get(db, "SELECT s.csrf_token, r.used_at, r.expires_at AS refresh_expires_at, s.expires_at AS session_expires_at, s.idle_expires_at, s.absolute_expires_at, s.revoked_at FROM sessions s JOIN session_refresh_tokens r ON r.session_id=s.id WHERE r.token_hash=?", [hash(refresh)]);
   if (!row || row.revoked_at || row.used_at) return false;
   if (row.csrf_token !== c) return false;
-  if (row.refresh_expires_at <= now || row.session_expires_at <= now) return false;
-  if (row.idle_expires_at && row.idle_expires_at <= now) return false;
-  if (row.absolute_expires_at && row.absolute_expires_at <= now) return false;
+  const refreshMs = timestampMs(row.refresh_expires_at);
+  const sessionMs = timestampMs(row.session_expires_at);
+  if (!Number.isFinite(refreshMs) || refreshMs <= nowMs) return false;
+  if (!Number.isFinite(sessionMs) || sessionMs <= nowMs) return false;
+  if (row.idle_expires_at) {
+    const idleMs = timestampMs(row.idle_expires_at);
+    if (!Number.isFinite(idleMs) || idleMs <= nowMs) return false;
+  }
+  if (row.absolute_expires_at) {
+    const absoluteMs = timestampMs(row.absolute_expires_at);
+    if (!Number.isFinite(absoluteMs) || absoluteMs <= nowMs) return false;
+  }
   return true;
 }
 
@@ -169,13 +179,22 @@ async function ensureCsrfProof(req, _res, db) {
   if (origin && !config.allowedOrigins.includes(origin)) return false;
   const c = req.cookies?.[csrfCookie], h = req.get("x-csrf-token"), refresh = req.cookies?.[cookieName];
   if (!c || !h || !refresh || Buffer.byteLength(c) !== Buffer.byteLength(h) || !crypto.timingSafeEqual(Buffer.from(c), Buffer.from(h))) return false;
-  const now = new Date().toISOString();
+  const nowMs = Date.now();
   const row = await get(db, "SELECT s.csrf_token, r.expires_at AS refresh_expires_at, s.expires_at AS session_expires_at, s.idle_expires_at, s.absolute_expires_at, s.revoked_at FROM sessions s JOIN session_refresh_tokens r ON r.session_id=s.id WHERE r.token_hash=?", [hash(refresh)]);
   if (!row || row.revoked_at) return false;
   if (row.csrf_token !== c) return false;
-  if (row.refresh_expires_at <= now || row.session_expires_at <= now) return false;
-  if (row.idle_expires_at && row.idle_expires_at <= now) return false;
-  if (row.absolute_expires_at && row.absolute_expires_at <= now) return false;
+  const refreshMs = timestampMs(row.refresh_expires_at);
+  const sessionMs = timestampMs(row.session_expires_at);
+  if (!Number.isFinite(refreshMs) || refreshMs <= nowMs) return false;
+  if (!Number.isFinite(sessionMs) || sessionMs <= nowMs) return false;
+  if (row.idle_expires_at) {
+    const idleMs = timestampMs(row.idle_expires_at);
+    if (!Number.isFinite(idleMs) || idleMs <= nowMs) return false;
+  }
+  if (row.absolute_expires_at) {
+    const absoluteMs = timestampMs(row.absolute_expires_at);
+    if (!Number.isFinite(absoluteMs) || absoluteMs <= nowMs) return false;
+  }
   return true;
 }
 
@@ -191,15 +210,22 @@ async function rotate(db, req, res, secret) {
       return { reuse: true };
     }
     // idle/absolute expiry enforcement
-    if (old.idle_expires_at && old.idle_expires_at <= nowIso) {
-      await run(db, "UPDATE sessions SET revoked_at=COALESCE(revoked_at,?) WHERE id=?", [nowIso, old.session_id]);
-      return null;
+    if (old.idle_expires_at) {
+      const idleMs = timestampMs(old.idle_expires_at);
+      if (!Number.isFinite(idleMs) || idleMs <= now.getTime()) {
+        await run(db, "UPDATE sessions SET revoked_at=COALESCE(revoked_at,?) WHERE id=?", [nowIso, old.session_id]);
+        return null;
+      }
     }
-    if (old.absolute_expires_at && old.absolute_expires_at <= nowIso) {
-      await run(db, "UPDATE sessions SET revoked_at=COALESCE(revoked_at,?) WHERE id=?", [nowIso, old.session_id]);
-      return null;
+    if (old.absolute_expires_at) {
+      const absoluteMs = timestampMs(old.absolute_expires_at);
+      if (!Number.isFinite(absoluteMs) || absoluteMs <= now.getTime()) {
+        await run(db, "UPDATE sessions SET revoked_at=COALESCE(revoked_at,?) WHERE id=?", [nowIso, old.session_id]);
+        return null;
+      }
     }
-    if (old.expires_at <= nowIso) {
+    const expiresMs = timestampMs(old.expires_at);
+    if (!Number.isFinite(expiresMs) || expiresMs <= now.getTime()) {
       await run(db, "UPDATE sessions SET revoked_at=COALESCE(revoked_at,?) WHERE id=?", [nowIso, old.session_id]);
       return null;
     }
@@ -209,7 +235,10 @@ async function rotate(db, req, res, secret) {
     const idleExpires = new Date(now.getTime() + idleMs).toISOString();
     const next = random();
     const absExpires = old.absolute_expires_at;
-    const refreshExpires = new Date(Math.min(Date.parse(absExpires), now.getTime() + config.refreshTokenLifetimeMs)).toISOString();
+    const absExpiresMs = timestampMs(absExpires);
+    const refreshLimitMs = now.getTime() + config.refreshTokenLifetimeMs;
+    const refreshExpiresMs = Number.isFinite(absExpiresMs) ? Math.min(absExpiresMs, refreshLimitMs) : refreshLimitMs;
+    const refreshExpires = new Date(refreshExpiresMs).toISOString();
     await run(db, "UPDATE sessions SET refresh_token_hash=?,last_used_at=?,expires_at=?,idle_expires_at=? WHERE id=?", [hash(next), nowIso, refreshExpires, idleExpires, old.session_id]);
     await run(db, "INSERT INTO session_refresh_tokens(session_id,token_hash,created_at,expires_at) VALUES(?,?,?,?)", [old.session_id, hash(next), nowIso, refreshExpires]);
     setRefreshCookie(res, next);
@@ -266,4 +295,12 @@ module.exports = {
   idleMsForRole, absoluteMsForRole,
   DEFAULT_MAX_CONCURRENT_SESSIONS, MAX_CONCURRENT_SESSIONS_LIMIT,
   parseMaxConcurrentSessions, configuredMaxConcurrentSessions, validateConfig,
+  normalizeTimestamp, timestampMs,
+  toTimestampMs: timestampMs,
+  timestampToMs: timestampMs,
+  toMs: timestampMs,
+  asTimestampMs: timestampMs,
+  parseTimestampMs: timestampMs,
+  timestampToMilliseconds: timestampMs,
+  toTimestampMilliseconds: timestampMs,
 };
