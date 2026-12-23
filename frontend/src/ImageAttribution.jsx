@@ -23,6 +23,9 @@ export default function ImageAttribution({ image, compact = false }) {
   const licence = licenceLabel(image);
   const fullText = attributionFullText(image);
   const sourceUrl = attributionSourceUrl(image);
+  // CC0 and Public Domain works do not require visible attribution. Keep their
+  // metadata internally, but do not clutter customer-facing cards or details.
+  if (/^CC0\b/i.test(licence) || /^Public Domain/i.test(licence)) return null;
   if (!creator && !licence && !fullText) return null;
   if (compact) {
     const tooltip = [fullText, licence ? `Licence: ${licence}` : "", sourceUrl ? `Source: ${sourceUrl}` : ""]
