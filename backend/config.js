@@ -15,7 +15,9 @@ if (jwtSecret.length < 32 || /^(replace_with|your_jwt|change_me)/i.test(jwtSecre
 }
 const allowedOrigins = (process.env.CORS_ALLOWED_ORIGINS || (isProduction ? "" : "http://127.0.0.1:5173"))
   .split(",").map((value) => value.trim()).filter(Boolean);
-const sameSite = (process.env.SESSION_COOKIE_SAME_SITE || "lax").toLowerCase();
+// Production frontend and backend are separate sites, so the session cookies must be
+// SameSite=None there. Keep the configured value for local/test deployments.
+const sameSite = (isProduction ? "none" : (process.env.SESSION_COOKIE_SAME_SITE || "lax")).toLowerCase();
 if (!["lax", "strict", "none"].includes(sameSite)) throw new Error("SESSION_COOKIE_SAME_SITE must be Lax, Strict, or None.");
 const cookieSecure = process.env.COOKIE_SECURE === "true" || isProduction;
 const refreshTokenLifetimeMs = Number(process.env.REFRESH_TOKEN_LIFETIME_MS || 30 * 24 * 60 * 60 * 1000);

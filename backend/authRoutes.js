@@ -60,10 +60,10 @@ function createAuthRouter({ db, secret, auth, rateLimit, googleClient, enumerati
   // helper: keyed IP hash for rate limit / events. Never an unkeyed digest.
   function ipHashReq(req) { return ipPrivacy.hashIp(ipPrivacy.requestIp(req)); }
   function mfaBindingCookieOptions() {
-    return { httpOnly: true, secure: config.cookieSecure, sameSite: "lax", path: "/api/auth", maxAge: MFA_CHALLENGE_TTL_MS };
+    return { httpOnly: true, secure: config.cookieSecure, sameSite: config.cookieSameSite, path: "/api/auth", maxAge: MFA_CHALLENGE_TTL_MS };
   }
   function clearMfaBinding(res) {
-    res.clearCookie(MFA_BINDING_COOKIE, { path: "/api/auth", sameSite: "lax", secure: config.cookieSecure });
+    res.clearCookie(MFA_BINDING_COOKIE, { path: "/api/auth", sameSite: config.cookieSameSite, secure: config.cookieSecure });
   }
 
   // Password change
