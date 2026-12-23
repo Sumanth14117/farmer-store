@@ -7,6 +7,8 @@ export async function validateOfferForCart(product) {
   const result = await getProduct(id);
   const fresh = result?.product;
   if (!fresh || fresh.approved === false) throw new Error("This offer is no longer available.");
+  if (fresh.is_demo || fresh.farmer_is_demo) throw new Error("This offer is no longer available.");
+  if (!fresh.farmer_name && !fresh.farmer_public_id) throw new Error("This is a catalogue product, not a farmer offer.");
   if (!(Number(fresh.quantity) > 0) || fresh.available === false) throw new Error(`${fresh.name || "This product"} is out of stock.`);
   return {
     ...fresh,

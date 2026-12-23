@@ -53,14 +53,16 @@ const PUBLIC_PRODUCT_PREDICATE = `p.approval_status='approved'
   AND p.available=TRUE
   AND p.quantity>0
   AND p.archived_at IS NULL
-  AND (p.owner_user_id IS NULL OR (u.status='active' AND u.role='farmer' AND a.status='approved'))
+  AND COALESCE(p.is_demo,FALSE)=FALSE
+  AND (p.owner_user_id IS NULL OR (u.status='active' AND u.role='farmer' AND a.status='approved' AND COALESCE(u.is_demo,FALSE)=FALSE))
   AND ${ACTIVE_CATEGORY_ANCESTRY_PREDICATE}`;
 
 const PG_PUBLIC_PRODUCT_PREDICATE = `p.approval_status='approved'
   AND p.available=true
   AND p.quantity>0
   AND p.archived_at IS NULL
-  AND (p.owner_user_id IS NULL OR (u.status='active' AND u.role='farmer' AND a.status='approved'))
+  AND COALESCE(p.is_demo,FALSE)=FALSE
+  AND (p.owner_user_id IS NULL OR (u.status='active' AND u.role='farmer' AND a.status='approved' AND COALESCE(u.is_demo,FALSE)=FALSE))
   AND ${PG_ACTIVE_CATEGORY_ANCESTRY_PREDICATE}`;
 
 function activeCategoryAncestryPredicateFor(db, categoryIdExpression = "p.category_id") {

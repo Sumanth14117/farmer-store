@@ -303,7 +303,7 @@ function createOrderRouter({ db, auth, reservationTtlMs, now = () => new Date() 
         if (byId.size !== items.length) throw Object.assign(new Error("unavailable"), { status: 400, publicMessage: "One or more products are unavailable" });
         for (const { productId, quantity } of items) {
           const p = byId.get(productId);
-          if (p.archived_at || p.approval_status !== "approved" || !p.available || Number(p.quantity) <= 0 || (p.owner_user_id !== null && (p.owner_role !== "farmer" || p.owner_status !== "active" || p.farmer_status !== "approved"))) throw Object.assign(new Error("unavailable"), { status: 400, publicMessage: "One or more products are unavailable" });
+          if (p.owner_user_id === null || p.archived_at || p.approval_status !== "approved" || !p.available || Number(p.quantity) <= 0 || (p.owner_role !== "farmer" || p.owner_status !== "active" || p.farmer_status !== "approved")) throw Object.assign(new Error("unavailable"), { status: 400, publicMessage: "One or more products are unavailable" });
           // Ownership is read from the product row inside this transaction, never
           // from the request body. Rejecting the whole cart keeps a mixed
           // self-order from reserving any stock or creating any order row.
