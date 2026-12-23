@@ -1,49 +1,14 @@
 "use strict";
 
 const { insertAdminAuditEvent } = require("./adminAuditRepository");
-const { PUBLIC_PRODUCT_PREDICATE } = require("../productVisibility");
+const {
+  pgActiveCategoryAncestryPredicate,
+  PG_PUBLIC_PRODUCT_PREDICATE,
+  publicProductPredicate,
+} = require("../productVisibility");
 
 function ph(db, n) {
   return db.client === "postgres" ? `$${n}` : "?";
-}
-
-// PostgreSQL translation of the SQLite public-product eligibility predicate.
-// The recursive category ancestry logic is identical: every ancestor must be
-// active, must exist, and must not form a cycle. PostgreSQL uses boolean
-// columns and strpos/concat instead of printf/instr.
-function pgActiveCategoryAncestryPredicate(categoryIdExpression) {
-  return `(
-    ${categoryIdExpression} IS NOT NULL
-    AND EXISTS (SELECT 1 FROM product_categories assigned_category WHERE assigned_category.id=${categoryIdExpression})
-    AND NOT EXISTS (
-      WITH RECURSIVE category_ancestors(id,parent_id,active,path,has_cycle) AS (
-        SELECT id,parent_id,active,'/' || id || '/',0
-        FROM product_categories WHERE id=${categoryIdExpression}
-        UNION ALL
-        SELECT parent.id,parent.parent_id,parent.active,child.path || parent.id || '/',
-          CASE WHEN strpos(child.path,'/' || parent.id || '/')>0 THEN 1 ELSE 0 END
-        FROM product_categories parent
-        JOIN category_ancestors child ON parent.id=child.parent_id
-        WHERE child.has_cycle=0
-      )
-      SELECT 1 FROM category_ancestors
-      WHERE active IS NOT TRUE OR has_cycle=1
-        OR (parent_id IS NOT NULL AND NOT EXISTS (
-          SELECT 1 FROM product_categories parent WHERE parent.id=category_ancestors.parent_id
-        ))
-    )
-  )`;
-}
-
-const PG_PUBLIC_PRODUCT_PREDICATE = `p.approval_status='approved'
-  AND p.available=true
-  AND p.quantity>0
-  AND p.archived_at IS NULL
-  AND (p.owner_user_id IS NULL OR (u.status='active' AND u.role='farmer' AND a.status='approved'))
-  AND ${pgActiveCategoryAncestryPredicate("p.category_id")}`;
-
-function publicProductPredicate(db) {
-  return db.client === "postgres" ? PG_PUBLIC_PRODUCT_PREDICATE : PUBLIC_PRODUCT_PREDICATE;
 }
 
 // Focused repository for the featured-products read path.

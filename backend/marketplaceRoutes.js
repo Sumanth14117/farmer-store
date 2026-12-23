@@ -1,7 +1,7 @@
 const express = require("express");
 const { all, get } = require("./sqlite");
 const { normalizeProductSearchText } = require("./productSearch");
-const { ACTIVE_CATEGORY_ANCESTRY_PREDICATE, PUBLIC_PRODUCT_PREDICATE } = require("./productVisibility");
+const { activeCategoryAncestryPredicateFor, publicProductPredicate } = require("./productVisibility");
 const { publicImageRightsPredicate } = require("./imageRights");
 const { PUBLIC_CARD_COLUMNS, PUBLIC_CARD_FROM, mapPublicProductCard } = require("./publicProductCard");
 const { comparisonUnitKey, comparisonUnitLabel, parseUnit, pricePerBaseUnit } = require("./units");
@@ -38,9 +38,6 @@ const FARMER_PUBLIC_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3
 //   VISIBLE – LISTED and currently purchasable (available, positive stock). This is exactly
 //             what the marketplace sells.
 // Pending, rejected, archived and otherwise hidden listings are excluded from both.
-const LISTED_PRODUCT = `p.approval_status='approved' AND p.archived_at IS NULL
-  AND ${ACTIVE_CATEGORY_ANCESTRY_PREDICATE}`;
-const VISIBLE_PRODUCT = `${LISTED_PRODUCT} AND p.available=TRUE AND p.quantity>0`;
 const OWNER_IS_PUBLIC_FARMER = `p.owner_user_id IS NOT NULL AND u.status='active' AND u.role='farmer' AND a.status='approved'`;
 const PUBLIC_FARMER_WHERE = "a.status='approved' AND a.directory_consent=TRUE AND u.role='farmer' AND u.status='active'";
 const OFFER_FROM = `products p LEFT JOIN product_categories c ON c.id=p.category_id
@@ -48,8 +45,6 @@ const OFFER_FROM = `products p LEFT JOIN product_categories c ON c.id=p.category
   LEFT JOIN farmer_delivery_profiles dp ON dp.farmer_user_id=u.id
   LEFT JOIN product_images im ON im.id=p.primary_image_id AND im.product_id=p.id AND ${publicImageRightsPredicate("im.rights_status")}
   LEFT JOIN provider_images pi ON pi.id=p.primary_external_image_id AND pi.product_id=p.id`;
-const OFFER_WHERE = `${VISIBLE_PRODUCT} AND ${OWNER_IS_PUBLIC_FARMER}`;
-const LISTED_OFFER_WHERE = `${LISTED_PRODUCT} AND ${OWNER_IS_PUBLIC_FARMER}`;
 const DISCOVERY_WHERE = PUBLIC_FARMER_WHERE;
 
 function collapseWhitespace(value) {
@@ -120,6 +115,20 @@ function sqlCollapsed(column) {
   // maximum accepted name/location length, without changing stored values.
   for (let index = 0; index < 8; index += 1) expression = `replace(${expression},'  ',' ')`;
   return expression;
+}
+
+function daysAgoDateExpression(db, days) {
+  const value = Number(days);
+  if (!Number.isInteger(value) || value < 0) throw new TypeError("days must be a non-negative integer");
+  return db && db.client === "postgres"
+    ? `to_char((CURRENT_TIMESTAMP AT TIME ZONE 'UTC')::date - ${value}, 'YYYY-MM-DD')`
+    : `date('now','-${value} days')`;
+}
+
+function listingUpdatedAtExpression(db) {
+  return db && db.client === "postgres"
+    ? "COALESCE(p.updated_at,p.created_at)"
+    : "COALESCE(NULLIF(p.updated_at,''),p.created_at)";
 }
 
 function parsePagination(query, fallbackLimit) {
@@ -535,6 +544,15 @@ function makeFarmerListing(row) {
 
 function createMarketplaceRouter({ db }) {
   const router = express.Router();
+  const activeCategoryPredicate = activeCategoryAncestryPredicateFor(db);
+  const publicProductPredicateSql = publicProductPredicate(db);
+  const LISTED_PRODUCT = `p.approval_status='approved' AND p.archived_at IS NULL
+    AND ${activeCategoryPredicate}`;
+  const VISIBLE_PRODUCT = `${LISTED_PRODUCT} AND p.available=TRUE AND p.quantity>0`;
+  const OFFER_WHERE = `${VISIBLE_PRODUCT} AND ${OWNER_IS_PUBLIC_FARMER}`;
+  const LISTED_OFFER_WHERE = `${LISTED_PRODUCT} AND ${OWNER_IS_PUBLIC_FARMER}`;
+  const listingUpdatedAt = listingUpdatedAtExpression(db);
+  const trendingCutoff = daysAgoDateExpression(db, 6);
 
   router.get("/suggestions", async (req, res) => {
     const raw = typeof req.query.q === "string" ? req.query.q : "";
@@ -546,12 +564,12 @@ function createMarketplaceRouter({ db }) {
       const productRows = await all(db, `SELECT p.id,p.name,c.name AS category FROM products p
         LEFT JOIN users u ON u.id=p.owner_user_id LEFT JOIN farmer_applications a ON a.user_id=u.id
         LEFT JOIN product_categories c ON c.id=p.category_id
-        WHERE ${PUBLIC_PRODUCT_PREDICATE} AND instr(COALESCE(p.normalized_name,''),?)>0
+        WHERE ${publicProductPredicateSql} AND instr(COALESCE(p.normalized_name,''),?)>0
         ORDER BY CASE WHEN p.normalized_name=? THEN 0 ELSE 1 END,p.name COLLATE NOCASE,p.id LIMIT 5`, [query, query]);
       const categories = await all(db, `SELECT c.id,c.name FROM product_categories c
         WHERE c.active=TRUE AND instr(COALESCE(c.normalized_name,''),?)>0 AND EXISTS(SELECT 1 FROM products p
           LEFT JOIN users u ON u.id=p.owner_user_id LEFT JOIN farmer_applications a ON a.user_id=u.id
-          WHERE p.category_id=c.id AND ${PUBLIC_PRODUCT_PREDICATE})
+          WHERE p.category_id=c.id AND ${publicProductPredicateSql})
         ORDER BY c.name COLLATE NOCASE,c.id LIMIT 5`, [query]);
       // Farmer suggestion names are product-linked public information, so they are
       // available independently of the separate nearby-directory consent setting. No
@@ -560,7 +578,7 @@ function createMarketplaceRouter({ db }) {
         JOIN farmer_applications a ON a.user_id=u.id JOIN products p ON p.owner_user_id=u.id
         LEFT JOIN users public_owner ON public_owner.id=p.owner_user_id
         LEFT JOIN farmer_applications public_application ON public_application.user_id=public_owner.id
-        WHERE instr(lower(COALESCE(a.farm_name,u.name)),?)>0 AND ${PUBLIC_PRODUCT_PREDICATE}
+        WHERE instr(lower(COALESCE(a.farm_name,u.name)),?)>0 AND ${publicProductPredicateSql}
         GROUP BY u.id ORDER BY name COLLATE NOCASE,u.id LIMIT 5`, [query]);
       return res.json({ products: productRows, categories, farmers });
     } catch { return res.status(500).json({ error: "Unable to load search suggestions" }); }
@@ -570,19 +588,25 @@ function createMarketplaceRouter({ db }) {
     try {
       const products = await all(db, `SELECT ${PUBLIC_CARD_COLUMNS},f.sort_order AS featured_order
         FROM ${PUBLIC_CARD_FROM} JOIN featured_products f ON f.product_id=p.id
-        WHERE ${PUBLIC_PRODUCT_PREDICATE} ORDER BY f.sort_order,f.featured_at,p.id LIMIT 12`);
+        WHERE ${publicProductPredicateSql} ORDER BY f.sort_order,f.featured_at,p.id LIMIT 12`);
       return res.json({ products: products.map(p => ({ ...mapPublicProductCard(p), featured_order: p.featured_order })) });
     } catch { return res.status(500).json({ error: "Unable to load featured products" }); }
   });
 
   router.get("/trending", async (_req, res) => {
     try {
-      const products = await all(db, `SELECT ${PUBLIC_CARD_COLUMNS},COUNT(DISTINCT v.customer_id) AS activity_score
-        FROM ${PUBLIC_CARD_FROM} JOIN product_view_activity v ON v.product_id=p.id
-        JOIN users viewer ON viewer.id=v.customer_id AND viewer.status='active' AND viewer.role='customer'
-        WHERE v.viewed_day>=date('now','-6 days') AND ${PUBLIC_PRODUCT_PREDICATE}
-        GROUP BY p.id HAVING COUNT(DISTINCT v.customer_id)>=5
-        ORDER BY activity_score DESC,p.id LIMIT 6`);
+      const products = await all(db, `SELECT ${PUBLIC_CARD_COLUMNS},activity.activity_score
+        FROM ${PUBLIC_CARD_FROM}
+        JOIN (
+          SELECT v.product_id,COUNT(DISTINCT v.customer_id) AS activity_score
+          FROM product_view_activity v
+          JOIN users viewer ON viewer.id=v.customer_id AND viewer.status='active' AND viewer.role='customer'
+          WHERE v.viewed_day>=${trendingCutoff}
+          GROUP BY v.product_id
+          HAVING COUNT(DISTINCT v.customer_id)>=5
+        ) activity ON activity.product_id=p.id
+        WHERE ${publicProductPredicateSql}
+        ORDER BY activity.activity_score DESC,p.id LIMIT 6`);
       return res.json({ products: products.map(mapPublicProductCard), window_days: 7, basis: "Distinct active customer accounts with a server-issued single-use product view; one signal per customer/product/UTC day. Only accounts at least 24 hours old contribute, and at least five eligible accounts are required." });
     } catch { return res.status(500).json({ error: "Unable to load trending products" }); }
   });
@@ -691,7 +715,7 @@ function createMarketplaceRouter({ db }) {
       (SELECT COUNT(*) FROM reviews r WHERE r.product_id=p.id) AS review_count,
       (SELECT AVG(r.rating) FROM reviews r WHERE r.product_id=p.id) AS rating_average,
       pi.image_url AS primary_external_image_url,
-      COALESCE(NULLIF(p.updated_at,''),p.created_at) AS listing_updated_at
+      ${listingUpdatedAt} AS listing_updated_at
       FROM ${OFFER_FROM}
       WHERE ${availability === "available" ? OFFER_WHERE : LISTED_OFFER_WHERE}${availabilityClause(availability)}${filterSql}
       ORDER BY p.price_minor ASC,p.id ASC

@@ -40,6 +40,12 @@ function eligibleForTrendActivity(user, now = Date.now()) {
   return Number.isFinite(createdAt) && now - createdAt >= MIN_TREND_ACCOUNT_AGE_MS;
 }
 
+function viewActivityCleanupCutoffExpression(db) {
+  return db && db.client === "postgres"
+    ? "to_char((CURRENT_TIMESTAMP AT TIME ZONE 'UTC')::date - 30, 'YYYY-MM-DD')"
+    : "date('now','-30 days')";
+}
+
 function createCustomerExperienceRouter({ db, auth, wishlistWriteLimit, viewTokenLimit, viewActivityLimit, tokenCleanupIntervalMs = TOKEN_CLEANUP_INTERVAL_MS }) {
   let lastTokenCleanupAt = 0;
   async function sweepExpiredTokens(nowMs) {
@@ -162,7 +168,7 @@ function createCustomerExperienceRouter({ db, auth, wishlistWriteLimit, viewToke
         // One signal per account/product/UTC day still applies to eligible accounts.
         if (eligibleForTrendActivity(req.user, viewedAt.getTime())) {
           await run(db, "INSERT OR IGNORE INTO product_view_activity(product_id,customer_id,viewed_day) VALUES(?,?,?)", [id, req.user.id, day]);
-          await run(db, "DELETE FROM product_view_activity WHERE viewed_day < date('now','-30 days')");
+          await run(db, `DELETE FROM product_view_activity WHERE viewed_day < ${viewActivityCleanupCutoffExpression(db)}`);
         }
         return { ok: true };
       });
