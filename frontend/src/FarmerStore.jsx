@@ -264,6 +264,7 @@ export default function FarmerStore({ cart, setCart }) {
       </div>
       <div className="store-shortcuts">
         <Link className="button-link" to="/cart">View cart ({cartCount})</Link>
+        <Link to="/catalogue">Browse crop catalogue</Link>
         <Link to="/wishlist">Wishlist</Link>
         <Link to="/recently-viewed">Recently viewed</Link>
       </div>

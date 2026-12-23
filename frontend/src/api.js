@@ -342,6 +342,9 @@ export const getProducts = (params = {}, options = {}) => { const query = new UR
 export const getProduct = id => apiRequest(`/products/${encodeURIComponent(id)}`, { auth: false });
 export const getRelatedProducts = (id, limit = 4) => apiRequest(`/products/${encodeURIComponent(id)}/related?limit=${encodeURIComponent(limit)}`, { auth: false });
 export const getProductCategories = () => apiRequest("/products/categories", { auth: false });
+export const getCatalogue = (params = {}, options = {}) => { const query = new URLSearchParams(Object.entries(params).filter(([, value]) => value !== undefined && value !== "")); return apiRequest(`/catalogue${query.size ? `?${query}` : ""}`, { auth: false, ...options }); };
+export const getCatalogueCategories = () => apiRequest("/catalogue/categories", { auth: false });
+export const getCatalogueProduct = slug => apiRequest(`/catalogue/${encodeURIComponent(slug)}`, { auth: false });
 export const getSearchSuggestions = (q, options = {}) => apiRequest(`/marketplace/suggestions?q=${encodeURIComponent(q)}`, { auth: false, ...options });
 export const getFeaturedProducts = () => apiRequest("/marketplace/featured", { auth: false });
 export const getTrendingProducts = () => apiRequest("/marketplace/trending", { auth: false });

@@ -47,6 +47,8 @@ const CATEGORY_SEEDS = [
   { name: "Wheat", slug: "wheat", parent: "Grains & Cereals", order: 30 },
   { name: "Pulses & Legumes", slug: "pulses-legumes", order: 40 },
   { name: "Spices & Herbs", slug: "spices-herbs", order: 50 },
+  { name: "Oilseeds", slug: "oilseeds", order: 52 },
+  { name: "Plantation & Commercial Crops", slug: "plantation-commercial-crops", order: 55 },
   { name: "Dairy Products", slug: "dairy-products", order: 60 },
   { name: "Eggs & Poultry", slug: "eggs-poultry", order: 70 },
   { name: "Honey & Natural Products", slug: "honey-natural-products", order: 80 },

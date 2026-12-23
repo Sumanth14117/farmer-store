@@ -8,6 +8,7 @@ export const FALLBACK_IMAGE = "/images/fallback.svg";
 // UUID and the historical 20-120 character keys.
 const STORAGE_KEY_PATTERN = /^[A-Za-z0-9_-]{20,120}(?:\.(?:jpg|jpeg|png|webp))?$/i;
 const PRODUCT_IMAGE_PATH_PATTERN = /^\/api\/product-images\/([^/?#]+)$/;
+const CATALOGUE_IMAGE_PATH_PATTERN = /^\/api\/catalogue-images\/([a-z0-9]+(?:-[a-z0-9]+)*\.webp)$/;
 const PUBLIC_RIGHTS_STATUSES = new Set(["admin_verified", "farmer_attested"]);
 
 export function isSafeStorageKey(value) {
@@ -28,6 +29,18 @@ export function productImageUrl(storageKey, apiBase, origin) {
   if (!isSafeStorageKey(storageKey)) return FALLBACK_IMAGE;
   try {
     return new URL(`/api/product-images/${encodeURIComponent(storageKey)}`, imageApiBase(apiBase, origin)).toString();
+  } catch {
+    return FALLBACK_IMAGE;
+  }
+}
+
+// Verified M14 catalogue photographs are public read-only assets under /api/catalogue-images.
+export function catalogueImageUrl(value, apiBase, origin) {
+  if (typeof value !== "string") return FALLBACK_IMAGE;
+  const match = CATALOGUE_IMAGE_PATH_PATTERN.exec(value);
+  if (!match) return FALLBACK_IMAGE;
+  try {
+    return new URL(`/api/catalogue-images/${encodeURIComponent(match[1])}`, imageApiBase(apiBase, origin)).toString();
   } catch {
     return FALLBACK_IMAGE;
   }

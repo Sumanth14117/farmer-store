@@ -1,0 +1,4004 @@
+[
+  {
+    "slug": "tomato",
+    "catalogue_id": "m14:tomato",
+    "name": "Tomato",
+    "category": "Vegetables",
+    "subcategory": "Fruiting Vegetables",
+    "description": "Tomato is a widely grown fruiting vegetable consumed fresh and used in cooked dishes, sauces and preserves. Market types differ in shape, size, skin colour and firmness, from small cherry types to large slicing hybrids.",
+    "varieties": [
+      "Desi round types",
+      "Hybrid slicing types",
+      "Cherry tomato",
+      "Roma plum types"
+    ],
+    "quality_grading": "Grade on firmness, smooth unbroken skin, uniform colour, size and freedom from cracks, bruises and decay. Overripe or soft fruit is separated from marketable lots.",
+    "storage_handling": "Harvest at the breaker to ripe stage for transport. Keep in ventilated crates away from direct sun; ripe fruit has a short shelf life and is held under cool, humid conditions where available.",
+    "uses": "Used in salads, curries, chutneys, soups, sauces and paste. Firm slicing types suit fresh sale, while plum and processing types are used for cooking and preservation.",
+    "keywords": [
+      "tomato",
+      "tamatar",
+      "vegetable",
+      "salad",
+      "slicing tomato",
+      "cherry tomato"
+    ],
+    "unit": "kg",
+    "attributes": {
+      "botanical_name": "Solanum lycopersicum",
+      "plant_part": "fruit",
+      "primary_use": "culinary",
+      "common_form": "fresh"
+    },
+    "image_search_terms": "tomato fruit ripe",
+    "preferred_visual_description": "Photograph of ripe edible tomatoes showing whole fruit."
+  },
+  {
+    "slug": "onion",
+    "catalogue_id": "m14:onion",
+    "name": "Onion",
+    "category": "Vegetables",
+    "subcategory": "Root & Bulb Vegetables",
+    "description": "Onion is a bulb vegetable grown for its pungent layered scales and is a basic ingredient in Indian cooking. Crops are sold fresh, cured for storage, or dehydrated, with colour and pungency varying by type.",
+    "varieties": [
+      "Nashik red",
+      "Bangalore rose",
+      "White onion",
+      "Small shallot types"
+    ],
+    "quality_grading": "Grade bulbs by size, firmness, firm dry neck, intact papery skin and absence of sprouting, soft rot, doubles or heavy damage. Well-cured bulbs store longer than thick-necked bulbs.",
+    "storage_handling": "Cure harvested bulbs in shade until necks tighten and skins become papery. Store in dry, well-ventilated conditions; avoid stacking wet or bruised bulbs.",
+    "uses": "Used as a base for curries, gravies, pulses and rice dishes, and eaten raw in salads and chutneys. Small onions are also pickled.",
+    "keywords": [
+      "onion",
+      "pyaz",
+      "bulb vegetable",
+      "red onion",
+      "white onion",
+      "shallot"
+    ],
+    "unit": "kg",
+    "attributes": {
+      "botanical_name": "Allium cepa",
+      "plant_part": "bulb",
+      "primary_use": "culinary",
+      "common_form": "cured bulb"
+    },
+    "image_search_terms": "onion bulbs red",
+    "preferred_visual_description": "Photograph of dry onion bulbs."
+  },
+  {
+    "slug": "potato",
+    "catalogue_id": "m14:potato",
+    "name": "Potato",
+    "category": "Vegetables",
+    "subcategory": "Root & Tuber Vegetables",
+    "description": "Potato is an underground tuber used as a staple vegetable. Table types are chosen for boiling, frying or roasting, with flesh colour, dry matter and tuber shape affecting cooking quality.",
+    "varieties": [
+      "Kufri Jyoti",
+      "Kufri Bahar",
+      "Kufri Chipsona",
+      "Red skin table types"
+    ],
+    "quality_grading": "Grade tubers by size, firm clean skin, shallow eyes and absence of green skin, cuts, greening, sprouting and rot. Reject soft or damaged tubers.",
+    "storage_handling": "Cure tubers to heal skin wounds, then store in dark, cool, ventilated conditions. Keep out of sunlight to prevent greening and separate damaged tubers before storage.",
+    "uses": "Used in boiled and mashed dishes, curries, chips, fries and snacks. Processing types with suitable dry matter are used for crisps and French fries.",
+    "keywords": [
+      "potato",
+      "aloo",
+      "tuber",
+      "table potato",
+      "processing potato"
+    ],
+    "unit": "kg",
+    "attributes": {
+      "botanical_name": "Solanum tuberosum",
+      "plant_part": "tuber",
+      "primary_use": "culinary",
+      "common_form": "fresh tuber"
+    },
+    "image_search_terms": "potato tubers",
+    "preferred_visual_description": "Photograph of clean harvested potato tubers."
+  },
+  {
+    "slug": "carrot",
+    "catalogue_id": "m14:carrot",
+    "name": "Carrot",
+    "category": "Vegetables",
+    "subcategory": "Root Vegetables",
+    "description": "Carrot is a root vegetable grown for its sweet, crisp taproot. Indian carrots are often red to orange and are eaten raw, juiced or cooked in sweets and savoury dishes.",
+    "varieties": [
+      "Indian red carrot",
+      "Orange Nantes types",
+      "Kuroda types",
+      "Baby carrot types"
+    ],
+    "quality_grading": "Grade roots by straight shape, smooth skin, bright colour, firmness and freedom from splits, green shoulders and root damage. Thick or woody roots are downgraded.",
+    "storage_handling": "Trim leaves close to the crown to reduce moisture loss. Keep roots cool and humid in ventilated crates or cold storage; avoid washing before longer storage.",
+    "uses": "Used in salads, pickles, halwa, soups and mixed vegetable dishes. Red carrots are also juiced and used in traditional sweet preparations.",
+    "keywords": [
+      "carrot",
+      "gajar",
+      "root vegetable",
+      "red carrot",
+      "orange carrot"
+    ],
+    "unit": "kg",
+    "attributes": {
+      "botanical_name": "Daucus carota",
+      "plant_part": "taproot",
+      "primary_use": "culinary",
+      "common_form": "fresh root"
+    },
+    "image_search_terms": "carrot roots fresh",
+    "preferred_visual_description": "Photograph of fresh carrot roots."
+  },
+  {
+    "slug": "radish",
+    "catalogue_id": "m14:radish",
+    "name": "Radish",
+    "category": "Vegetables",
+    "subcategory": "Root Vegetables",
+    "description": "Radish is a crisp root vegetable with white or red roots and edible leaves. It is grown for fresh salads, pickles and cooked preparations, with mild to pungent flavour depending on type.",
+    "varieties": [
+      "White long radish",
+      "Red round radish",
+      "Hill radish",
+      "White globe types"
+    ],
+    "quality_grading": "Grade roots by firmness, smooth skin, uniform shape, crisp texture and absence of pithiness, cracks and insect damage. Wilted tops indicate poor freshness.",
+    "storage_handling": "Remove leaves and keep roots cool and humid. Store in ventilated crates or cold storage; avoid rough handling because roots bruise easily.",
+    "uses": "Eaten raw in salads and pickles, or cooked in paratha, sabzi and dal. Leaves are also cooked as a leafy vegetable when fresh.",
+    "keywords": [
+      "radish",
+      "mooli",
+      "root vegetable",
+      "white radish",
+      "red radish"
+    ],
+    "unit": "kg",
+    "attributes": {
+      "botanical_name": "Raphanus sativus",
+      "plant_part": "root",
+      "primary_use": "culinary",
+      "common_form": "fresh root"
+    },
+    "image_search_terms": "radish roots vegetable",
+    "preferred_visual_description": "Photograph of fresh radish roots."
+  },
+  {
+    "slug": "beetroot",
+    "catalogue_id": "m14:beetroot",
+    "name": "Beetroot",
+    "category": "Vegetables",
+    "subcategory": "Root Vegetables",
+    "description": "Beetroot is grown for its deep red fleshy root and edible leaves. The root is sold fresh for salads, juices and cooked dishes, with colour intensity and sweetness varying by maturity.",
+    "varieties": [
+      "Crimson Globe",
+      "Detroit Dark Red",
+      "Ruby Queen",
+      "Local red table types"
+    ],
+    "quality_grading": "Grade roots by firmness, round shape, smooth unbroken skin, deep colour and absence of cracks, soft rot and excessive mud. Oversized woody roots are separated.",
+    "storage_handling": "Trim leaves to reduce moisture loss and store roots cool and humid. Avoid bruising; washed roots should be kept dry and cold for short-term sale.",
+    "uses": "Used in salads, pickles, juice, cutlets and curries. Young leaves are cooked as a leafy vegetable.",
+    "keywords": [
+      "beetroot",
+      "chukandar",
+      "root vegetable",
+      "red beet",
+      "beet greens"
+    ],
+    "unit": "kg",
+    "attributes": {
+      "botanical_name": "Beta vulgaris",
+      "plant_part": "root",
+      "primary_use": "culinary",
+      "common_form": "fresh root"
+    },
+    "image_search_terms": "beetroot root vegetable",
+    "preferred_visual_description": "Photograph of whole beetroot roots."
+  },
+  {
+    "slug": "sweet-potato",
+    "catalogue_id": "m14:sweet-potato",
+    "name": "Sweet Potato",
+    "category": "Vegetables",
+    "subcategory": "Root & Tuber Vegetables",
+    "description": "Sweet potato is a soft-skinned tuber grown for its sweet starchy flesh. Flesh colour ranges from white and cream to orange and purple, and tubers are used as a vegetable or snack.",
+    "varieties": [
+      "White fleshed types",
+      "Orange fleshed types",
+      "Purple skin types",
+      "Red skin local types"
+    ],
+    "quality_grading": "Grade tubers by firmness, smooth skin, moderate size and absence of cuts, weevil damage, soft rot and sprouting. Reject watery or badly bruised tubers.",
+    "storage_handling": "Cure tubers in warm, ventilated shade before storage. Keep in dry, airy conditions and prevent bruising; sweet potato is sensitive to chilling injury.",
+    "uses": "Boiled, roasted, fried as chips or used in halwa and chaat. Young leaves are eaten as a leafy vegetable in some regions.",
+    "keywords": [
+      "sweet potato",
+      "shakarkandi",
+      "tuber",
+      "orange sweet potato",
+      "root vegetable"
+    ],
+    "unit": "kg",
+    "attributes": {
+      "botanical_name": "Ipomoea batatas",
+      "plant_part": "storage root",
+      "primary_use": "culinary",
+      "common_form": "fresh tuber"
+    },
+    "image_search_terms": "sweet potato tubers",
+    "preferred_visual_description": "Photograph of sweet potato tubers."
+  },
+  {
+    "slug": "brinjal",
+    "catalogue_id": "m14:brinjal",
+    "name": "Brinjal (Eggplant)",
+    "category": "Vegetables",
+    "subcategory": "Fruiting Vegetables",
+    "description": "Brinjal, also called eggplant or aubergine, is a warm-season fruiting vegetable with glossy purple, green or striped fruit. Shape ranges from small round types to long slender varieties.",
+    "varieties": [
+      "Long purple",
+      "Round purple",
+      "Green brinjal",
+      "Small striped types"
+    ],
+    "quality_grading": "Grade fruit by glossy skin, firmness, calyx freshness, uniform shape and absence of soft spots, bruising and borer damage. Wrinkled fruit is downgraded.",
+    "storage_handling": "Handle gently because fruit bruises easily. Keep in shaded, ventilated crates and sell quickly; cool storage extends life but very low temperatures cause chilling damage.",
+    "uses": "Used in bharta, curries, stuffed preparations, sambar and pickles. Small varieties are suited to whole-fruit dishes.",
+    "keywords": [
+      "brinjal",
+      "eggplant",
+      "aubergine",
+      "baingan",
+      "purple brinjal"
+    ],
+    "unit": "kg",
+    "attributes": {
+      "botanical_name": "Solanum melongena",
+      "plant_part": "fruit",
+      "primary_use": "culinary",
+      "common_form": "fresh"
+    },
+    "image_search_terms": "brinjal eggplant fruit",
+    "preferred_visual_description": "Photograph of fresh brinjal or eggplant fruit."
+  },
+  {
+    "slug": "capsicum",
+    "catalogue_id": "m14:capsicum",
+    "name": "Capsicum (Bell Pepper)",
+    "category": "Vegetables",
+    "subcategory": "Fruiting Vegetables",
+    "description": "Capsicum is a mild, blocky pepper grown in green, yellow, orange and red forms. Thick-walled fruit is used fresh in salads, stir-fries and stuffed preparations.",
+    "varieties": [
+      "Green blocky hybrid",
+      "Yellow bell pepper",
+      "Red bell pepper",
+      "Orange bell pepper"
+    ],
+    "quality_grading": "Grade by firm thick walls, glossy skin, blocky shape, fresh stalk and uniform colour. Reject shrivelled, sun-scalded or soft fruit.",
+    "storage_handling": "Keep fruit cool and humid, ideally in ventilated crates or cold storage. Avoid condensation and rough handling; capsicum bruises readily.",
+    "uses": "Used in salads, pizza toppings, stir-fries, stuffed capsicum and cooked vegetable dishes. Coloured types are often sold as premium fresh vegetables.",
+    "keywords": [
+      "capsicum",
+      "bell pepper",
+      "shimla mirch",
+      "green pepper",
+      "coloured capsicum"
+    ],
+    "unit": "kg",
+    "attributes": {
+      "botanical_name": "Capsicum annuum",
+      "plant_part": "fruit",
+      "primary_use": "culinary",
+      "common_form": "fresh"
+    },
+    "image_search_terms": "capsicum bell pepper",
+    "preferred_visual_description": "Photograph of fresh bell pepper or capsicum fruit."
+  },
+  {
+    "slug": "green-chilli",
+    "catalogue_id": "m14:green-chilli",
+    "name": "Green Chilli",
+    "category": "Vegetables",
+    "subcategory": "Fruiting Vegetables",
+    "description": "Green chilli is an unripe pepper fruit used for pungency and flavour in Indian cooking. Fruits vary in length, heat level and aroma, from mild long types to small pungent types.",
+    "varieties": [
+      "Long green chilli",
+      "Jwala type",
+      "Byadgi green types",
+      "Bird's eye type"
+    ],
+    "quality_grading": "Grade pods by fresh green colour, firmness, straightness, intact stalk and uniform size. Reject soft, black-spotted, broken or mouldy pods.",
+    "storage_handling": "Keep pods in ventilated crates in shade or cool storage. Remove damaged pods promptly because chillies heat up and lose quality quickly in bulk.",
+    "uses": "Used fresh in chutney, curries, sambar, pickles and tempering. Green chillies are also dried or processed into paste and powder when mature.",
+    "keywords": [
+      "green chilli",
+      "hari mirch",
+      "pepper",
+      "chili",
+      "pungent vegetable"
+    ],
+    "unit": "kg",
+    "attributes": {
+      "botanical_name": "Capsicum annuum",
+      "plant_part": "fruit",
+      "primary_use": "seasoning",
+      "common_form": "fresh"
+    },
+    "image_search_terms": "green chilli peppers",
+    "preferred_visual_description": "Photograph of fresh green chilli pods."
+  },
+  {
+    "slug": "okra",
+    "catalogue_id": "m14:okra",
+    "name": "Okra (Lady's Finger)",
+    "category": "Vegetables",
+    "subcategory": "Fruiting Vegetables",
+    "description": "Okra is a warm-season pod vegetable picked young and tender. The ridged green pods are used in dry dishes, curries, sambar and pickles, and become fibrous if left to mature.",
+    "varieties": [
+      "Pusa Sawani type",
+      "Parbhani Kranti type",
+      "Dark green hybrids",
+      "Medium green local types"
+    ],
+    "quality_grading": "Grade young pods by tenderness, bright green colour, small size, clean surface and freedom from browning, blemishes and hard fibrous pods. Snap test indicates tenderness.",
+    "storage_handling": "Store pods in ventilated crates in shade or cool storage. Okra is perishable and bruises quickly; do not hold warm, wet pods in closed containers.",
+    "uses": "Used in bhindi masala, kurma, sambar, fried dishes and pickles. Tender pods are also used in stews and mixed vegetable preparations.",
+    "keywords": [
+      "okra",
+      "lady finger",
+      "bhindi",
+      "green vegetable",
+      "pod vegetable"
+    ],
+    "unit": "kg",
+    "attributes": {
+      "botanical_name": "Abelmoschus esculentus",
+      "plant_part": "pod",
+      "primary_use": "culinary",
+      "common_form": "fresh"
+    },
+    "image_search_terms": "okra lady finger pods",
+    "preferred_visual_description": "Photograph of fresh okra pods."
+  },
+  {
+    "slug": "cucumber",
+    "catalogue_id": "m14:cucumber",
+    "name": "Cucumber",
+    "category": "Vegetables",
+    "subcategory": "Cucurbits",
+    "description": "Cucumber is a tender cucurbit fruit eaten raw as a salad and used in raita and pickles. Indian markets sell short, thick, smooth-skinned types as well as longer slicers.",
+    "varieties": [
+      "Short desi cucumber",
+      "Long green slicer",
+      "Spiny local types",
+      "Pickling cucumber"
+    ],
+    "quality_grading": "Grade fruit by firmness, bright colour, uniform size, fresh ends and thin skin. Reject wilted, yellowed, soft or bitter-looking fruit.",
+    "storage_handling": "Keep fruit cool and humid but not wet. Short storage in ventilated crates or cold rooms is preferred because cucumber is highly perishable.",
+    "uses": "Used in salads, raita, soups and pickles. Seedless or thin-skinned types are preferred for fresh slicing.",
+    "keywords": [
+      "cucumber",
+      "kheera",
+      "salad vegetable",
+      "cucurbit",
+      "fresh cucumber"
+    ],
+    "unit": "kg",
+    "attributes": {
+      "botanical_name": "Cucumis sativus",
+      "plant_part": "fruit",
+      "primary_use": "culinary",
+      "common_form": "fresh"
+    },
+    "image_search_terms": "cucumber fruit green",
+    "preferred_visual_description": "Photograph of fresh cucumber fruit."
+  },
+  {
+    "slug": "bottle-gourd",
+    "catalogue_id": "m14:bottle-gourd",
+    "name": "Bottle Gourd",
+    "category": "Vegetables",
+    "subcategory": "Gourds",
+    "description": "Bottle gourd is a pale green, bottle-shaped cucurbit grown for its soft white flesh. Tender young fruit is used in curries, dal and sweets, while mature fruit becomes fibrous.",
+    "varieties": [
+      "Long bottle types",
+      "Round bottle types",
+      "Medium green local types",
+      "White seeded types"
+    ],
+    "quality_grading": "Grade fruit by tender skin, pale even colour, light weight, fresh stalk and absence of bruises and hard rind. Heavy, hard fruit is usually over-mature.",
+    "storage_handling": "Keep fruit in shaded, ventilated storage. Bottle gourd loses moisture and bruises easily; handle carefully and market quickly after harvest.",
+    "uses": "Used in lauki sabzi, dal, kofta and halwa. Tender fruit is also used in soups and mixed vegetable dishes.",
+    "keywords": [
+      "bottle gourd",
+      "lauki",
+      "calabash",
+      "gourd vegetable",
+      "cucurbit"
+    ],
+    "unit": "piece",
+    "attributes": {
+      "botanical_name": "Lagenaria siceraria",
+      "plant_part": "fruit",
+      "primary_use": "culinary",
+      "common_form": "fresh"
+    },
+    "image_search_terms": "bottle gourd lauki vegetable",
+    "preferred_visual_description": "Photograph of a bottle gourd fruit."
+  },
+  {
+    "slug": "bitter-gourd",
+    "catalogue_id": "m14:bitter-gourd",
+    "name": "Bitter Gourd",
+    "category": "Vegetables",
+    "subcategory": "Gourds",
+    "description": "Bitter gourd, or bitter melon, is a ridged green cucurbit grown for its distinct bitter taste. Tender fruit is cooked as a vegetable and smaller types are also used in pickles and fried chips.",
+    "varieties": [
+      "Long green bitter gourd",
+      "Short spiny bitter gourd",
+      "Dark green hybrids",
+      "Pale green local types"
+    ],
+    "quality_grading": "Grade fruit by bright green colour, firm ridges, small to medium size, tenderness and freedom from yellowing, soft spots and bruising. Yellow fruit is over-mature.",
+    "storage_handling": "Store in ventilated crates in shade or cool conditions. Bitter gourd is perishable and sensitive to bruising; keep away from direct sun.",
+    "uses": "Used in bitter gourd curry, stir-fry, stuffed preparations, chips and pickles. Blanching or salting is commonly used to moderate bitterness in cooking.",
+    "keywords": [
+      "bitter gourd",
+      "karela",
+      "bitter melon",
+      "gourd",
+      "vegetable"
+    ],
+    "unit": "kg",
+    "attributes": {
+      "botanical_name": "Momordica charantia",
+      "plant_part": "fruit",
+      "primary_use": "culinary",
+      "common_form": "fresh"
+    },
+    "image_search_terms": "bitter gourd bitter melon",
+    "preferred_visual_description": "Photograph of bitter gourd fruit."
+  },
+  {
+    "slug": "ridge-gourd",
+    "catalogue_id": "m14:ridge-gourd",
+    "name": "Ridge Gourd",
+    "category": "Vegetables",
+    "subcategory": "Gourds",
+    "description": "Ridge gourd is a long green cucurbit with sharp ridges and spongy flesh. Tender fruit is cooked in curries and chutneys, and the fibrous interior becomes tough in mature fruit.",
+    "varieties": [
+      "Long green ridge types",
+      "Medium ridge types",
+      "Pale green local types",
+      "Dark green selections"
+    ],
+    "quality_grading": "Grade fruit by tender rind, bright green colour, fresh stalk, uniform ridges and light weight. Reject hard, fibrous, yellowed or bruised fruit.",
+    "storage_handling": "Handle gently and keep in shaded, ventilated storage. Ridge gourd loses moisture quickly; cool storage extends freshness for a short period.",
+    "uses": "Used in ridge gourd curry, chutney, dal and stir-fry. Tender fruit is also used in soups and mixed vegetable dishes.",
+    "keywords": [
+      "ridge gourd",
+      "turai",
+      "luffa",
+      "gourd vegetable",
+      "green vegetable"
+    ],
+    "unit": "kg",
+    "attributes": {
+      "botanical_name": "Luffa acutangula",
+      "plant_part": "fruit",
+      "primary_use": "culinary",
+      "common_form": "fresh"
+    },
+    "image_search_terms": "ridge gourd luffa vegetable",
+    "preferred_visual_description": "Photograph of ridge gourd fruit."
+  },
+  {
+    "slug": "sponge-gourd",
+    "catalogue_id": "m14:sponge-gourd",
+    "name": "Sponge Gourd",
+    "category": "Vegetables",
+    "subcategory": "Gourds",
+    "description": "Sponge gourd is a smooth, cylindrical green cucurbit also called smooth luffa. Young fruit is eaten as a vegetable, while mature fruit develops a fibrous skeleton used as a natural sponge.",
+    "varieties": [
+      "Smooth green luffa",
+      "Long cylindrical types",
+      "Short local types",
+      "Pale green selections"
+    ],
+    "quality_grading": "Grade young fruit by firmness, uniform green colour, fresh ends and absence of wrinkles or soft spots. Large, light fruit is often over-mature.",
+    "storage_handling": "Keep fruit in shaded, ventilated crates. Sponge gourd is perishable and loses moisture; avoid wet storage and rough handling.",
+    "uses": "Used in curries, dal, stir-fry and soups when young. Mature fruit is dried for fibre and household sponge use.",
+    "keywords": [
+      "sponge gourd",
+      "smooth luffa",
+      "gourd",
+      "vegetable",
+      "nethi beerakaya"
+    ],
+    "unit": "kg",
+    "attributes": {
+      "botanical_name": "Luffa aegyptiaca",
+      "plant_part": "fruit",
+      "primary_use": "culinary",
+      "common_form": "fresh"
+    },
+    "image_search_terms": "sponge gourd smooth luffa",
+    "preferred_visual_description": "Photograph of smooth luffa or sponge gourd fruit."
+  },
+  {
+    "slug": "snake-gourd",
+    "catalogue_id": "m14:snake-gourd",
+    "name": "Snake Gourd",
+    "category": "Vegetables",
+    "subcategory": "Gourds",
+    "description": "Snake gourd is a long, slender cucurbit with pale green skin and soft white flesh. Tender fruit is used in curries, chutneys and stir-fries, and is harvested before the seed coat hardens.",
+    "varieties": [
+      "Long pale green types",
+      "Medium slender types",
+      "Striped local types",
+      "Short round types"
+    ],
+    "quality_grading": "Grade fruit by tenderness, fresh stalk, smooth pale skin, uniform shape and absence of soft spots or yellowing. Tough or seed-hardened fruit is downgraded.",
+    "storage_handling": "Store in shaded, ventilated conditions and market quickly. Handle carefully to avoid bruising; do not stack heavy produce on top.",
+    "uses": "Used in snake gourd curry, chutney, dal and stir-fry. Tender fruit is also added to mixed vegetable preparations.",
+    "keywords": [
+      "snake gourd",
+      "padwal",
+      "cucurbit",
+      "gourd vegetable",
+      "green vegetable"
+    ],
+    "unit": "kg",
+    "attributes": {
+      "botanical_name": "Trichosanthes cucumerina",
+      "plant_part": "fruit",
+      "primary_use": "culinary",
+      "common_form": "fresh"
+    },
+    "image_search_terms": "snake gourd vegetable",
+    "preferred_visual_description": "Photograph of snake gourd fruit."
+  },
+  {
+    "slug": "pumpkin",
+    "catalogue_id": "m14:pumpkin",
+    "name": "Pumpkin",
+    "category": "Vegetables",
+    "subcategory": "Gourds",
+    "description": "Pumpkin is a large orange or green cucurbit with dense sweet flesh. It is grown for vegetable curries, soups and sweets, and mature fruit stores better than most tender gourds.",
+    "varieties": [
+      "Orange pumpkin",
+      "Green pumpkin",
+      "Round pumpkin",
+      "Local monsoon types"
+    ],
+    "quality_grading": "Grade fruit by firm hard rind, bright flesh colour, good weight, sound stem and absence of soft spots, cracks and decay. Cut surfaces should be clean and bright.",
+    "storage_handling": "Mature whole fruit stores in a cool, dry, ventilated place. Keep cut pieces covered and cold; protect whole fruit from dampness and impact.",
+    "uses": "Used in pumpkin curry, sambar, soup, halwa and sweets. Seeds are dried and roasted as a snack.",
+    "keywords": [
+      "pumpkin",
+      "kaddu",
+      "gourd",
+      "winter squash",
+      "orange pumpkin"
+    ],
+    "unit": "kg",
+    "attributes": {
+      "botanical_name": "Cucurbita moschata",
+      "plant_part": "fruit",
+      "primary_use": "culinary",
+      "common_form": "fresh"
+    },
+    "image_search_terms": "pumpkin fruit orange",
+    "preferred_visual_description": "Photograph of a whole or cut pumpkin fruit."
+  },
+  {
+    "slug": "cauliflower",
+    "catalogue_id": "m14:cauliflower",
+    "name": "Cauliflower",
+    "category": "Vegetables",
+    "subcategory": "Cole Crops",
+    "description": "Cauliflower is a cool-season cole crop grown for its compact white curd. Curd size, tightness and leaf protection affect market quality, and the crop is used in curries, fries and pickles.",
+    "varieties": [
+      "Snowball types",
+      "Pusa Snowball selections",
+      "Mid-season hybrids",
+      "Late-season types"
+    ],
+    "quality_grading": "Grade heads by firm compact white curd, tight dry leaves, uniform size and absence of yellowing, browning, loose curd and insect damage. Reject soft or discoloured curd.",
+    "storage_handling": "Keep heads cool and humid with outer leaves intact for protection. Avoid rough handling and condensation; cauliflower loses quality quickly when warm.",
+    "uses": "Used in aloo gobi, samosa fillings, fries, mixed vegetables and pickles. Curd is also blanched and frozen for later use.",
+    "keywords": [
+      "cauliflower",
+      "gobi",
+      "cole crop",
+      "white curd",
+      "vegetable"
+    ],
+    "unit": "piece",
+    "attributes": {
+      "botanical_name": "Brassica oleracea var. botrytis",
+      "plant_part": "curd",
+      "primary_use": "culinary",
+      "common_form": "fresh"
+    },
+    "image_search_terms": "cauliflower head vegetable",
+    "preferred_visual_description": "Photograph of a cauliflower head with leaves."
+  },
+  {
+    "slug": "cabbage",
+    "catalogue_id": "m14:cabbage",
+    "name": "Cabbage",
+    "category": "Vegetables",
+    "subcategory": "Cole Crops",
+    "description": "Cabbage is a leafy cole crop forming a dense round or conical head of overlapping leaves. It is used in salads, stir-fries, curries and stuffed dishes, and stores well under cool conditions.",
+    "varieties": [
+      "Green round cabbage",
+      "Pusa Drumhead type",
+      "Conical local types",
+      "Red cabbage"
+    ],
+    "quality_grading": "Grade heads by firmness, compactness, uniform size, fresh wrapper leaves and absence of cracks, yellowing and black spots. Loose or soft heads are downgraded.",
+    "storage_handling": "Store heads cool and humid with a few outer leaves attached. Ventilate storage and remove damaged heads to limit decay.",
+    "uses": "Used in cabbage sabzi, salads, noodles, stir-fry and stuffed rolls. Outer leaves are also used in some steamed preparations.",
+    "keywords": [
+      "cabbage",
+      "patta gobi",
+      "cole crop",
+      "green cabbage",
+      "leafy head"
+    ],
+    "unit": "piece",
+    "attributes": {
+      "botanical_name": "Brassica oleracea var. capitata",
+      "plant_part": "leafy head",
+      "primary_use": "culinary",
+      "common_form": "fresh"
+    },
+    "image_search_terms": "cabbage head green",
+    "preferred_visual_description": "Photograph of a fresh cabbage head."
+  },
+  {
+    "slug": "spinach",
+    "catalogue_id": "m14:spinach",
+    "name": "Spinach",
+    "category": "Vegetables",
+    "subcategory": "Leafy Vegetables",
+    "description": "Spinach is a cool-season leafy vegetable grown for tender green leaves. It is sold in bunches or as loose leaves and is used in curries, dal, stir-fry and soups.",
+    "varieties": [
+      "All Green",
+      "Pusa Jyoti",
+      "Savoy types",
+      "Local green types"
+    ],
+    "quality_grading": "Grade leaves by freshness, tender texture, deep green colour, clean stems and absence of yellowing, wilting and sliminess. Remove roots and damaged leaves before sale.",
+    "storage_handling": "Keep leaves cool and humid; market quickly because spinach wilts and spoils fast. Avoid washing before storage and remove damaged leaves.",
+    "uses": "Used in palak paneer, dal, soups, cutlets and mixed vegetables. Tender leaves are also juiced or blended into dough and gravy.",
+    "keywords": [
+      "spinach",
+      "palak",
+      "leafy vegetable",
+      "green leaves",
+      "saag"
+    ],
+    "unit": "bunch",
+    "attributes": {
+      "botanical_name": "Spinacia oleracea",
+      "plant_part": "leaf",
+      "primary_use": "culinary",
+      "common_form": "fresh"
+    },
+    "image_search_terms": "spinach leaves bunch",
+    "preferred_visual_description": "Photograph of fresh spinach leaves."
+  },
+  {
+    "slug": "amaranth-leaves",
+    "catalogue_id": "m14:amaranth-leaves",
+    "name": "Amaranth Leaves",
+    "category": "Vegetables",
+    "subcategory": "Leafy Vegetables",
+    "description": "Amaranth leaves are tender greens harvested from several Amaranthus species. Red, green and mixed-leaf types are sold in bunches and used in dal, stir-fry and soups.",
+    "varieties": [
+      "Red amaranth",
+      "Green amaranth",
+      "Mixed red-green types",
+      "Local leafy selections"
+    ],
+    "quality_grading": "Grade bunches by fresh tender leaves, bright colour, clean stems and absence of yellowing, flowering shoots and wilting. Over-mature fibrous stems are removed.",
+    "storage_handling": "Keep bunches cool and humid, or stand stems in clean water for short market holding. Amaranth wilts quickly and should be sold soon after harvest.",
+    "uses": "Used in amaranth dal, stir-fry, soups and mixed greens. Red-leaf types are also used to colour traditional dishes.",
+    "keywords": [
+      "amaranth leaves",
+      "chaulai",
+      "thotakura",
+      "leafy vegetable",
+      "red amaranth"
+    ],
+    "unit": "bunch",
+    "attributes": {
+      "botanical_name": "Amaranthus spp.",
+      "plant_part": "leaf and stem",
+      "primary_use": "culinary",
+      "common_form": "fresh"
+    },
+    "image_search_terms": "amaranth leaves red green",
+    "preferred_visual_description": "Photograph of fresh amaranth leaves."
+  },
+  {
+    "slug": "fenugreek-leaves",
+    "catalogue_id": "m14:fenugreek-leaves",
+    "name": "Fenugreek Leaves",
+    "category": "Vegetables",
+    "subcategory": "Leafy Vegetables",
+    "description": "Fenugreek leaves, called methi, are aromatic leafy greens with a distinct bitter note. Tender leaves and stems are sold in bunches and used in curries, paratha and dal.",
+    "varieties": [
+      "Regular methi",
+      "Kasuri methi plant",
+      "Broad leaf types",
+      "Local greens"
+    ],
+    "quality_grading": "Grade bunches by tender stems, fresh green leaves, clean roots and absence of yellowing, wilting and seed formation. Remove yellow leaves before sale.",
+    "storage_handling": "Keep bunches cool and humid, or stand stems in water briefly. Fenugreek wilts quickly; avoid crushing leaves and sell fresh.",
+    "uses": "Used in methi sabzi, paratha, dal, chicken and fish curries, and as a flavouring herb. Dried leaves are used as kasuri methi.",
+    "keywords": [
+      "fenugreek leaves",
+      "methi",
+      "menthiku",
+      "leafy vegetable",
+      "bitter greens"
+    ],
+    "unit": "bunch",
+    "attributes": {
+      "botanical_name": "Trigonella foenum-graecum",
+      "plant_part": "leaf and stem",
+      "primary_use": "culinary",
+      "common_form": "fresh"
+    },
+    "image_search_terms": "fenugreek leaves methi",
+    "preferred_visual_description": "Photograph of fresh fenugreek leaves."
+  },
+  {
+    "slug": "mustard-greens",
+    "catalogue_id": "m14:mustard-greens",
+    "name": "Mustard Greens",
+    "category": "Vegetables",
+    "subcategory": "Leafy Vegetables",
+    "description": "Mustard greens, or sarson ka saag, are pungent leafy greens grown in cool seasons. Broad green leaves are cooked into saag and curries and are a common winter vegetable in northern India.",
+    "varieties": [
+      "Broad leaf sarson",
+      "Pusa Saag type",
+      "Curly leaf types",
+      "Local winter greens"
+    ],
+    "quality_grading": "Grade leaves by freshness, tender texture, uniform green colour and absence of yellowing, insect holes and bolting stems. Remove coarse stems and damaged leaves.",
+    "storage_handling": "Keep leaves cool and humid and sell quickly. Avoid washing before storage; remove damaged leaves to slow spoilage.",
+    "uses": "Used in sarson ka saag, curries, paratha and mixed greens. Baby leaves are also added to salads and stir-fries.",
+    "keywords": [
+      "mustard greens",
+      "sarson",
+      "saag",
+      "leafy vegetable",
+      "winter greens"
+    ],
+    "unit": "bunch",
+    "attributes": {
+      "botanical_name": "Brassica juncea",
+      "plant_part": "leaf",
+      "primary_use": "culinary",
+      "common_form": "fresh"
+    },
+    "image_search_terms": "mustard greens leaves",
+    "preferred_visual_description": "Photograph of fresh mustard greens leaves."
+  },
+  {
+    "slug": "drumstick-pods",
+    "catalogue_id": "m14:drumstick-pods",
+    "name": "Drumstick Pods",
+    "category": "Vegetables",
+    "subcategory": "Pod Vegetables",
+    "description": "Drumstick pods are the long green seed pods of the moringa tree. Tender pods are cooked in sambar, curry and soup, while mature pods become fibrous and are usually discarded.",
+    "varieties": [
+      "PKM-1 type",
+      "PKM-2 type",
+      "Local long green types",
+      "Short pod selections"
+    ],
+    "quality_grading": "Grade pods by slender shape, tender texture, bright green colour, easy snapping and absence of browning, bruising and fibrous hardening. Reject dry or blackened pods.",
+    "storage_handling": "Keep pods in shaded, ventilated conditions and market quickly. Drumstick pods wilt and toughen with time; avoid wet storage.",
+    "uses": "Used in sambar, drumstick curry, soup and mixed vegetable dishes. Tender leaves and flowers are also edible in season.",
+    "keywords": [
+      "drumstick",
+      "moringa pods",
+      "murungakkai",
+      "pod vegetable",
+      "moringa"
+    ],
+    "unit": "kg",
+    "attributes": {
+      "botanical_name": "Moringa oleifera",
+      "plant_part": "pod",
+      "primary_use": "culinary",
+      "common_form": "fresh"
+    },
+    "image_search_terms": "moringa drumstick pods",
+    "preferred_visual_description": "Photograph of moringa or drumstick pods."
+  },
+  {
+    "slug": "green-peas",
+    "catalogue_id": "m14:green-peas",
+    "name": "Green Peas",
+    "category": "Vegetables",
+    "subcategory": "Pod Vegetables",
+    "description": "Green peas are tender seeds harvested from immature pea pods. They are sold shelled or in pods and used in pulao, curries, stuffed paratha and mixed vegetables.",
+    "varieties": [
+      "Arkel type",
+      "Azad P-1 type",
+      "Sugar snap types",
+      "Local garden pea types"
+    ],
+    "quality_grading": "Grade pods by green colour, full tender seeds, fresh stalk and absence of yellowing, mildew and pod damage. Shelled peas should be sweet, firm and free of shrivelling.",
+    "storage_handling": "Keep unshelled pods cool and humid. Shelled peas lose sweetness quickly and are best cooled or frozen soon after shelling.",
+    "uses": "Used in matar pulao, matar paneer, curries, samosa fillings and mixed vegetables. Fresh peas are also blanched and frozen.",
+    "keywords": [
+      "green peas",
+      "matar",
+      "pea pods",
+      "garden pea",
+      "vegetable"
+    ],
+    "unit": "kg",
+    "attributes": {
+      "botanical_name": "Pisum sativum",
+      "plant_part": "seed",
+      "primary_use": "culinary",
+      "common_form": "fresh shelled or podded"
+    },
+    "image_search_terms": "green peas pods",
+    "preferred_visual_description": "Photograph of fresh green peas in pods or shelled."
+  },
+  {
+    "slug": "mango",
+    "catalogue_id": "m14:mango",
+    "name": "Mango",
+    "category": "Fruits",
+    "subcategory": "Tropical Fruits",
+    "description": "Mango is a tropical tree fruit with a sweet aromatic pulp and a single large stone. Indian cultivars differ in skin colour, fibre content, aroma and harvest season, from early table mangoes to late-season types.",
+    "varieties": [
+      "Alphonso",
+      "Kesar",
+      "Langra",
+      "Dasheri",
+      "Totapuri"
+    ],
+    "quality_grading": "Grade fruit by mature size, firmness, clean skin, uniform colour and absence of bruises, sap burn, latex stains and decay. Fruit is harvested mature but firm for transport.",
+    "storage_handling": "Ripen mature green fruit in ventilated crates at ambient temperature. Ripe mangoes are cool-stored briefly; avoid chilling injury and keep fruit dry.",
+    "uses": "Eaten fresh, sliced or blended. Used in chutneys, pickles, aam panna, juices, ice creams and sweets, and totapuri types are used for pulp and processing.",
+    "keywords": [
+      "mango",
+      "aam",
+      "tropical fruit",
+      "alphonso",
+      "kesar",
+      "table fruit"
+    ],
+    "unit": "kg",
+    "attributes": {
+      "botanical_name": "Mangifera indica",
+      "plant_part": "fruit",
+      "primary_use": "table fruit and processing",
+      "common_form": "fresh"
+    },
+    "image_search_terms": "mango fruit ripe",
+    "preferred_visual_description": "Photograph of whole ripe mango fruit."
+  },
+  {
+    "slug": "banana",
+    "catalogue_id": "m14:banana",
+    "name": "Banana",
+    "category": "Fruits",
+    "subcategory": "Tropical Fruits",
+    "description": "Banana is a tropical fruit sold in hands or bunches and eaten fresh or cooked. Culinary types are firmer and starchier, while dessert types are sweet and soft when ripe.",
+    "varieties": [
+      "Robusta",
+      "Grand Naine",
+      "Red banana",
+      "Nendran",
+      "Yelakki"
+    ],
+    "quality_grading": "Grade hands by finger size, firmness, plumpness, clean skin and even ripening. Reject split, bruised, mouldy or over-ripe fruit for transport lots.",
+    "storage_handling": "Handle hands by the stalk and avoid bruising. Transport green or semi-ripe fruit in ventilated crates; ripe bananas are sensitive to low temperature and should not be chilled.",
+    "uses": "Eaten fresh as a dessert fruit. Culinary bananas are used in chips, fritters, halwa and steamed dishes; ripe fruit is used in smoothies and baby food.",
+    "keywords": [
+      "banana",
+      "kela",
+      "tropical fruit",
+      "robusta",
+      "nendran",
+      "dessert fruit"
+    ],
+    "unit": "dozen",
+    "attributes": {
+      "botanical_name": "Musa spp.",
+      "plant_part": "fruit",
+      "primary_use": "table fruit and cooking",
+      "common_form": "fresh"
+    },
+    "image_search_terms": "banana fruit bunch",
+    "preferred_visual_description": "Photograph of banana fruit or a bunch of bananas."
+  },
+  {
+    "slug": "guava",
+    "catalogue_id": "m14:guava",
+    "name": "Guava",
+    "category": "Fruits",
+    "subcategory": "Tropical Fruits",
+    "description": "Guava is a tropical fruit with pale green to yellow skin and white, pink or red granular flesh. It is eaten fresh and used in jams, juices and preserves, with firmness and seediness varying by cultivar.",
+    "varieties": [
+      "Allahabad Safeda",
+      "Lalit",
+      "Sardar",
+      "Pink guava",
+      "Local white types"
+    ],
+    "quality_grading": "Grade fruit by firmness, thin skin, uniform size, pleasant aroma and absence of bruises, borer holes and decay. Soft or mushy fruit is separated for processing.",
+    "storage_handling": "Keep fruit cool and ventilated. Guava bruises easily and is perishable; handle in single layers or padded crates and market quickly.",
+    "uses": "Eaten fresh with salt or chilli. Used in jam, jelly, juice, nectar, fruit salad and pickle; pink types are often preferred for juice.",
+    "keywords": [
+      "guava",
+      "amrood",
+      "tropical fruit",
+      "allahabad safeda",
+      "pink guava"
+    ],
+    "unit": "kg",
+    "attributes": {
+      "botanical_name": "Psidium guajava",
+      "plant_part": "fruit",
+      "primary_use": "table fruit and processing",
+      "common_form": "fresh"
+    },
+    "image_search_terms": "guava fruit whole",
+    "preferred_visual_description": "Photograph of whole guava fruit."
+  },
+  {
+    "slug": "papaya",
+    "catalogue_id": "m14:papaya",
+    "name": "Papaya",
+    "category": "Fruits",
+    "subcategory": "Tropical Fruits",
+    "description": "Papaya is a tropical fruit with orange-red sweet flesh and a central cavity of black seeds. Ripe fruit is eaten fresh, while unripe green fruit is cooked as a vegetable in curries and salads.",
+    "varieties": [
+      "Red Lady",
+      "Taiwan types",
+      "Pusa Delicious",
+      "Local green papaya types"
+    ],
+    "quality_grading": "Grade ripe fruit by yellow-orange skin, slight give, uniform shape and absence of soft rot, bruising and skin disease. Green fruit is graded by firmness and clean skin.",
+    "storage_handling": "Store ripe fruit cool and ventilated; handle carefully because skin is fragile. Green fruit is held in shade and sold quickly for cooking.",
+    "uses": "Eaten fresh for breakfast and desserts. Green papaya is used in curries, sambar, salads and pickles; ripe fruit is blended into juices and smoothies.",
+    "keywords": [
+      "papaya",
+      "papita",
+      "tropical fruit",
+      "red lady",
+      "green papaya"
+    ],
+    "unit": "kg",
+    "attributes": {
+      "botanical_name": "Carica papaya",
+      "plant_part": "fruit",
+      "primary_use": "table fruit and cooking",
+      "common_form": "fresh ripe or green"
+    },
+    "image_search_terms": "papaya fruit ripe",
+    "preferred_visual_description": "Photograph of papaya fruit, whole or cut."
+  },
+  {
+    "slug": "pineapple",
+    "catalogue_id": "m14:pineapple",
+    "name": "Pineapple",
+    "category": "Fruits",
+    "subcategory": "Tropical Fruits",
+    "description": "Pineapple is a tropical fruit formed from a compact cluster of flowers and covered by a rough, spiny rind. It is sold fresh for slicing, juice and desserts, with acidity and sugar balancing as fruit matures.",
+    "varieties": [
+      "Queen",
+      "Mauritius",
+      "Giant Kew",
+      "Amrutha",
+      "Local hill types"
+    ],
+    "quality_grading": "Grade fruit by firmness, fresh green crown, plump shape, golden colour at the base and absence of soft spots, cracking and fungal growth. Old, dried crowns indicate poor freshness.",
+    "storage_handling": "Handle by the crown and keep fruit in shaded, ventilated storage. Ripe pineapple is held cool; avoid rough handling and long warm holding.",
+    "uses": "Eaten fresh as slices or chunks. Used in juices, smoothies, fruit salad, desserts, pickles and cooked sweet-sour dishes.",
+    "keywords": [
+      "pineapple",
+      "ananas",
+      "tropical fruit",
+      "queen pineapple",
+      "juice fruit"
+    ],
+    "unit": "piece",
+    "attributes": {
+      "botanical_name": "Ananas comosus",
+      "plant_part": "multiple fruit",
+      "primary_use": "table fruit and juice",
+      "common_form": "fresh"
+    },
+    "image_search_terms": "pineapple fruit whole",
+    "preferred_visual_description": "Photograph of a whole pineapple fruit."
+  },
+  {
+    "slug": "jackfruit",
+    "catalogue_id": "m14:jackfruit",
+    "name": "Jackfruit",
+    "category": "Fruits",
+    "subcategory": "Tropical Fruits",
+    "description": "Jackfruit is a large tropical tree fruit containing many sweet yellow bulbs around edible seeds. Ripe bulbs are eaten fresh, while tender green fruit is cooked as a starchy vegetable in curries.",
+    "varieties": [
+      "Muttom Varikka",
+      "Koozha",
+      "All season types",
+      "Local barker types"
+    ],
+    "quality_grading": "Grade ripe fruit by even maturity, bright bulb colour, firm sweet bulbs and absence of sour odour, rot and insect damage. Green fruit is selected by firmness and size.",
+    "storage_handling": "Open fruit should be sold quickly or kept cool and covered. Whole mature fruit is held in shade; cut bulbs are highly perishable and must be refrigerated.",
+    "uses": "Ripe bulbs are eaten fresh and used in desserts and chips. Tender green fruit is cooked in jackfruit curry, stir-fry and chips; seeds are boiled or roasted.",
+    "keywords": [
+      "jackfruit",
+      "kathal",
+      "tropical fruit",
+      "chakka",
+      "green jackfruit"
+    ],
+    "unit": "kg",
+    "attributes": {
+      "botanical_name": "Artocarpus heterophyllus",
+      "plant_part": "multiple fruit and bulb",
+      "primary_use": "table fruit and cooking",
+      "common_form": "fresh ripe or tender"
+    },
+    "image_search_terms": "jackfruit fruit cut",
+    "preferred_visual_description": "Photograph of jackfruit fruit or yellow bulbs."
+  },
+  {
+    "slug": "sapota",
+    "catalogue_id": "m14:sapota",
+    "name": "Sapota (Chikoo)",
+    "category": "Fruits",
+    "subcategory": "Tropical Fruits",
+    "description": "Sapota, also called chikoo or sapodilla, is a brown-skinned tropical fruit with soft, sweet, malty flesh. Fruit is eaten fresh and used in milkshakes and desserts when fully ripened.",
+    "varieties": [
+      "Kalipatti",
+      "Cricket Ball",
+      "Dwarapudi",
+      "PKM-1",
+      "Local types"
+    ],
+    "quality_grading": "Grade fruit by smooth brown skin, firmness with slight give, uniform size and absence of shrivelling, cracking and decay. Hard fruit is immature and astringent.",
+    "storage_handling": "Ripen firm fruit at ambient temperature and handle gently once soft. Ripe sapota bruises easily and has a short shelf life; keep cool and dry.",
+    "uses": "Eaten fresh as a spoonable dessert fruit. Used in milkshakes, ice cream, fruit salad and sweets, and blended into smoothies.",
+    "keywords": [
+      "sapota",
+      "chikoo",
+      "sapodilla",
+      "tropical fruit",
+      "milkshake fruit"
+    ],
+    "unit": "kg",
+    "attributes": {
+      "botanical_name": "Manilkara zapota",
+      "plant_part": "fruit",
+      "primary_use": "table fruit",
+      "common_form": "fresh"
+    },
+    "image_search_terms": "sapota sapodilla fruit",
+    "preferred_visual_description": "Photograph of sapota or sapodilla fruit."
+  },
+  {
+    "slug": "custard-apple",
+    "catalogue_id": "m14:custard-apple",
+    "name": "Custard Apple",
+    "category": "Fruits",
+    "subcategory": "Tropical Fruits",
+    "description": "Custard apple is a knobbly green fruit with sweet white segmented pulp and dark seeds. It is a seasonal fruit eaten fresh, usually after ripening until the skin gives slightly.",
+    "varieties": [
+      "Balaji",
+      "Arka Sahan",
+      "Bangalore local types",
+      "Red soil selections"
+    ],
+    "quality_grading": "Grade fruit by plump shape, intact skin, even maturity and absence of brown patches, cracking and decay. Overripe fruit with fermented smell is rejected.",
+    "storage_handling": "Ripen firm fruit in ventilated shade and handle gently when soft. Ripe fruit is highly perishable; keep cool and sell within a short period.",
+    "uses": "Eaten fresh by spooning out the pulp. Used in milkshakes, ice creams, fruit salads and desserts, and the pulp can be frozen for short storage.",
+    "keywords": [
+      "custard apple",
+      "sitaphal",
+      "cherimoya",
+      "seasonal fruit",
+      "tropical fruit"
+    ],
+    "unit": "kg",
+    "attributes": {
+      "botanical_name": "Annona squamosa",
+      "plant_part": "fruit",
+      "primary_use": "table fruit",
+      "common_form": "fresh"
+    },
+    "image_search_terms": "custard apple fruit",
+    "preferred_visual_description": "Photograph of custard apple fruit."
+  },
+  {
+    "slug": "orange",
+    "catalogue_id": "m14:orange",
+    "name": "Orange",
+    "category": "Fruits",
+    "subcategory": "Citrus Fruits",
+    "description": "Orange is a citrus fruit with sweet-tart juice and easy-to-peel segmented flesh. Indian oranges range from thin-skinned juice types to firm table types, with colour and acidity varying by season.",
+    "varieties": [
+      "Nagpur Santra",
+      "Sathgudi",
+      "Coorg orange",
+      "Kinnow-type citrus",
+      "Local juice types"
+    ],
+    "quality_grading": "Grade fruit by firmness, smooth bright skin, heavy juice content, uniform size and absence of soft spots, splitting and mould. Loose, lightweight fruit is downgraded.",
+    "storage_handling": "Keep fruit in ventilated crates in cool, humid conditions. Avoid rough handling and damp stacking; citrus fruit is sensitive to bruising and mould.",
+    "uses": "Eaten fresh and used in juices, salads, marmalade and desserts. Juice types are pressed or blended; peel is used for zesting and preserves.",
+    "keywords": [
+      "orange",
+      "santra",
+      "citrus fruit",
+      "juice fruit",
+      "nagpur orange"
+    ],
+    "unit": "kg",
+    "attributes": {
+      "botanical_name": "Citrus sinensis",
+      "plant_part": "fruit",
+      "primary_use": "table fruit and juice",
+      "common_form": "fresh"
+    },
+    "image_search_terms": "orange fruit citrus",
+    "preferred_visual_description": "Photograph of whole oranges."
+  },
+  {
+    "slug": "sweet-lime",
+    "catalogue_id": "m14:sweet-lime",
+    "name": "Sweet Lime (Mosambi)",
+    "category": "Fruits",
+    "subcategory": "Citrus Fruits",
+    "description": "Sweet lime, or mosambi, is a mild citrus fruit with pale green to yellow skin and sweet, low-acid juice. It is mainly used for fresh juice and eaten fresh as a seasonal fruit.",
+    "varieties": [
+      "Local mosambi",
+      "Pale green selections",
+      "Thin skin types",
+      "Seedless selections"
+    ],
+    "quality_grading": "Grade fruit by smooth thin skin, medium size, juiciness, firmness and absence of dry patches, splitting and decay. Very hard or puffy fruit often has little juice.",
+    "storage_handling": "Keep fruit shaded or cool and ventilated. Handle gently to avoid bruising; sweet lime juice quality declines with long warm storage.",
+    "uses": "Mostly juiced, often with salt or sugar. Eaten fresh as slices and used in salads and cold drinks.",
+    "keywords": [
+      "sweet lime",
+      "mosambi",
+      "citrus fruit",
+      "juice fruit",
+      "mausambi"
+    ],
+    "unit": "kg",
+    "attributes": {
+      "botanical_name": "Citrus limetta",
+      "plant_part": "fruit",
+      "primary_use": "juice and table fruit",
+      "common_form": "fresh"
+    },
+    "image_search_terms": "sweet lime mosambi fruit",
+    "preferred_visual_description": "Photograph of sweet lime fruit."
+  },
+  {
+    "slug": "lemon",
+    "catalogue_id": "m14:lemon",
+    "name": "Lemon",
+    "category": "Fruits",
+    "subcategory": "Citrus Fruits",
+    "description": "Lemon is a small acidic citrus fruit used for souring food, garnishing and making pickles and drinks. Indian types include round and oval lemons with thin or thick rind.",
+    "varieties": [
+      "Kagzi lemon",
+      "Assam lemon",
+      "Hill lemon",
+      "Punjab Galgal"
+    ],
+    "quality_grading": "Grade fruit by firmness, thin skin, high juice content, uniform green-yellow colour and absence of soft spots, splitting and mould. Shrivelled fruit is downgraded.",
+    "storage_handling": "Store in cool, humid, ventilated conditions. Lemons hold longer than most citrus under cool storage; remove damaged fruit to limit mould.",
+    "uses": "Used for juice, seasoning, marinades, salads, pickles and preserves. Peel is used for zest and flavouring.",
+    "keywords": [
+      "lemon",
+      "nimbu",
+      "citrus fruit",
+      "acidic fruit",
+      "pickle fruit"
+    ],
+    "unit": "kg",
+    "attributes": {
+      "botanical_name": "Citrus limon",
+      "plant_part": "fruit",
+      "primary_use": "seasoning and juice",
+      "common_form": "fresh"
+    },
+    "image_search_terms": "lemon fruit citrus",
+    "preferred_visual_description": "Photograph of lemon fruit."
+  },
+  {
+    "slug": "grapefruit",
+    "catalogue_id": "m14:grapefruit",
+    "name": "Grapefruit",
+    "category": "Fruits",
+    "subcategory": "Citrus Fruits",
+    "description": "Grapefruit is a large citrus fruit with tart-sweet segmented flesh and a thick aromatic rind. It is eaten fresh, juiced or used in salads, with flesh colour varying from pale yellow to pink.",
+    "varieties": [
+      "Marsh",
+      "Ruby Red",
+      "Star Ruby",
+      "Local white types"
+    ],
+    "quality_grading": "Grade fruit by firmness, heavy weight, smooth skin, uniform shape and absence of soft spots, splitting and mould. Fruit should feel heavy for its size.",
+    "storage_handling": "Keep fruit cool and ventilated. Grapefruit bruises and develops mould when held wet or warm; handle gently and remove damaged fruit.",
+    "uses": "Eaten fresh as segments, juiced, or used in fruit salads and desserts. Peel and rind are used for marmalade and flavouring.",
+    "keywords": [
+      "grapefruit",
+      "citrus fruit",
+      "juice fruit",
+      "pink grapefruit",
+      "citrus"
+    ],
+    "unit": "kg",
+    "attributes": {
+      "botanical_name": "Citrus paradisi",
+      "plant_part": "fruit",
+      "primary_use": "table fruit and juice",
+      "common_form": "fresh"
+    },
+    "image_search_terms": "grapefruit fruit citrus",
+    "preferred_visual_description": "Photograph of grapefruit fruit."
+  },
+  {
+    "slug": "mandarin",
+    "catalogue_id": "m14:mandarin",
+    "name": "Mandarin",
+    "category": "Fruits",
+    "subcategory": "Citrus Fruits",
+    "description": "Mandarin is a small, easy-peeling citrus fruit with sweet orange segments. It is sold fresh for eating, lunches and desserts and is also used in juices and fruit salads.",
+    "varieties": [
+      "Nagpur mandarin",
+      "Khasi mandarin",
+      "Coorg mandarin",
+      "Kinnow"
+    ],
+    "quality_grading": "Grade fruit by firmness, bright colour, loose peel, juicy segments and absence of soft spots, drying and mould. Heavy fruit is preferred over light, dried fruit.",
+    "storage_handling": "Store in cool, humid, ventilated conditions. Mandarin dislikes rough handling and prolonged warm storage; remove damaged fruit promptly.",
+    "uses": "Eaten fresh as peeled segments. Used in juices, fruit salads, desserts and marmalade; peel is used for zest and flavouring.",
+    "keywords": [
+      "mandarin",
+      "orange",
+      "citrus fruit",
+      "nagpur mandarin",
+      "khasi mandarin"
+    ],
+    "unit": "kg",
+    "attributes": {
+      "botanical_name": "Citrus reticulata",
+      "plant_part": "fruit",
+      "primary_use": "table fruit",
+      "common_form": "fresh"
+    },
+    "image_search_terms": "mandarin citrus fruit orange",
+    "preferred_visual_description": "Photograph of mandarin citrus fruit."
+  },
+  {
+    "slug": "apple",
+    "catalogue_id": "m14:apple",
+    "name": "Apple",
+    "category": "Fruits",
+    "subcategory": "Seasonal Fruits",
+    "description": "Apple is a temperate tree fruit grown in cooler hill regions of India. Fruit is eaten fresh and used in juices, salads and desserts, with colour, crispness and acidity varying by cultivar.",
+    "varieties": [
+      "Royal Delicious",
+      "Red Delicious",
+      "Golden Delicious",
+      "Granny Smith",
+      "Ambri"
+    ],
+    "quality_grading": "Grade fruit by firmness, smooth unblemished skin, bright colour, uniform size and absence of bruising, bitter pit and decay. Soft or mealy fruit is downgraded.",
+    "storage_handling": "Store fruit cool and humid, preferably under refrigeration. Apples absorb odours and bruise easily; handle carefully and keep away from strong-smelling produce.",
+    "uses": "Eaten fresh as a table fruit. Used in salads, juices, pies, jams and desserts, and cooked into chutney and preserves.",
+    "keywords": [
+      "apple",
+      "seb",
+      "temperate fruit",
+      "hill fruit",
+      "table fruit"
+    ],
+    "unit": "kg",
+    "attributes": {
+      "botanical_name": "Malus domestica",
+      "plant_part": "fruit",
+      "primary_use": "table fruit",
+      "common_form": "fresh"
+    },
+    "image_search_terms": "apple fruit red",
+    "preferred_visual_description": "Photograph of whole apples."
+  },
+  {
+    "slug": "pomegranate",
+    "catalogue_id": "m14:pomegranate",
+    "name": "Pomegranate",
+    "category": "Fruits",
+    "subcategory": "Seasonal Fruits",
+    "description": "Pomegranate is a hard-rinded fruit filled with juicy red or pink arils around seeds. It is eaten fresh as a garnish and used in juices, salads and chutneys, with sweetness and seed hardness varying by cultivar.",
+    "varieties": [
+      "Bhagwa",
+      "Ganesh",
+      "Ruby",
+      "Mridula",
+      "Kesar"
+    ],
+    "quality_grading": "Grade fruit by firm rind, full shape, heavy weight, bright colour and absence of cracks, sunburn and rot. Soft or lightweight fruit is downgraded.",
+    "storage_handling": "Whole fruit stores in cool, dry, ventilated conditions. Keep cut fruit refrigerated and covered; handle whole fruit gently to avoid bruising arils.",
+    "uses": "Eaten fresh as arils in salads and desserts. Used for juice, anar juice, chutney, pickles and garnishing.",
+    "keywords": [
+      "pomegranate",
+      "anar",
+      "fruit",
+      "bhagwa",
+      "arils"
+    ],
+    "unit": "kg",
+    "attributes": {
+      "botanical_name": "Punica granatum",
+      "plant_part": "fruit",
+      "primary_use": "table fruit and juice",
+      "common_form": "fresh"
+    },
+    "image_search_terms": "pomegranate fruit whole cut",
+    "preferred_visual_description": "Photograph of whole pomegranate fruit or opened arils."
+  },
+  {
+    "slug": "grapes",
+    "catalogue_id": "m14:grapes",
+    "name": "Grapes",
+    "category": "Fruits",
+    "subcategory": "Seasonal Fruits",
+    "description": "Grapes are vine fruits sold in bunches as table fruit and used for raisins, juice and wine. Indian table types include seedless green, coloured and seeded varieties with different crunch and sweetness.",
+    "varieties": [
+      "Thompson Seedless",
+      "Sharad Seedless",
+      "Flame Seedless",
+      "Bangalore Blue",
+      "Anab-e-Shahi"
+    ],
+    "quality_grading": "Grade bunches by berry size, uniform colour, firm attachment to the stem, fresh green rachis and absence of shrivelling, splitting and mould. Loose berries are downgraded.",
+    "storage_handling": "Keep bunches cool and ventilated, ideally in cold storage. Handle by the stem and avoid wetting or stacking heavy produce on top.",
+    "uses": "Eaten fresh as table fruit. Used in fruit salads, juices, jams and desserts; seeded and processing types are dried into raisins or crushed for juice.",
+    "keywords": [
+      "grapes",
+      "angoor",
+      "vine fruit",
+      "seedless grapes",
+      "table fruit"
+    ],
+    "unit": "kg",
+    "attributes": {
+      "botanical_name": "Vitis vinifera",
+      "plant_part": "fruit",
+      "primary_use": "table fruit and processing",
+      "common_form": "fresh"
+    },
+    "image_search_terms": "grapes fruit bunch",
+    "preferred_visual_description": "Photograph of grape bunches."
+  },
+  {
+    "slug": "watermelon",
+    "catalogue_id": "m14:watermelon",
+    "name": "Watermelon",
+    "category": "Fruits",
+    "subcategory": "Seasonal Fruits",
+    "description": "Watermelon is a large summer cucurbit with crisp red or pink flesh and high water content. It is eaten fresh as slices or juice and is a common hot-weather market fruit.",
+    "varieties": [
+      "Sugar Baby",
+      "Arka Muthu",
+      "Kiran",
+      "Namdhari types",
+      "Local striped types"
+    ],
+    "quality_grading": "Grade fruit by firm heavy weight, full shape, dull rind, creamy field spot and a hollow sound when tapped. Reject cracked, soft or sun-damaged fruit.",
+    "storage_handling": "Keep whole fruit in shaded, ventilated storage and avoid rough handling. Cut fruit must be covered and refrigerated; sell cut pieces quickly.",
+    "uses": "Eaten fresh as slices or cubes and juiced. Used in fruit salads, smoothies and cold drinks; rind is used in some preserves.",
+    "keywords": [
+      "watermelon",
+      "tarbooj",
+      "summer fruit",
+      "cucurbit",
+      "juice fruit"
+    ],
+    "unit": "kg",
+    "attributes": {
+      "botanical_name": "Citrullus lanatus",
+      "plant_part": "fruit",
+      "primary_use": "table fruit and juice",
+      "common_form": "fresh"
+    },
+    "image_search_terms": "watermelon fruit cut",
+    "preferred_visual_description": "Photograph of watermelon fruit, whole or sliced."
+  },
+  {
+    "slug": "muskmelon",
+    "catalogue_id": "m14:muskmelon",
+    "name": "Muskmelon",
+    "category": "Fruits",
+    "subcategory": "Seasonal Fruits",
+    "description": "Muskmelon is a sweet aromatic melon with netted or smooth skin and orange, green or white flesh. It is a warm-season fruit eaten fresh as slices and used in juices and salads.",
+    "varieties": [
+      "Punjab Sunehri",
+      "Arka Jeet",
+      "Durgapura Madhu",
+      "Honeydew types",
+      "Local netted types"
+    ],
+    "quality_grading": "Grade fruit by symmetrical netting, creamy stem slip, pleasant aroma, firmness and absence of soft spots, cracking and decay. Fruit with no aroma or soft ends is downgraded.",
+    "storage_handling": "Keep whole fruit cool and ventilated, away from direct sun. Cut melon must be refrigerated and sold promptly; handle whole fruit gently.",
+    "uses": "Eaten fresh as slices or scoops. Used in fruit salads, juices, smoothies, ice cream and desserts.",
+    "keywords": [
+      "muskmelon",
+      "melon",
+      "summer fruit",
+      "cantaloupe",
+      "juice fruit"
+    ],
+    "unit": "kg",
+    "attributes": {
+      "botanical_name": "Cucumis melo",
+      "plant_part": "fruit",
+      "primary_use": "table fruit",
+      "common_form": "fresh"
+    },
+    "image_search_terms": "muskmelon cantaloupe fruit",
+    "preferred_visual_description": "Photograph of muskmelon or cantaloupe fruit."
+  },
+  {
+    "slug": "strawberry",
+    "catalogue_id": "m14:strawberry",
+    "name": "Strawberry",
+    "category": "Fruits",
+    "subcategory": "Seasonal Fruits",
+    "description": "Strawberry is a soft, red, heart-shaped fruit grown in cooler seasons and hill regions. It is eaten fresh and used in desserts, jams, ice creams and beverages.",
+    "varieties": [
+      "Camarosa",
+      "Sweet Charlie",
+      "Chandler",
+      "Winter Dawn",
+      "Nabila"
+    ],
+    "quality_grading": "Grade fruit by bright red colour, firmness, fresh green calyx, uniform size and absence of bruising, mould and shrivelling. Soft or leaking fruit is rejected.",
+    "storage_handling": "Strawberries are highly perishable. Keep fruit cool and dry in shallow ventilated trays; do not wash before storage and remove damaged fruit immediately.",
+    "uses": "Eaten fresh as a dessert fruit. Used in cakes, ice cream, milkshakes, jams, jellies and fruit salads.",
+    "keywords": [
+      "strawberry",
+      "berry",
+      "winter fruit",
+      "hill fruit",
+      "dessert fruit"
+    ],
+    "unit": "kg",
+    "attributes": {
+      "botanical_name": "Fragaria × ananassa",
+      "plant_part": "accessory fruit",
+      "primary_use": "table fruit and dessert",
+      "common_form": "fresh"
+    },
+    "image_search_terms": "strawberry fruit red",
+    "preferred_visual_description": "Photograph of fresh strawberries."
+  },
+  {
+    "slug": "coconut",
+    "catalogue_id": "m14:coconut",
+    "name": "Coconut",
+    "category": "Fruits",
+    "subcategory": "Tropical Fruits",
+    "description": "Coconut is the fruit of the coconut palm, with a fibrous husk, hard shell and white kernel. Tender coconuts are sold for water, while mature nuts are used for kernel, milk, oil and copra.",
+    "varieties": [
+      "West Coast Tall",
+      "East Coast Tall",
+      "Chowghat Orange Dwarf",
+      "Malayan Green Dwarf",
+      "Local tall types"
+    ],
+    "quality_grading": "Tender nuts are graded by size, fresh green husk and clean water; mature nuts by shell soundness, kernel thickness, dry husk and absence of cracks and mould.",
+    "storage_handling": "Store mature nuts in dry, shaded, ventilated conditions. Tender nuts lose water quality quickly; keep them shaded and cool and sell fresh.",
+    "uses": "Tender coconut water is drunk fresh; soft kernel is eaten. Mature kernel is used for grated coconut, milk, oil, copra and sweets.",
+    "keywords": [
+      "coconut",
+      "nariyal",
+      "tropical fruit",
+      "tender coconut",
+      "copra"
+    ],
+    "unit": "piece",
+    "attributes": {
+      "botanical_name": "Cocos nucifera",
+      "plant_part": "fruit and seed",
+      "primary_use": "food and oil",
+      "common_form": "fresh or mature nut"
+    },
+    "image_search_terms": "coconut fruit whole cut",
+    "preferred_visual_description": "Photograph of a whole or cut coconut."
+  },
+  {
+    "slug": "dates",
+    "catalogue_id": "m14:dates",
+    "name": "Dates",
+    "category": "Fruits",
+    "subcategory": "Dry Fruits",
+    "description": "Dates are the sweet fruit of the date palm, sold fresh, semi-dry or dry. Indian markets receive soft, semi-dry and dry types used for eating, sweets and religious and festival use.",
+    "varieties": [
+      "Medjool type",
+      "Deglet Noor type",
+      "Khadrawy type",
+      "Local semi-dry types"
+    ],
+    "quality_grading": "Grade fruit by plumpness, soft even flesh, clean skin, uniform colour and absence of fermentation, mould and insect damage. Dry, hard or sour fruit is downgraded.",
+    "storage_handling": "Store dates cool and dry in closed food-grade containers. Protect from moisture and insects; soft dates can be refrigerated for longer holding.",
+    "uses": "Eaten fresh or dried as a snack. Used in sweets, cakes, halwa, shakes and festive preparations; dry dates are used in traditional drinks.",
+    "keywords": [
+      "dates",
+      "khajoor",
+      "dry fruit",
+      "date palm",
+      "semi dry dates"
+    ],
+    "unit": "kg",
+    "attributes": {
+      "botanical_name": "Phoenix dactylifera",
+      "plant_part": "fruit",
+      "primary_use": "snack and sweets",
+      "common_form": "fresh or dried"
+    },
+    "image_search_terms": "dates fruit dried",
+    "preferred_visual_description": "Photograph of date fruits."
+  },
+  {
+    "slug": "fig",
+    "catalogue_id": "m14:fig",
+    "name": "Fig",
+    "category": "Fruits",
+    "subcategory": "Dry Fruits",
+    "description": "Fig is a soft pear-shaped fruit with sweet, seedy flesh, eaten fresh or dried. Fresh figs are delicate and seasonal, while dried figs are used as a snack and in sweets.",
+    "varieties": [
+      "Poona fig",
+      "Bellary",
+      "Brown Turkey",
+      "Black Ischia",
+      "Local types"
+    ],
+    "quality_grading": "Fresh figs are graded by firmness, intact skin, clean surface and absence of cracks, sour smell and mould. Dried figs are graded by plumpness, cleanliness and freedom from insects.",
+    "storage_handling": "Fresh figs are highly perishable; keep cool and sell quickly. Dried figs store in dry, closed containers away from moisture and insects.",
+    "uses": "Fresh figs are eaten as fruit and used in salads and desserts. Dried figs are eaten as a snack, stewed or used in cakes and sweets.",
+    "keywords": [
+      "fig",
+      "anjeer",
+      "dry fruit",
+      "fresh fig",
+      "dried fig"
+    ],
+    "unit": "kg",
+    "attributes": {
+      "botanical_name": "Ficus carica",
+      "plant_part": "fruit",
+      "primary_use": "table fruit and drying",
+      "common_form": "fresh or dried"
+    },
+    "image_search_terms": "fig fruit fresh",
+    "preferred_visual_description": "Photograph of fresh figs."
+  },
+  {
+    "slug": "jamun",
+    "catalogue_id": "m14:jamun",
+    "name": "Jamun",
+    "category": "Fruits",
+    "subcategory": "Tropical Fruits",
+    "description": "Jamun, or Indian blackberry, is a small oval fruit that ripens from green to deep purple-black. It has sweet-tart purple flesh and is eaten fresh in monsoon season and used in juices and preserves.",
+    "varieties": [
+      "Rajamun",
+      "Goma Priyanka",
+      "Konkan Bahadoli",
+      "Local seedling types"
+    ],
+    "quality_grading": "Grade fruit by deep purple-black colour, plumpness, fresh skin and absence of shrivelling, bruising and fermentation. Unripe green fruit is astringent and low in sugar.",
+    "storage_handling": "Keep fruit cool and sell quickly because it stains and spoils fast. Remove damaged fruit and avoid washing before short storage.",
+    "uses": "Eaten fresh with salt or spice. Used in juice, syrup, jam, chutney, pickles and frozen pulp for beverages.",
+    "keywords": [
+      "jamun",
+      "black plum",
+      "Indian blackberry",
+      "monsoon fruit",
+      "purple fruit"
+    ],
+    "unit": "kg",
+    "attributes": {
+      "botanical_name": "Syzygium cumini",
+      "plant_part": "fruit",
+      "primary_use": "table fruit and juice",
+      "common_form": "fresh"
+    },
+    "image_search_terms": "jamun fruit purple",
+    "preferred_visual_description": "Photograph of jamun or Indian blackberry fruit."
+  },
+  {
+    "slug": "ber",
+    "catalogue_id": "m14:ber",
+    "name": "Ber (Indian Jujube)",
+    "category": "Fruits",
+    "subcategory": "Seasonal Fruits",
+    "description": "Ber is a hardy winter fruit with smooth green to reddish-brown skin and crisp sweet-sour flesh. It is eaten fresh and used in pickles and dried snacks, with varieties ranging from small wild types to large cultivated fruit.",
+    "varieties": [
+      "Umran",
+      "Gola",
+      "Kaithali",
+      "Mundia",
+      "Local types"
+    ],
+    "quality_grading": "Grade fruit by size, smooth skin, crisp flesh, even colour and absence of bruising, cracking and insect damage. Over-mature soft fruit is downgraded.",
+    "storage_handling": "Keep fruit cool and ventilated; ber bruises easily and loses crispness with warm holding. Market quickly after harvest.",
+    "uses": "Eaten fresh as a seasonal fruit. Used in pickle, chutney, dried slices and sweet-sour preparations.",
+    "keywords": [
+      "ber",
+      "Indian jujube",
+      "winter fruit",
+      "jujube",
+      "seasonal fruit"
+    ],
+    "unit": "kg",
+    "attributes": {
+      "botanical_name": "Ziziphus mauritiana",
+      "plant_part": "fruit",
+      "primary_use": "table fruit",
+      "common_form": "fresh"
+    },
+    "image_search_terms": "ber fruit jujube",
+    "preferred_visual_description": "Photograph of ber or Indian jujube fruit."
+  },
+  {
+    "slug": "avocado",
+    "catalogue_id": "m14:avocado",
+    "name": "Avocado",
+    "category": "Fruits",
+    "subcategory": "Tropical Fruits",
+    "description": "Avocado is a nutrient-dense fruit with creamy flesh and a single large seed, grown in tropical and subtropical regions. Fruit is eaten fresh in salads, spreads and smoothies and ripens after harvest.",
+    "varieties": [
+      "Hass",
+      "Fuerte",
+      "Pinkerton",
+      "Local West Indian types"
+    ],
+    "quality_grading": "Grade fruit by firmness at purchase, even shape, clean skin and absence of sunburn, bruising and decay. Ripe fruit should yield slightly without soft spots.",
+    "storage_handling": "Ripen hard fruit at ambient temperature in ventilated conditions. Ripe fruit is refrigerated briefly; cut fruit browns quickly and should be covered and chilled.",
+    "uses": "Eaten fresh with salt or in salads. Used in guacamole, sandwiches, smoothies, dips and baby food.",
+    "keywords": [
+      "avocado",
+      "butter fruit",
+      "tropical fruit",
+      "hass",
+      "salad fruit"
+    ],
+    "unit": "kg",
+    "attributes": {
+      "botanical_name": "Persea americana",
+      "plant_part": "fruit",
+      "primary_use": "table fruit",
+      "common_form": "fresh"
+    },
+    "image_search_terms": "avocado fruit whole cut",
+    "preferred_visual_description": "Photograph of avocado fruit, whole or cut."
+  },
+  {
+    "slug": "paddy",
+    "catalogue_id": "m14:paddy",
+    "name": "Paddy (Rough Rice)",
+    "category": "Grains & Cereals",
+    "subcategory": "Rice",
+    "description": "Paddy is the harvested rice grain enclosed in its protective husk. It is the primary farm-gate form of rice and is milled into raw, parboiled or brown rice for food and processing.",
+    "varieties": [
+      "Basmati types",
+      "Samba Mahsuri",
+      "IR 64",
+      "Pusa Basmati",
+      "Local tall types"
+    ],
+    "quality_grading": "Grade paddy by moisture content, clean grain, full kernel development, low foreign matter and freedom from mould, weevils and discoloured grain. Moisture is checked before storage or sale.",
+    "storage_handling": "Dry paddy to safe moisture before storage. Store in clean, dry, ventilated godowns on pallets, protect from rodents and moisture, and avoid mixing new and old stock.",
+    "uses": "Milled into rice for household food and food processing. Broken grain and bran are used in animal feed and industrial processing.",
+    "keywords": [
+      "paddy",
+      "dhan",
+      "rice grain",
+      "cereal",
+      "rough rice"
+    ],
+    "unit": "kg",
+    "attributes": {
+      "botanical_name": "Oryza sativa",
+      "plant_part": "grain",
+      "primary_use": "staple food",
+      "common_form": "unmilled grain"
+    },
+    "image_search_terms": "paddy rice grains",
+    "preferred_visual_description": "Photograph of paddy grain or rice panicles."
+  },
+  {
+    "slug": "basmati-rice",
+    "catalogue_id": "m14:basmati-rice",
+    "name": "Basmati Rice",
+    "category": "Grains & Cereals",
+    "subcategory": "Rice",
+    "description": "Basmati rice is a long-grain aromatic rice grown in northern India. Aged grain elongates on cooking and gives a separate, fragrant texture used in biryani, pulao and festive meals.",
+    "varieties": [
+      "Pusa Basmati 1121",
+      "Pusa Basmati 1509",
+      "Taraori Basmati",
+      "Traditional Basmati types"
+    ],
+    "quality_grading": "Grade milled rice by grain length, uniformity, low broken percentage, clean white appearance, characteristic aroma and absence of chalky, discoloured or insect-damaged grain.",
+    "storage_handling": "Store milled rice dry in sealed, food-grade bags or bins. Keep away from moisture, sunlight, rodents and insects; aged basmati is held dry for flavour development.",
+    "uses": "Cooked as steamed rice, biryani and pulao. Used in festive and restaurant dishes and sold as premium long-grain table rice.",
+    "keywords": [
+      "basmati rice",
+      "long grain rice",
+      "aromatic rice",
+      "biryani rice",
+      "pulao rice"
+    ],
+    "unit": "kg",
+    "attributes": {
+      "botanical_name": "Oryza sativa",
+      "plant_part": "grain",
+      "primary_use": "staple food",
+      "common_form": "milled grain"
+    },
+    "image_search_terms": "basmati rice grains",
+    "preferred_visual_description": "Photograph of raw white basmati rice grains."
+  },
+  {
+    "slug": "brown-rice",
+    "catalogue_id": "m14:brown-rice",
+    "name": "Brown Rice",
+    "category": "Grains & Cereals",
+    "subcategory": "Rice",
+    "description": "Brown rice is rice milled with the bran layer retained, giving it a light brown colour and nuttier flavour than white rice. It is used as a whole-grain staple and takes longer to cook.",
+    "varieties": [
+      "Short grain brown rice",
+      "Long grain brown rice",
+      "Basmati brown rice",
+      "Red rice types"
+    ],
+    "quality_grading": "Grade by whole grain percentage, even bran colour, cleanliness and absence of insects, mould and rancid odour. Bran is oil-rich, so freshness of aroma is important.",
+    "storage_handling": "Store dry and cool in sealed containers because bran oil can turn rancid over time. Protect from moisture, insects and direct sunlight; keep bags off the floor.",
+    "uses": "Cooked as a whole-grain rice for meals, salads and bowls. Used in health-food mixes and as a substitute for white rice in many dishes.",
+    "keywords": [
+      "brown rice",
+      "whole grain rice",
+      "unpolished rice",
+      "cereal grain",
+      "staple"
+    ],
+    "unit": "kg",
+    "attributes": {
+      "botanical_name": "Oryza sativa",
+      "plant_part": "grain",
+      "primary_use": "staple food",
+      "common_form": "unpolished grain"
+    },
+    "image_search_terms": "brown rice grains",
+    "preferred_visual_description": "Photograph of brown rice grains."
+  },
+  {
+    "slug": "parboiled-rice",
+    "catalogue_id": "m14:parboiled-rice",
+    "name": "Parboiled Rice",
+    "category": "Grains & Cereals",
+    "subcategory": "Rice",
+    "description": "Parboiled rice is produced by soaking, steaming and drying paddy before milling. The process gives the grain a pale yellow colour, firmer cooked texture and easier separation, making it common in southern and eastern Indian meals.",
+    "varieties": [
+      "Sona Masuri parboiled",
+      "Ponni parboiled",
+      "IR 64 parboiled",
+      "Local boiled rice types"
+    ],
+    "quality_grading": "Grade by uniform pale yellow colour, low broken grain, clean appearance, dry moisture and absence of discoloured, mouldy or insect-damaged grain.",
+    "storage_handling": "Store in dry, ventilated conditions in sealed bags or bins. Keep off the floor and protect from moisture, rodents and insects.",
+    "uses": "Cooked as daily rice for lunch and dinner, and used in idli, dosa and other fermented batters. It holds shape well in bulk cooking.",
+    "keywords": [
+      "parboiled rice",
+      "boiled rice",
+      "puzhungal arisi",
+      "sona masuri",
+      "cereal"
+    ],
+    "unit": "kg",
+    "attributes": {
+      "botanical_name": "Oryza sativa",
+      "plant_part": "grain",
+      "primary_use": "staple food",
+      "common_form": "parboiled milled grain"
+    },
+    "image_search_terms": "parboiled rice grains",
+    "preferred_visual_description": "Photograph of parboiled rice grains."
+  },
+  {
+    "slug": "wheat",
+    "catalogue_id": "m14:wheat",
+    "name": "Wheat",
+    "category": "Grains & Cereals",
+    "subcategory": "Wheat & Barley",
+    "description": "Wheat is a major rabi cereal grain milled for atta, maida and semolina. Indian wheats range from hard amber grains for chapati flour to softer types used in bakery products.",
+    "varieties": [
+      "Sharbati",
+      "Lokwan",
+      "HD 2967",
+      "PBW 343",
+      "Durum types"
+    ],
+    "quality_grading": "Grade grain by hard plump kernels, golden colour, high test weight and absence of shrivelled grain, foreign matter, moisture, mould and weevils. Moisture is checked at intake.",
+    "storage_handling": "Store dry grain in clean, aerated godowns on pallets. Fumigation and moisture control are used as per local practice; protect from rodents and damp walls.",
+    "uses": "Milled into atta for roti and chapati, and into maida and semolina for bakery, pasta and sweets. Also used for dalia and animal feed.",
+    "keywords": [
+      "wheat",
+      "gehun",
+      "cereal grain",
+      "atta",
+      "sharbati",
+      "rabi crop"
+    ],
+    "unit": "kg",
+    "attributes": {
+      "botanical_name": "Triticum aestivum",
+      "plant_part": "grain",
+      "primary_use": "staple food",
+      "common_form": "whole grain"
+    },
+    "image_search_terms": "wheat grains",
+    "preferred_visual_description": "Photograph of wheat grains."
+  },
+  {
+    "slug": "barley",
+    "catalogue_id": "m14:barley",
+    "name": "Barley",
+    "category": "Grains & Cereals",
+    "subcategory": "Wheat & Barley",
+    "description": "Barley is a hardy cereal grain used for food, malting and animal feed. Hulled and naked types differ in processing, and the grain is used in soups, breads, porridge and traditional flour mixes.",
+    "varieties": [
+      "Hulled barley",
+      "Naked barley",
+      "Two-row malting types",
+      "Six-row types",
+      "Local feed types"
+    ],
+    "quality_grading": "Grade grain by plumpness, uniform golden colour, low foreign matter, safe moisture and absence of mould, insects and broken kernels. Malting lots require uniform bold grain.",
+    "storage_handling": "Dry grain to safe moisture before storage. Keep in clean, dry, ventilated godowns; protect from moisture and rodents.",
+    "uses": "Used in soups, porridge, flatbread flour and health mixes. Malting types are used for malt, and feed types are used in animal nutrition.",
+    "keywords": [
+      "barley",
+      "jau",
+      "cereal grain",
+      "malting barley",
+      "whole grain"
+    ],
+    "unit": "kg",
+    "attributes": {
+      "botanical_name": "Hordeum vulgare",
+      "plant_part": "grain",
+      "primary_use": "food and malting",
+      "common_form": "whole grain"
+    },
+    "image_search_terms": "barley grains",
+    "preferred_visual_description": "Photograph of barley grains."
+  },
+  {
+    "slug": "oats",
+    "catalogue_id": "m14:oats",
+    "name": "Oats",
+    "category": "Grains & Cereals",
+    "subcategory": "Wheat & Barley",
+    "description": "Oats is a cool-season cereal grown in limited areas of India and sold mostly as rolled or processed grain. The grain is used for porridge, breakfast mixes and bakery products.",
+    "varieties": [
+      "Hulless oats",
+      "White oat types",
+      "Red oat types",
+      "Local hill selections"
+    ],
+    "quality_grading": "Grade grain by clean plump kernels, uniform colour, low foreign matter, safe moisture and absence of mould and insects. Processed oats should have fresh aroma and no rancidity.",
+    "storage_handling": "Store whole grain dry and ventilated; processed oats in sealed food-grade packs. Oats absorb moisture and odours, so keep containers closed and cool.",
+    "uses": "Cooked as porridge or oatmeal and used in breakfast cereals, cookies, granola bars and health mixes. Also used as fodder in some regions.",
+    "keywords": [
+      "oats",
+      "jau",
+      "cereal grain",
+      "rolled oats",
+      "porridge grain"
+    ],
+    "unit": "kg",
+    "attributes": {
+      "botanical_name": "Avena sativa",
+      "plant_part": "grain",
+      "primary_use": "breakfast food",
+      "common_form": "whole or rolled grain"
+    },
+    "image_search_terms": "oats grains",
+    "preferred_visual_description": "Photograph of oat grains."
+  },
+  {
+    "slug": "maize",
+    "catalogue_id": "m14:maize",
+    "name": "Maize (Corn)",
+    "category": "Grains & Cereals",
+    "subcategory": "Other Cereals",
+    "description": "Maize is a versatile cereal grown in kharif and rabi seasons for food, feed and industrial starch. Grain colour ranges from yellow and white to orange, with flint and dent types suiting different uses.",
+    "varieties": [
+      "Yellow dent",
+      "White maize",
+      "Flint corn",
+      "Sweet corn types",
+      "Baby corn types"
+    ],
+    "quality_grading": "Grade grain by plumpness, uniform colour, low broken percentage, safe moisture and absence of mould, insect damage and foreign matter. Aflatoxin risk rises with poor drying and storage.",
+    "storage_handling": "Dry grain quickly to safe moisture before storage. Store in dry, ventilated godowns on pallets; keep away from dampness to limit mould and insect damage.",
+    "uses": "Used for roti, porridge and snacks, and processed into starch, flour and animal feed. Sweet corn and baby corn are sold as vegetables.",
+    "keywords": [
+      "maize",
+      "makka",
+      "corn",
+      "cereal",
+      "yellow maize",
+      "feed grain"
+    ],
+    "unit": "kg",
+    "attributes": {
+      "botanical_name": "Zea mays",
+      "plant_part": "grain",
+      "primary_use": "food and feed",
+      "common_form": "whole grain"
+    },
+    "image_search_terms": "maize corn grains",
+    "preferred_visual_description": "Photograph of maize or corn grain."
+  },
+  {
+    "slug": "buckwheat",
+    "catalogue_id": "m14:buckwheat",
+    "name": "Buckwheat",
+    "category": "Grains & Cereals",
+    "subcategory": "Other Cereals",
+    "description": "Buckwheat is a short-duration pseudo-cereal grown in hill and tribal regions of India. Triangular groats are used as a flour and whole grain for roti, porridge and fasting foods.",
+    "varieties": [
+      "Common buckwheat",
+      "Tartary buckwheat",
+      "Hill local types",
+      "Bitter types"
+    ],
+    "quality_grading": "Grade grain by clean triangular groats, uniform colour, low foreign matter, safe moisture and absence of mould and insects. Dark or musty grain is downgraded.",
+    "storage_handling": "Store dry grain in sealed, ventilated containers. Protect from moisture, insects and strong odours; whole groats keep longer than flour.",
+    "uses": "Milled into flour for roti, pancakes and noodles. Whole groats are cooked as porridge and used in fasting and health-food mixes.",
+    "keywords": [
+      "buckwheat",
+      "kuttu",
+      "pseudo cereal",
+      "hill grain",
+      "gluten free grain"
+    ],
+    "unit": "kg",
+    "attributes": {
+      "botanical_name": "Fagopyrum esculentum",
+      "plant_part": "grain",
+      "primary_use": "food",
+      "common_form": "whole groats or flour"
+    },
+    "image_search_terms": "buckwheat grains",
+    "preferred_visual_description": "Photograph of buckwheat grains."
+  },
+  {
+    "slug": "sorghum",
+    "catalogue_id": "m14:sorghum",
+    "name": "Sorghum (Jowar)",
+    "category": "Grains & Cereals",
+    "subcategory": "Millets",
+    "description": "Sorghum, or jowar, is a drought-tolerant cereal grown for grain and fodder. Grain is used for roti, bhakri and porridge and is an important staple in parts of Maharashtra and Karnataka.",
+    "varieties": [
+      "Maldandi",
+      "Shakti",
+      "M 35-1",
+      "CSH hybrids",
+      "Local white types"
+    ],
+    "quality_grading": "Grade grain by bold white or yellow kernels, uniform colour, low foreign matter, safe moisture and absence of mould, weevils and broken grain.",
+    "storage_handling": "Dry grain well and store in clean, aerated godowns on pallets. Sorghum is prone to insect attack; regular inspection and proper moisture control are important.",
+    "uses": "Milled into flour for bhakri and roti, cooked as whole grain, and used in health mixes and animal feed. Stover is used as fodder.",
+    "keywords": [
+      "sorghum",
+      "jowar",
+      "millet",
+      "cereal grain",
+      "whole grain"
+    ],
+    "unit": "kg",
+    "attributes": {
+      "botanical_name": "Sorghum bicolor",
+      "plant_part": "grain",
+      "primary_use": "staple food",
+      "common_form": "whole grain"
+    },
+    "image_search_terms": "sorghum jowar grains",
+    "preferred_visual_description": "Photograph of sorghum grains."
+  },
+  {
+    "slug": "pearl-millet",
+    "catalogue_id": "m14:pearl-millet",
+    "name": "Pearl Millet (Bajra)",
+    "category": "Grains & Cereals",
+    "subcategory": "Millets",
+    "description": "Pearl millet, or bajra, is a hardy warm-season millet grown in dry regions. Its small grey-green grain is milled for flour and used for bhakri, roti and traditional winter foods.",
+    "varieties": [
+      "HHB 67 Improved",
+      "Pusa Composite 383",
+      "Raj 171",
+      "Local white types"
+    ],
+    "quality_grading": "Grade grain by bold uniform kernels, clean appearance, safe moisture and freedom from mould, insects and foreign matter. Musty or damp grain is rejected.",
+    "storage_handling": "Dry grain to safe moisture and store in clean, ventilated bins or bags. Inspect regularly for insects and keep away from damp walls.",
+    "uses": "Milled into flour for bajra roti, bhakri and khichdi. Used in traditional winter foods, health mixes and animal feed.",
+    "keywords": [
+      "pearl millet",
+      "bajra",
+      "millet",
+      "cereal grain",
+      "dryland crop"
+    ],
+    "unit": "kg",
+    "attributes": {
+      "botanical_name": "Pennisetum glaucum",
+      "plant_part": "grain",
+      "primary_use": "staple food",
+      "common_form": "whole grain"
+    },
+    "image_search_terms": "pearl millet bajra grains",
+    "preferred_visual_description": "Photograph of pearl millet grains."
+  },
+  {
+    "slug": "finger-millet",
+    "catalogue_id": "m14:finger-millet",
+    "name": "Finger Millet (Ragi)",
+    "category": "Grains & Cereals",
+    "subcategory": "Millets",
+    "description": "Finger millet, or ragi, is a small red-brown grain grown mainly in southern India. It is milled into flour for mudde, dosa, roti and malted drinks and is valued as a hardy dryland crop.",
+    "varieties": [
+      "Indaf 5",
+      "GPU 28",
+      "ML 365",
+      "HR 374",
+      "Local red types"
+    ],
+    "quality_grading": "Grade grain by uniform reddish-brown colour, plump kernels, cleanliness, safe moisture and absence of mould, insects and foreign matter.",
+    "storage_handling": "Store dry grain in clean, ventilated bins. Protect from moisture and insects; ragi flour is best used fresh or kept sealed and cool.",
+    "uses": "Milled into flour for ragi mudde, roti, dosa and malt. Used in health mixes, baby foods and traditional beverages.",
+    "keywords": [
+      "finger millet",
+      "ragi",
+      "millet",
+      "whole grain",
+      "south indian grain"
+    ],
+    "unit": "kg",
+    "attributes": {
+      "botanical_name": "Eleusine coracana",
+      "plant_part": "grain",
+      "primary_use": "staple food",
+      "common_form": "whole grain"
+    },
+    "image_search_terms": "finger millet ragi grains",
+    "preferred_visual_description": "Photograph of finger millet grains."
+  },
+  {
+    "slug": "foxtail-millet",
+    "catalogue_id": "m14:foxtail-millet",
+    "name": "Foxtail Millet",
+    "category": "Grains & Cereals",
+    "subcategory": "Millets",
+    "description": "Foxtail millet is a small-seeded millet grown in dryland areas of India. The pale yellow grain cooks into fluffy rice-like dishes and is used in upma, pulao and health-food mixes.",
+    "varieties": [
+      "SIA 3085",
+      "TNAU 196",
+      "Local yellow types",
+      "Early maturing selections"
+    ],
+    "quality_grading": "Grade grain by uniform small kernels, clean pale yellow colour, low foreign matter, safe moisture and absence of mould and insects.",
+    "storage_handling": "Store dry grain in clean, ventilated containers. Protect from moisture, insects and rodents; keep bags off the floor.",
+    "uses": "Cooked as whole grain for upma, pulao and porridge. Milled into flour for roti and health mixes.",
+    "keywords": [
+      "foxtail millet",
+      "kangni",
+      "thinai",
+      "millet",
+      "whole grain"
+    ],
+    "unit": "kg",
+    "attributes": {
+      "botanical_name": "Setaria italica",
+      "plant_part": "grain",
+      "primary_use": "staple food",
+      "common_form": "whole grain"
+    },
+    "image_search_terms": "foxtail millet grains",
+    "preferred_visual_description": "Photograph of foxtail millet grains."
+  },
+  {
+    "slug": "little-millet",
+    "catalogue_id": "m14:little-millet",
+    "name": "Little Millet",
+    "category": "Grains & Cereals",
+    "subcategory": "Millets",
+    "description": "Little millet is a short-duration millet grown in tribal and rainfed regions. Its small grain is used as a rice substitute in pulao, upma and porridge and is sold as a whole grain.",
+    "varieties": [
+      "CO 4",
+      "OV 10",
+      "Local hill types",
+      "Early selections"
+    ],
+    "quality_grading": "Grade grain by clean uniform kernels, even colour, low foreign matter, safe moisture and absence of mould and insect damage.",
+    "storage_handling": "Store dry grain in clean, ventilated bins or bags. Keep dry and inspect regularly for insects and moisture.",
+    "uses": "Cooked like rice for pulao and upma. Used in porridge, flour blends and health-food mixes.",
+    "keywords": [
+      "little millet",
+      "samai",
+      "kutki",
+      "millet",
+      "whole grain"
+    ],
+    "unit": "kg",
+    "attributes": {
+      "botanical_name": "Panicum sumatrense",
+      "plant_part": "grain",
+      "primary_use": "staple food",
+      "common_form": "whole grain"
+    },
+    "image_search_terms": "little millet grains",
+    "preferred_visual_description": "Photograph of little millet grains."
+  },
+  {
+    "slug": "kodo-millet",
+    "catalogue_id": "m14:kodo-millet",
+    "name": "Kodo Millet",
+    "category": "Grains & Cereals",
+    "subcategory": "Millets",
+    "description": "Kodo millet is a hardy rainfed millet with small grains enclosed in hard husks. Dehulled grain is cooked as rice or ground into flour and is traditionally used in parts of central and southern India.",
+    "varieties": [
+      "JK 155",
+      "CO 3",
+      "Local brown types",
+      "Improved selections"
+    ],
+    "quality_grading": "Grade dehulled grain by clean uniform kernels, even colour, low foreign matter, safe moisture and absence of mould, stones and insect damage.",
+    "storage_handling": "Store dry dehulled grain in sealed, ventilated bins. Protect from moisture and insects; keep off the floor.",
+    "uses": "Cooked as rice substitute for pulao, upma and porridge. Milled into flour for roti and traditional dishes.",
+    "keywords": [
+      "kodo millet",
+      "kodon",
+      "varagu",
+      "millet",
+      "whole grain"
+    ],
+    "unit": "kg",
+    "attributes": {
+      "botanical_name": "Paspalum scrobiculatum",
+      "plant_part": "grain",
+      "primary_use": "staple food",
+      "common_form": "dehulled whole grain"
+    },
+    "image_search_terms": "kodo millet grains",
+    "preferred_visual_description": "Photograph of kodo millet grains."
+  },
+  {
+    "slug": "barnyard-millet",
+    "catalogue_id": "m14:barnyard-millet",
+    "name": "Barnyard Millet",
+    "category": "Grains & Cereals",
+    "subcategory": "Millets",
+    "description": "Barnyard millet is a fast-growing millet grown in hill and rainfed areas. The small white grain is cooked as a rice substitute and used in upma, porridge and flour blends.",
+    "varieties": [
+      "VL 172",
+      "PRJ 1",
+      "Local white types",
+      "Hill selections"
+    ],
+    "quality_grading": "Grade grain by clean white kernels, uniform size, low foreign matter, safe moisture and freedom from mould and insect damage.",
+    "storage_handling": "Store dry grain in clean, ventilated bins or sealed bags. Protect from moisture and insects and keep off the floor.",
+    "uses": "Cooked as rice substitute for upma, pulao and porridge, and used in flour blends, health mixes and fasting foods.",
+    "keywords": [
+      "barnyard millet",
+      "sanwa",
+      "jhangora",
+      "kuthiraivali",
+      "millet"
+    ],
+    "unit": "kg",
+    "attributes": {
+      "botanical_name": "Echinochloa frumentacea",
+      "plant_part": "grain",
+      "primary_use": "staple food",
+      "common_form": "whole grain"
+    },
+    "image_search_terms": "barnyard millet grains",
+    "preferred_visual_description": "Photograph of barnyard millet grains."
+  },
+  {
+    "slug": "chickpea",
+    "catalogue_id": "m14:chickpea",
+    "name": "Chickpea (Bengal Gram)",
+    "category": "Pulses & Legumes",
+    "subcategory": "Whole Pulses",
+    "description": "Chickpea, or Bengal gram, is a major rabi pulse with two market types: small dark desi gram and larger pale kabuli gram. Whole grain is used in curries, flour and snacks.",
+    "varieties": [
+      "Desi chickpea",
+      "Kabuli chickpea",
+      "Vijay",
+      "JG 11",
+      "Local desi types"
+    ],
+    "quality_grading": "Grade grain by uniform size, boldness, clean seed coat, safe moisture and absence of split, discoloured, mouldy or insect-damaged seeds.",
+    "storage_handling": "Dry pulse to safe moisture and store in clean, ventilated bins or bags. Protect from moisture and bruising; inspect regularly for weevils.",
+    "uses": "Whole grain is cooked in chana masala, kadala curry and salads. Milled into besan flour and used in snacks, sweets and batters.",
+    "keywords": [
+      "chickpea",
+      "chana",
+      "bengal gram",
+      "kabuli chana",
+      "desi chana",
+      "pulse"
+    ],
+    "unit": "kg",
+    "attributes": {
+      "botanical_name": "Cicer arietinum",
+      "plant_part": "seed",
+      "primary_use": "food",
+      "common_form": "whole pulse"
+    },
+    "image_search_terms": "chickpea grains",
+    "preferred_visual_description": "Photograph of chickpea grains."
+  },
+  {
+    "slug": "pigeon-pea",
+    "catalogue_id": "m14:pigeon-pea",
+    "name": "Pigeon Pea (Tur / Arhar)",
+    "category": "Pulses & Legumes",
+    "subcategory": "Whole Pulses",
+    "description": "Pigeon pea, known as tur or arhar, is a major pulse grown mainly in kharif season. Whole seed is split into dal for daily cooking and is a staple in dal fry, sambar and khichdi.",
+    "varieties": [
+      "Maruti",
+      "BSMR 736",
+      "Asha",
+      "TJT 501",
+      "Local early types"
+    ],
+    "quality_grading": "Grade whole seed by uniform size, clean seed coat, safe moisture and absence of mould, insect holes and shrivelled grain. Split dal is graded by clean, even pieces.",
+    "storage_handling": "Dry grain and dal to safe moisture and store in clean, ventilated containers. Keep dry and inspect for weevils and moisture.",
+    "uses": "Split into tur dal for dal, sambar, rasam and khichdi. Whole seed is also used in some regional dishes and as feed.",
+    "keywords": [
+      "pigeon pea",
+      "tur dal",
+      "arhar",
+      "toor dal",
+      "pulse"
+    ],
+    "unit": "kg",
+    "attributes": {
+      "botanical_name": "Cajanus cajan",
+      "plant_part": "seed",
+      "primary_use": "food",
+      "common_form": "whole pulse"
+    },
+    "image_search_terms": "pigeon pea grains",
+    "preferred_visual_description": "Photograph of pigeon pea grains."
+  },
+  {
+    "slug": "green-gram",
+    "catalogue_id": "m14:green-gram",
+    "name": "Green Gram (Moong)",
+    "category": "Pulses & Legumes",
+    "subcategory": "Whole Pulses",
+    "description": "Green gram, or moong, is a short-duration pulse with small green seeds. Whole gram is used in sprouts and curries, while split moong dal is used in khichdi, dal and sweets.",
+    "varieties": [
+      "Pusa Vishal",
+      "SML 668",
+      "IPM 02-3",
+      "Local desi types"
+    ],
+    "quality_grading": "Grade seed by uniform green colour, plumpness, clean seed coat, safe moisture and absence of broken, discoloured or insect-damaged seeds.",
+    "storage_handling": "Dry pulse to safe moisture and store in clean, airtight or ventilated containers. Green gram is prone to weevil damage; inspect regularly.",
+    "uses": "Sprouted for salads and snacks, cooked whole in curries, and split into moong dal for khichdi, dal and sweets.",
+    "keywords": [
+      "green gram",
+      "moong",
+      "mung bean",
+      "moong dal",
+      "pulse"
+    ],
+    "unit": "kg",
+    "attributes": {
+      "botanical_name": "Vigna radiata",
+      "plant_part": "seed",
+      "primary_use": "food",
+      "common_form": "whole pulse"
+    },
+    "image_search_terms": "green gram mung beans",
+    "preferred_visual_description": "Photograph of green gram seeds."
+  },
+  {
+    "slug": "black-gram",
+    "catalogue_id": "m14:black-gram",
+    "name": "Black Gram (Urad)",
+    "category": "Pulses & Legumes",
+    "subcategory": "Whole Pulses",
+    "description": "Black gram, or urad, is a pulse with small black or dark green seeds. Whole seed and split dal are used in dal, papad, vada and fermented batters for idli and dosa.",
+    "varieties": [
+      "TPU 1",
+      "Uttara",
+      "LBG 752",
+      "Local black types"
+    ],
+    "quality_grading": "Grade seed by uniform size and colour, clean seed coat, safe moisture and absence of broken, mouldy or insect-damaged seeds.",
+    "storage_handling": "Dry pulse to safe moisture and store in clean, ventilated containers. Keep dry and inspect regularly for insects.",
+    "uses": "Split into urad dal for dal and tempering; whole seed is used in vada, papad and fermented batters. Also used in some regional specialities.",
+    "keywords": [
+      "black gram",
+      "urad",
+      "urad dal",
+      "black lentil",
+      "pulse"
+    ],
+    "unit": "kg",
+    "attributes": {
+      "botanical_name": "Vigna mungo",
+      "plant_part": "seed",
+      "primary_use": "food",
+      "common_form": "whole pulse"
+    },
+    "image_search_terms": "black gram urad seeds",
+    "preferred_visual_description": "Photograph of black gram seeds."
+  },
+  {
+    "slug": "red-lentil",
+    "catalogue_id": "m14:red-lentil",
+    "name": "Red Lentil (Masoor)",
+    "category": "Pulses & Legumes",
+    "subcategory": "Lentils & Split Pulses",
+    "description": "Red lentil, or masoor, is a small lens-shaped pulse sold whole or split into orange-red dal. It cooks quickly and is used in dal, soups, khichdi and curries.",
+    "varieties": [
+      "Local small masoor",
+      "Large seeded masoor",
+      "Split masoor dal",
+      "Whole brown masoor"
+    ],
+    "quality_grading": "Grade whole seed by uniform size, clean seed coat, safe moisture and absence of stones, mould and insect damage. Split dal should be bright, clean and free of broken pieces.",
+    "storage_handling": "Store dry pulse in clean, ventilated containers. Protect from moisture and insects; keep off the floor.",
+    "uses": "Cooked as dal, soup, khichdi and curry. Quick-cooking red split lentil is also used in blended diets and flour mixes.",
+    "keywords": [
+      "red lentil",
+      "masoor",
+      "masoor dal",
+      "lentil",
+      "pulse"
+    ],
+    "unit": "kg",
+    "attributes": {
+      "botanical_name": "Lens culinaris",
+      "plant_part": "seed",
+      "primary_use": "food",
+      "common_form": "whole or split pulse"
+    },
+    "image_search_terms": "red lentil masoor dal",
+    "preferred_visual_description": "Photograph of red lentil seeds."
+  },
+  {
+    "slug": "kidney-bean",
+    "catalogue_id": "m14:kidney-bean",
+    "name": "Kidney Bean (Rajma)",
+    "category": "Pulses & Legumes",
+    "subcategory": "Beans & Peas",
+    "description": "Kidney bean, or rajma, is a large bean with a smooth kidney-shaped seed. Red, mottled and white types are cooked in curries and rice dishes, especially in northern India.",
+    "varieties": [
+      "Red rajma",
+      "Chitra rajma",
+      "Jammu local types",
+      "White rajma"
+    ],
+    "quality_grading": "Grade beans by uniform size, bright colour, clean seed coat, safe moisture and absence of broken, mouldy and insect-damaged beans.",
+    "storage_handling": "Dry beans to safe moisture and store in clean, cool, ventilated containers. Beans absorb moisture and cook unevenly if old; inspect for insects.",
+    "uses": "Soaked and cooked in rajma curry, served with rice. Used in salads, wraps and mixed bean dishes.",
+    "keywords": [
+      "kidney bean",
+      "rajma",
+      "red kidney bean",
+      "beans",
+      "pulse"
+    ],
+    "unit": "kg",
+    "attributes": {
+      "botanical_name": "Phaseolus vulgaris",
+      "plant_part": "seed",
+      "primary_use": "food",
+      "common_form": "dry bean"
+    },
+    "image_search_terms": "kidney beans rajma",
+    "preferred_visual_description": "Photograph of kidney beans."
+  },
+  {
+    "slug": "cowpea",
+    "catalogue_id": "m14:cowpea",
+    "name": "Cowpea (Lobia)",
+    "category": "Pulses & Legumes",
+    "subcategory": "Beans & Peas",
+    "description": "Cowpea, or lobia, is a warm-season pulse grown for dry seed and green pods. Dry seed is cooked in curries and rice dishes, while tender pods are eaten as a vegetable.",
+    "varieties": [
+      "Pusa Komal",
+      "Arka Garima",
+      "Local black eyed types",
+      "Red seeded types"
+    ],
+    "quality_grading": "Grade seed by uniform size, clean seed coat, safe moisture and absence of broken, mouldy or insect-damaged seeds. Pods are graded by tenderness and colour.",
+    "storage_handling": "Dry seed to safe moisture and store in clean, ventilated containers. Protect from moisture and weevils; keep off the floor.",
+    "uses": "Dry seed is cooked in lobia curry, rice dishes and salads. Tender green pods are cooked as a vegetable.",
+    "keywords": [
+      "cowpea",
+      "lobia",
+      "black eyed pea",
+      "beans",
+      "pulse"
+    ],
+    "unit": "kg",
+    "attributes": {
+      "botanical_name": "Vigna unguiculata",
+      "plant_part": "seed",
+      "primary_use": "food",
+      "common_form": "dry seed"
+    },
+    "image_search_terms": "cowpea lobia seeds",
+    "preferred_visual_description": "Photograph of cowpea seeds."
+  },
+  {
+    "slug": "horse-gram",
+    "catalogue_id": "m14:horse-gram",
+    "name": "Horse Gram (Kulthi)",
+    "category": "Pulses & Legumes",
+    "subcategory": "Whole Pulses",
+    "description": "Horse gram, or kulthi, is a hardy pulse grown on poor soils and in dryland conditions. Small reddish-brown seeds are cooked in soups and curries and used in traditional foods.",
+    "varieties": [
+      "Local brown types",
+      "PHG 1",
+      "Early selections",
+      "Hill types"
+    ],
+    "quality_grading": "Grade seed by uniform small size, clean seed coat, safe moisture and absence of stones, mould and insect damage.",
+    "storage_handling": "Dry seed to safe moisture and store in clean, ventilated containers. Protect from moisture and insects; keep off the floor.",
+    "uses": "Cooked in horse gram soup, rasam and curries. Used in traditional foods and as fodder in some regions.",
+    "keywords": [
+      "horse gram",
+      "kulthi",
+      "hurali",
+      "dryland pulse",
+      "pulse"
+    ],
+    "unit": "kg",
+    "attributes": {
+      "botanical_name": "Macrotyloma uniflorum",
+      "plant_part": "seed",
+      "primary_use": "food",
+      "common_form": "whole pulse"
+    },
+    "image_search_terms": "horse gram seeds",
+    "preferred_visual_description": "Photograph of horse gram seeds."
+  },
+  {
+    "slug": "moth-bean",
+    "catalogue_id": "m14:moth-bean",
+    "name": "Moth Bean (Matki)",
+    "category": "Pulses & Legumes",
+    "subcategory": "Whole Pulses",
+    "description": "Moth bean, or matki, is a drought-tolerant pulse grown in dry regions. Small brown seeds are sprouted for snacks and cooked in curries and traditional dishes.",
+    "varieties": [
+      "RMO 435",
+      "CAZRI Moth 1",
+      "Local brown types",
+      "Early maturing selections"
+    ],
+    "quality_grading": "Grade seed by uniform size, clean seed coat, safe moisture and absence of broken seeds, stones, mould and insect damage.",
+    "storage_handling": "Dry seed to safe moisture and store in clean, ventilated containers. Protect from moisture and insects.",
+    "uses": "Sprouted for matki usal and chaat. Whole seed is cooked in curries and traditional dishes, and also used as fodder.",
+    "keywords": [
+      "moth bean",
+      "matki",
+      "mat bean",
+      "sprouting pulse",
+      "pulse"
+    ],
+    "unit": "kg",
+    "attributes": {
+      "botanical_name": "Vigna aconitifolia",
+      "plant_part": "seed",
+      "primary_use": "food",
+      "common_form": "whole pulse"
+    },
+    "image_search_terms": "moth bean matki seeds",
+    "preferred_visual_description": "Photograph of moth bean seeds."
+  },
+  {
+    "slug": "field-pea",
+    "catalogue_id": "m14:field-pea",
+    "name": "Field Pea (Dry Pea)",
+    "category": "Pulses & Legumes",
+    "subcategory": "Beans & Peas",
+    "description": "Field pea is the dry seed form of pea grown in cool seasons. Yellow, green and brown types are cooked as whole peas or split into dal and used in soups and curries.",
+    "varieties": [
+      "Yellow pea",
+      "Green pea",
+      "White pea",
+      "Local desi types"
+    ],
+    "quality_grading": "Grade seed by uniform size, clean seed coat, safe moisture and absence of broken, mouldy or insect-damaged seeds.",
+    "storage_handling": "Dry seed to safe moisture and store in clean, ventilated containers. Protect from moisture and weevils.",
+    "uses": "Cooked whole in curries and soups, or split into pea dal. Used in flour mixes and traditional dishes.",
+    "keywords": [
+      "field pea",
+      "dry peas",
+      "matar dal",
+      "yellow pea",
+      "pulse"
+    ],
+    "unit": "kg",
+    "attributes": {
+      "botanical_name": "Pisum sativum",
+      "plant_part": "seed",
+      "primary_use": "food",
+      "common_form": "dry pulse"
+    },
+    "image_search_terms": "field pea dry seeds",
+    "preferred_visual_description": "Photograph of dry field pea seeds."
+  },
+  {
+    "slug": "broad-bean",
+    "catalogue_id": "m14:broad-bean",
+    "name": "Broad Bean (Faba Bean)",
+    "category": "Pulses & Legumes",
+    "subcategory": "Beans & Peas",
+    "description": "Broad bean, or faba bean, is a cool-season pulse with large flat seeds. Dry seed is used in curries, soups and snacks, and green pods are cooked as a vegetable in some regions.",
+    "varieties": [
+      "Local white types",
+      "Green seeded types",
+      "Himalayan selections",
+      "Early maturing types"
+    ],
+    "quality_grading": "Grade dry seed by uniform size, clean seed coat, safe moisture and absence of broken, discoloured or insect-damaged seeds.",
+    "storage_handling": "Dry seed to safe moisture and store in clean, ventilated containers. Protect from moisture and insects.",
+    "uses": "Cooked in curries and soups, roasted as a snack, and used in flour mixes. Green pods are cooked as a vegetable.",
+    "keywords": [
+      "broad bean",
+      "faba bean",
+      "bakla",
+      "beans",
+      "pulse"
+    ],
+    "unit": "kg",
+    "attributes": {
+      "botanical_name": "Vicia faba",
+      "plant_part": "seed",
+      "primary_use": "food",
+      "common_form": "dry pulse"
+    },
+    "image_search_terms": "broad bean faba seeds",
+    "preferred_visual_description": "Photograph of broad bean seeds."
+  },
+  {
+    "slug": "lima-bean",
+    "catalogue_id": "m14:lima-bean",
+    "name": "Lima Bean (Double Bean)",
+    "category": "Pulses & Legumes",
+    "subcategory": "Beans & Peas",
+    "description": "Lima bean is a warm-season bean grown for green pods and dry seed. Large flat seeds are cooked in curries and rice dishes, and green beans are used as a vegetable.",
+    "varieties": [
+      "Local white types",
+      "Red seeded types",
+      "Bush types",
+      "Pole types"
+    ],
+    "quality_grading": "Grade dry seed by uniform size, clean seed coat, safe moisture and absence of broken, mouldy or insect-damaged seeds.",
+    "storage_handling": "Dry seed to safe moisture and store in clean, ventilated containers. Protect from moisture and weevils.",
+    "uses": "Dry seed is cooked in curries and rice dishes; green pods and shelled green beans are cooked as a vegetable.",
+    "keywords": [
+      "lima bean",
+      "double bean",
+      "butter bean",
+      "beans",
+      "pulse"
+    ],
+    "unit": "kg",
+    "attributes": {
+      "botanical_name": "Phaseolus lunatus",
+      "plant_part": "seed",
+      "primary_use": "food",
+      "common_form": "dry bean"
+    },
+    "image_search_terms": "lima bean seeds",
+    "preferred_visual_description": "Photograph of lima bean seeds."
+  },
+  {
+    "slug": "cluster-bean",
+    "catalogue_id": "m14:cluster-bean",
+    "name": "Cluster Bean (Guar)",
+    "category": "Pulses & Legumes",
+    "subcategory": "Beans & Peas",
+    "description": "Cluster bean, or guar, is a drought-hardy legume grown for green pods, dry seed and industrial gum. Dry seed is used as pulse and feed, while guar gum is extracted for food and industrial use.",
+    "varieties": [
+      "HG 365",
+      "RGC 1038",
+      "Local green pod types",
+      "Seed type selections"
+    ],
+    "quality_grading": "Dry seed is graded by uniform size, clean seed coat, safe moisture and absence of broken seeds, mould and insects. Green pods are graded by tenderness.",
+    "storage_handling": "Dry seed to safe moisture and store in clean, ventilated containers. Protect from moisture and insects; keep off the floor.",
+    "uses": "Green pods are cooked as a vegetable; dry seed is used as pulse and animal feed. Seed is also processed for guar gum.",
+    "keywords": [
+      "cluster bean",
+      "guar",
+      "gavar",
+      "guar gum",
+      "pulse"
+    ],
+    "unit": "kg",
+    "attributes": {
+      "botanical_name": "Cyamopsis tetragonoloba",
+      "plant_part": "seed and pod",
+      "primary_use": "food and industrial gum",
+      "common_form": "dry seed"
+    },
+    "image_search_terms": "cluster bean guar seeds",
+    "preferred_visual_description": "Photograph of cluster bean or guar seed."
+  },
+  {
+    "slug": "rice-bean",
+    "catalogue_id": "m14:rice-bean",
+    "name": "Rice Bean",
+    "category": "Pulses & Legumes",
+    "subcategory": "Whole Pulses",
+    "description": "Rice bean is a warm-season pulse grown in hill and tribal areas of India. Small yellow, red or mottled seeds are cooked as a pulse and used in traditional dishes and mixed crops.",
+    "varieties": [
+      "Local yellow types",
+      "Red seeded types",
+      "Mottled types",
+      "Hill selections"
+    ],
+    "quality_grading": "Grade seed by uniform size, clean seed coat, safe moisture and absence of broken seeds, stones, mould and insect damage.",
+    "storage_handling": "Dry seed to safe moisture and store in clean, ventilated containers. Protect from moisture and insects.",
+    "uses": "Cooked as whole pulse in curries and soups, and used in mixed pulse preparations and traditional foods.",
+    "keywords": [
+      "rice bean",
+      "mountain bean",
+      "hill pulse",
+      "beans",
+      "pulse"
+    ],
+    "unit": "kg",
+    "attributes": {
+      "botanical_name": "Vigna umbellata",
+      "plant_part": "seed",
+      "primary_use": "food",
+      "common_form": "whole pulse"
+    },
+    "image_search_terms": "rice bean seeds",
+    "preferred_visual_description": "Photograph of rice bean seeds."
+  },
+  {
+    "slug": "black-pepper",
+    "catalogue_id": "m14:black-pepper",
+    "name": "Black Pepper",
+    "category": "Spices & Herbs",
+    "subcategory": "Spices & Condiments",
+    "description": "Black pepper is the dried unripe berry of a climbing vine and one of the most widely traded spices. Whole peppercorns are ground or used whole for pungency and aroma in cooking.",
+    "varieties": [
+      "Malabar Garbled",
+      "Tellicherry",
+      "Panniyur 1",
+      "Local vine types"
+    ],
+    "quality_grading": "Grade berries by bold size, uniform black-brown colour, high density, clean surface and absence of mould, insect damage, light berries and stems. Moisture is kept low for storage.",
+    "storage_handling": "Store dried pepper in dry, closed containers away from sunlight. Protect from moisture and strong odours; whole peppercorns retain aroma longer than ground pepper.",
+    "uses": "Used as a seasoning in curries, soups, marinades and spice blends. Ground pepper is used at the table and in processed foods.",
+    "keywords": [
+      "black pepper",
+      "kali mirch",
+      "peppercorn",
+      "spice",
+      "malabar pepper"
+    ],
+    "unit": "kg",
+    "attributes": {
+      "botanical_name": "Piper nigrum",
+      "plant_part": "dried berry",
+      "primary_use": "seasoning",
+      "common_form": "whole dried berry"
+    },
+    "image_search_terms": "black pepper peppercorns",
+    "preferred_visual_description": "Photograph of black peppercorns."
+  },
+  {
+    "slug": "cardamom",
+    "catalogue_id": "m14:cardamom",
+    "name": "Cardamom (Green)",
+    "category": "Spices & Herbs",
+    "subcategory": "Spices & Condiments",
+    "description": "Green cardamom is the dried capsule of a ginger-family plant grown in hill areas of southern India. Whole pods are prized for their aromatic seeds and used in sweet and savoury dishes.",
+    "varieties": [
+      "Small cardamom",
+      "Idukki Green",
+      "Mysore type",
+      "Local hill types"
+    ],
+    "quality_grading": "Grade pods by bold size, bright green colour, plumpness, strong aroma and absence of split, yellowed or mouldy capsules. Light or empty pods are downgraded.",
+    "storage_handling": "Store pods in airtight containers away from light, heat and strong odours. Whole pods retain aroma better than seeds or powder; keep dry.",
+    "uses": "Used in sweets, biryani, pulao, tea, coffee and spice blends. Seeds are crushed or ground for flavouring.",
+    "keywords": [
+      "cardamom",
+      "elaichi",
+      "green cardamom",
+      "spice",
+      "hill spice"
+    ],
+    "unit": "kg",
+    "attributes": {
+      "botanical_name": "Elettaria cardamomum",
+      "plant_part": "dried capsule",
+      "primary_use": "flavouring",
+      "common_form": "whole dried pod"
+    },
+    "image_search_terms": "cardamom green pods",
+    "preferred_visual_description": "Photograph of green cardamom pods."
+  },
+  {
+    "slug": "clove",
+    "catalogue_id": "m14:clove",
+    "name": "Clove",
+    "category": "Spices & Herbs",
+    "subcategory": "Spices & Condiments",
+    "description": "Clove is the dried unopened flower bud of an evergreen tree, grown mainly in coastal and hill areas. The aromatic buds are used whole or ground in cooking and spice mixes.",
+    "varieties": [
+      "Penang type",
+      "Zanzibar type",
+      "Local Indian types",
+      "Hand picked grades"
+    ],
+    "quality_grading": "Grade buds by plumpness, uniform dark brown colour, intact head and stem, high oil aroma and absence of mould, dust and broken pieces.",
+    "storage_handling": "Store in airtight containers away from light and heat. Whole cloves keep their aroma longer than ground spice; keep dry.",
+    "uses": "Used in garam masala, biryani, meat curries, sweets and hot drinks. Clove oil is used in flavouring and traditional preparations.",
+    "keywords": [
+      "clove",
+      "laung",
+      "lavang",
+      "spice",
+      "whole clove"
+    ],
+    "unit": "kg",
+    "attributes": {
+      "botanical_name": "Syzygium aromaticum",
+      "plant_part": "dried flower bud",
+      "primary_use": "seasoning",
+      "common_form": "whole dried bud"
+    },
+    "image_search_terms": "cloves spice dried",
+    "preferred_visual_description": "Photograph of dried cloves."
+  },
+  {
+    "slug": "cinnamon",
+    "catalogue_id": "m14:cinnamon",
+    "name": "Cinnamon",
+    "category": "Spices & Herbs",
+    "subcategory": "Spices & Condiments",
+    "description": "Cinnamon is the dried inner bark of a tropical tree, sold as curled quills or powder. It has a sweet woody aroma and is used in both sweet and savoury dishes.",
+    "varieties": [
+      "Ceylon cinnamon",
+      "Cassia types",
+      "Local quills",
+      "Broken quills"
+    ],
+    "quality_grading": "Grade quills by thin uniform bark, light brown colour, clean surface, sweet aroma and absence of mould, insect damage and excessive woody core. Thin quills are preferred.",
+    "storage_handling": "Store quills or powder in airtight containers away from light and moisture. Whole quills keep aroma longer; replace powder if aroma fades.",
+    "uses": "Used in garam masala, biryani, curries, sweets, tea and baked goods. Quills are also used in hot beverages and spiced rice.",
+    "keywords": [
+      "cinnamon",
+      "dalchini",
+      "cassia",
+      "spice",
+      "bark spice"
+    ],
+    "unit": "kg",
+    "attributes": {
+      "botanical_name": "Cinnamomum verum",
+      "plant_part": "dried inner bark",
+      "primary_use": "flavouring",
+      "common_form": "quills or powder"
+    },
+    "image_search_terms": "cinnamon sticks bark",
+    "preferred_visual_description": "Photograph of cinnamon quills or sticks."
+  },
+  {
+    "slug": "nutmeg",
+    "catalogue_id": "m14:nutmeg",
+    "name": "Nutmeg",
+    "category": "Spices & Herbs",
+    "subcategory": "Spices & Condiments",
+    "description": "Nutmeg is the dried kernel of a tropical fruit seed, with a warm sweet aroma. Whole kernels are grated or ground for spice blends, sweets and savoury dishes.",
+    "varieties": [
+      "Indian nutmeg",
+      "Large kernel types",
+      "Round kernel types",
+      "Local hill types"
+    ],
+    "quality_grading": "Grade kernels by plumpness, uniform brown colour, sound hard surface, strong aroma and absence of mould, insect holes and shrivelled kernels.",
+    "storage_handling": "Store whole kernels in airtight containers away from moisture and light. Grate just before use because ground nutmeg loses aroma quickly.",
+    "uses": "Used in garam masala, biryani, vegetable curries, sweets, custards and spice cakes. Also used in traditional flavoured preparations.",
+    "keywords": [
+      "nutmeg",
+      "jaiphal",
+      "spice",
+      "whole nutmeg",
+      "kernel spice"
+    ],
+    "unit": "kg",
+    "attributes": {
+      "botanical_name": "Myristica fragrans",
+      "plant_part": "dried seed kernel",
+      "primary_use": "flavouring",
+      "common_form": "whole dried kernel"
+    },
+    "image_search_terms": "nutmeg whole spice",
+    "preferred_visual_description": "Photograph of whole nutmeg kernels."
+  },
+  {
+    "slug": "mace",
+    "catalogue_id": "m14:mace",
+    "name": "Mace (Javitri)",
+    "category": "Spices & Herbs",
+    "subcategory": "Spices & Condiments",
+    "description": "Mace, called javitri, is the dried lacy aril surrounding the nutmeg seed. It has a warm aromatic flavour and is used in rich curries, biryani and spice blends.",
+    "varieties": [
+      "Indian mace",
+      "Bright orange types",
+      "Pale mace",
+      "Local hill types"
+    ],
+    "quality_grading": "Grade mace by bright orange-red colour, whole lacy strands, clean surface, strong aroma and absence of mould, dust and excessive stems.",
+    "storage_handling": "Store in airtight containers away from light and moisture. Whole mace keeps aroma longer than powder; handle gently to avoid breaking strands.",
+    "uses": "Used in biryani, korma, meat curries, garam masala and rich vegetable dishes. Adds colour and aroma to spice blends.",
+    "keywords": [
+      "mace",
+      "javitri",
+      "spice",
+      "aril",
+      "garam masala"
+    ],
+    "unit": "kg",
+    "attributes": {
+      "botanical_name": "Myristica fragrans",
+      "plant_part": "dried aril",
+      "primary_use": "flavouring",
+      "common_form": "dried whole aril"
+    },
+    "image_search_terms": "mace spice javitri",
+    "preferred_visual_description": "Photograph of dried mace spice strands."
+  },
+  {
+    "slug": "turmeric",
+    "catalogue_id": "m14:turmeric",
+    "name": "Turmeric",
+    "category": "Spices & Herbs",
+    "subcategory": "Spices & Condiments",
+    "description": "Turmeric is the dried and polished rhizome of a ginger-family plant, valued for its bright yellow colour and earthy aroma. It is sold whole or ground and is a basic ingredient in Indian cooking.",
+    "varieties": [
+      "Erode type",
+      "Salem type",
+      "Rajendra Sonia",
+      "Local finger types"
+    ],
+    "quality_grading": "Grade rhizomes by bright yellow-orange colour, firmness, smooth skin, clean surface, strong aroma and absence of mould, insect damage and roots.",
+    "storage_handling": "Store whole rhizomes in dry, ventilated conditions; store powder in airtight containers away from light and moisture. Protect from dampness and insects.",
+    "uses": "Used in curries, dal, rice, pickles and spice blends as a colouring and flavouring spice. Also used in traditional preparations and cosmetic products.",
+    "keywords": [
+      "turmeric",
+      "haldi",
+      "spice",
+      "rhizome",
+      "yellow spice"
+    ],
+    "unit": "kg",
+    "attributes": {
+      "botanical_name": "Curcuma longa",
+      "plant_part": "rhizome",
+      "primary_use": "colouring and flavouring",
+      "common_form": "whole dried rhizome or powder"
+    },
+    "image_search_terms": "turmeric rhizome powder",
+    "preferred_visual_description": "Photograph of turmeric rhizomes or turmeric powder."
+  },
+  {
+    "slug": "ginger",
+    "catalogue_id": "m14:ginger",
+    "name": "Ginger",
+    "category": "Spices & Herbs",
+    "subcategory": "Spices & Condiments",
+    "description": "Ginger is the fresh or dried rhizome of a tropical herb, with a pungent warm flavour. Fresh ginger is used in cooking and tea, while dried ginger is ground into spice blends.",
+    "varieties": [
+      "Rio de Janeiro",
+      "Maran",
+      "Himachal local",
+      "Nadia types"
+    ],
+    "quality_grading": "Fresh rhizomes are graded by plumpness, smooth skin, firmness, bright pale colour and absence of shrivelling, cuts and rot. Dry ginger is graded by clean, bold, low-fibre pieces.",
+    "storage_handling": "Keep fresh ginger cool and humid in ventilated storage; do not wash before holding. Dried ginger stores in dry, airtight containers away from moisture and insects.",
+    "uses": "Used fresh in curries, dal, marinades, chutneys and tea. Dried ginger is used in spice blends, sweets and traditional preparations.",
+    "keywords": [
+      "ginger",
+      "adrak",
+      "sonth",
+      "spice",
+      "rhizome"
+    ],
+    "unit": "kg",
+    "attributes": {
+      "botanical_name": "Zingiber officinale",
+      "plant_part": "rhizome",
+      "primary_use": "flavouring",
+      "common_form": "fresh or dried rhizome"
+    },
+    "image_search_terms": "ginger rhizome fresh",
+    "preferred_visual_description": "Photograph of fresh ginger rhizomes."
+  },
+  {
+    "slug": "red-chilli",
+    "catalogue_id": "m14:red-chilli",
+    "name": "Red Chilli",
+    "category": "Spices & Herbs",
+    "subcategory": "Spices & Condiments",
+    "description": "Red chilli is the dried ripe fruit of a capsicum plant, used for heat, colour and flavour. Indian types range from mild colour-rich chillies to small pungent varieties.",
+    "varieties": [
+      "Byadgi",
+      "Guntur Sannam",
+      "Kashmiri chilli",
+      "Teja",
+      "Local round types"
+    ],
+    "quality_grading": "Grade pods by bright red colour, uniform size, clean surface, dry brittle texture and absence of mould, insect damage, stems and dust. Pungency varies by type.",
+    "storage_handling": "Store dried pods in dry, ventilated, closed containers away from moisture and sunlight. Protect from insects and mould; grind in small lots for freshness.",
+    "uses": "Used whole or ground in curries, pickles, chutneys, spice blends and sauces. Also used for natural red colour in cooking.",
+    "keywords": [
+      "red chilli",
+      "lal mirch",
+      "dry chilli",
+      "spice",
+      "byadgi",
+      "guntur"
+    ],
+    "unit": "kg",
+    "attributes": {
+      "botanical_name": "Capsicum annuum",
+      "plant_part": "dried fruit",
+      "primary_use": "seasoning and colouring",
+      "common_form": "whole dried pod or powder"
+    },
+    "image_search_terms": "red chilli dried",
+    "preferred_visual_description": "Photograph of dried red chillies."
+  },
+  {
+    "slug": "cumin",
+    "catalogue_id": "m14:cumin",
+    "name": "Cumin",
+    "category": "Spices & Herbs",
+    "subcategory": "Seed Spices",
+    "description": "Cumin is the dried seed of a small herb, used for its warm earthy aroma. Seeds are roasted or ground and form a base flavour in many Indian and global spice blends.",
+    "varieties": [
+      "Gujarat cumin",
+      "Rajasthan cumin",
+      "Unjha types",
+      "Local bold types"
+    ],
+    "quality_grading": "Grade seeds by uniform size, plumpness, clean seed coat, grey-brown colour, strong aroma and absence of dust, stems, mould and insect damage.",
+    "storage_handling": "Store in dry, airtight containers away from light and moisture. Whole seeds keep aroma longer than powder; keep away from strong odours.",
+    "uses": "Used in cumin powder, garam masala, dal, rice, curries and snacks. Roasted seeds are used in raita and tempering.",
+    "keywords": [
+      "cumin",
+      "jeera",
+      "seed spice",
+      "spice",
+      "whole cumin"
+    ],
+    "unit": "kg",
+    "attributes": {
+      "botanical_name": "Cuminum cyminum",
+      "plant_part": "dried seed",
+      "primary_use": "seasoning",
+      "common_form": "whole dried seed"
+    },
+    "image_search_terms": "cumin seeds jeera",
+    "preferred_visual_description": "Photograph of cumin seeds."
+  },
+  {
+    "slug": "coriander-seed",
+    "catalogue_id": "m14:coriander-seed",
+    "name": "Coriander Seed",
+    "category": "Spices & Herbs",
+    "subcategory": "Seed Spices",
+    "description": "Coriander seed is the dried fruit of the coriander plant, with a mild citrus-woody aroma. Whole seeds are used for tempering and ground into spice powders and curry blends.",
+    "varieties": [
+      "Suraj",
+      "Coriander local bold",
+      "Eagle types",
+      "Hill selections"
+    ],
+    "quality_grading": "Grade seeds by round plumpness, uniform light brown colour, clean surface, pleasant aroma and absence of dust, stems, mould and insect damage.",
+    "storage_handling": "Store in dry, airtight containers away from light and moisture. Protect from insects and strong odours; grind as needed.",
+    "uses": "Used in coriander powder, garam masala, curries, pickles and tempering. Seeds are also roasted for chutney and spice mixes.",
+    "keywords": [
+      "coriander seed",
+      "dhania",
+      "dhaniya",
+      "seed spice",
+      "spice"
+    ],
+    "unit": "kg",
+    "attributes": {
+      "botanical_name": "Coriandrum sativum",
+      "plant_part": "dried fruit",
+      "primary_use": "seasoning",
+      "common_form": "whole dried seed"
+    },
+    "image_search_terms": "coriander seeds",
+    "preferred_visual_description": "Photograph of coriander seeds."
+  },
+  {
+    "slug": "fennel",
+    "catalogue_id": "m14:fennel",
+    "name": "Fennel",
+    "category": "Spices & Herbs",
+    "subcategory": "Seed Spices",
+    "description": "Fennel seeds are the dried fruit of a herb in the carrot family, with a sweet mild anise-like flavour. Seeds are used in cooking, pickles and mouth fresheners.",
+    "varieties": [
+      "Gujarat fennel",
+      "Rajasthan fennel",
+      "Bold fennel",
+      "Local types"
+    ],
+    "quality_grading": "Grade seeds by bold size, uniform green-yellow colour, clean surface, strong sweet aroma and absence of dust, stems and insect damage.",
+    "storage_handling": "Store in dry, airtight containers away from light and moisture. Keep away from strong odours; whole seeds retain aroma better than powder.",
+    "uses": "Used in pickles, curries, spice blends and roasted mouth fresheners. Seeds are also chewed after meals and used in some sweet preparations.",
+    "keywords": [
+      "fennel",
+      "saunf",
+      "seed spice",
+      "spice",
+      "mouth freshener"
+    ],
+    "unit": "kg",
+    "attributes": {
+      "botanical_name": "Foeniculum vulgare",
+      "plant_part": "dried seed",
+      "primary_use": "flavouring",
+      "common_form": "whole dried seed"
+    },
+    "image_search_terms": "fennel seeds saunf",
+    "preferred_visual_description": "Photograph of fennel seeds."
+  },
+  {
+    "slug": "fenugreek-seed",
+    "catalogue_id": "m14:fenugreek-seed",
+    "name": "Fenugreek Seed",
+    "category": "Spices & Herbs",
+    "subcategory": "Seed Spices",
+    "description": "Fenugreek seed is the dried seed of the methi plant, with a bitter-sweet aroma. Seeds are used in tempering, pickles, spice blends and sprouted foods.",
+    "varieties": [
+      "Local small seed",
+      "Bold seed",
+      "Pusa Early Bunching types",
+      "Hill selections"
+    ],
+    "quality_grading": "Grade seeds by uniform size, clean golden-brown colour, hard texture, strong aroma and absence of dust, stones, mould and insect damage.",
+    "storage_handling": "Store in dry, closed containers away from moisture and sunlight. Protect from insects and strong odours.",
+    "uses": "Used in tempering, pickles, curry powders and spice blends. Seeds are also sprouted and used in traditional foods and beverages.",
+    "keywords": [
+      "fenugreek seed",
+      "methi dana",
+      "seed spice",
+      "spice",
+      "fenugreek"
+    ],
+    "unit": "kg",
+    "attributes": {
+      "botanical_name": "Trigonella foenum-graecum",
+      "plant_part": "dried seed",
+      "primary_use": "seasoning",
+      "common_form": "whole dried seed"
+    },
+    "image_search_terms": "fenugreek seeds",
+    "preferred_visual_description": "Photograph of fenugreek seeds."
+  },
+  {
+    "slug": "bay-leaf",
+    "catalogue_id": "m14:bay-leaf",
+    "name": "Indian Bay Leaf (Tej Patta)",
+    "category": "Spices & Herbs",
+    "subcategory": "Herbs & Leaf Spices",
+    "description": "Indian bay leaf, or tej patta, is the dried leaf of a cinnamon-family tree. The leaves have a warm cinnamon-clove aroma and are used in biryani, curries and spice blends.",
+    "varieties": [
+      "Indian bay leaf",
+      "Tej patta",
+      "Hill local types",
+      "Selected whole leaf"
+    ],
+    "quality_grading": "Grade leaves by whole intact shape, olive-green to brown colour, clean surface, strong aroma and absence of mould, dust and insect holes.",
+    "storage_handling": "Store dried leaves in airtight containers away from moisture and light. Whole leaves keep aroma longer than crushed leaf.",
+    "uses": "Used whole in biryani, pulao, curries, dal and spice blends. Leaves are removed before serving in most dishes.",
+    "keywords": [
+      "bay leaf",
+      "tej patta",
+      "indian bay leaf",
+      "leaf spice",
+      "spice"
+    ],
+    "unit": "kg",
+    "attributes": {
+      "botanical_name": "Cinnamomum tamala",
+      "plant_part": "dried leaf",
+      "primary_use": "flavouring",
+      "common_form": "whole dried leaf"
+    },
+    "image_search_terms": "bay leaf dried",
+    "preferred_visual_description": "Photograph of dried bay leaves."
+  },
+  {
+    "slug": "curry-leaves",
+    "catalogue_id": "m14:curry-leaves",
+    "name": "Curry Leaves",
+    "category": "Spices & Herbs",
+    "subcategory": "Herbs & Leaf Spices",
+    "description": "Curry leaves are the aromatic leaves of a tropical tree, used fresh in tempering and chutneys. Leaves are sold on stems in bunches and lose aroma as they dry.",
+    "varieties": [
+      "Local tall tree types",
+      "Dwarf selections",
+      "Hill types",
+      "Selection-1 types"
+    ],
+    "quality_grading": "Grade bunches by fresh green colour, tender glossy leaves, clean stems and absence of yellowing, wilting and insect damage.",
+    "storage_handling": "Keep fresh bunches cool and ventilated. Curry leaves wilt quickly; use soon after harvest or dry in shade for longer storage.",
+    "uses": "Used in tempering for dal, rice, curries and chutneys. Fresh leaves are also ground into chutney and used as a garnish.",
+    "keywords": [
+      "curry leaves",
+      "kadi patta",
+      "meetha neem",
+      "herb",
+      "tempering leaf"
+    ],
+    "unit": "bunch",
+    "attributes": {
+      "botanical_name": "Murraya koenigii",
+      "plant_part": "leaf",
+      "primary_use": "flavouring",
+      "common_form": "fresh leaf"
+    },
+    "image_search_terms": "curry leaves fresh",
+    "preferred_visual_description": "Photograph of fresh curry leaves."
+  },
+  {
+    "slug": "saffron",
+    "catalogue_id": "m14:saffron",
+    "name": "Saffron",
+    "category": "Spices & Herbs",
+    "subcategory": "Spices & Condiments",
+    "description": "Saffron consists of the dried red stigmas of a crocus flower and is among the most expensive spices. It is used in small amounts for colour, aroma and flavour in sweets and rice.",
+    "varieties": [
+      "Kashmiri saffron",
+      "Mongra type",
+      "Lacha type",
+      "Local hill types"
+    ],
+    "quality_grading": "Grade by deep red colour, long intact threads, strong characteristic aroma, clean surface and absence of yellow styles, dust and foreign matter. Saffron is sold by weight in small packs.",
+    "storage_handling": "Store in tightly closed dark containers away from light, heat and moisture. Handle with dry hands and keep away from strong odours.",
+    "uses": "Used in biryani, pulao, kheer, sweets and festive drinks for colour and aroma. Soaked in milk or water before use in many recipes.",
+    "keywords": [
+      "saffron",
+      "kesar",
+      "zafran",
+      "spice",
+      "kashmiri saffron"
+    ],
+    "unit": "gram",
+    "attributes": {
+      "botanical_name": "Crocus sativus",
+      "plant_part": "dried stigma",
+      "primary_use": "colouring and flavouring",
+      "common_form": "dried threads"
+    },
+    "image_search_terms": "saffron threads",
+    "preferred_visual_description": "Photograph of saffron threads."
+  },
+  {
+    "slug": "groundnut",
+    "catalogue_id": "m14:groundnut",
+    "name": "Groundnut (Peanut)",
+    "category": "Oilseeds",
+    "subcategory": "Edible Oilseeds",
+    "description": "Groundnut is a legume oilseed grown for its kernels enclosed in pods. Kernels are used for oil extraction, roasting and snacks, while cake is used as animal feed.",
+    "varieties": [
+      "TAG 24",
+      "TMV 2",
+      "Kadiri Lepakshi",
+      "Local bunch types",
+      "Bold kernel types"
+    ],
+    "quality_grading": "Grade kernels by plumpness, uniform size, clean seed coat, bright colour and absence of mould, rancid smell, insect damage and foreign matter. Pods are graded by shell fill.",
+    "storage_handling": "Dry pods and kernels to safe moisture and store cool and dry. Groundnut is prone to mould and insect damage; protect from dampness and use clean, ventilated storage.",
+    "uses": "Kernels are eaten roasted or boiled, used in chutney and sweets, and crushed for oil. Oil cake is used in animal feed.",
+    "keywords": [
+      "groundnut",
+      "peanut",
+      "moongfali",
+      "oilseed",
+      "edible oilseed"
+    ],
+    "unit": "kg",
+    "attributes": {
+      "botanical_name": "Arachis hypogaea",
+      "plant_part": "seed",
+      "primary_use": "oil and food",
+      "common_form": "dried kernel or pod"
+    },
+    "image_search_terms": "groundnut peanuts kernels",
+    "preferred_visual_description": "Photograph of groundnut kernels or pods."
+  },
+  {
+    "slug": "sesame",
+    "catalogue_id": "m14:sesame",
+    "name": "Sesame (Til)",
+    "category": "Oilseeds",
+    "subcategory": "Edible Oilseeds",
+    "description": "Sesame is a small-seeded oilseed grown in warm seasons, with white, brown or black seed coats. Seeds are used for oil, sweets and seasoning and are traded as an important edible oilseed.",
+    "varieties": [
+      "White sesame",
+      "Brown sesame",
+      "Black sesame",
+      "Local bold types"
+    ],
+    "quality_grading": "Grade seeds by uniform size, clean bright colour, plumpness, safe moisture and absence of dust, stones, mould and insect damage.",
+    "storage_handling": "Store dry seed in clean, ventilated containers or bags. Protect from moisture and insects; keep off the floor and away from strong odours.",
+    "uses": "Used for oil extraction, sesame chikki, laddoo, chutney and bakery topping. Seeds are also sprinkled on breads and used in traditional sweets.",
+    "keywords": [
+      "sesame",
+      "til",
+      "sesamum",
+      "oilseed",
+      "white sesame"
+    ],
+    "unit": "kg",
+    "attributes": {
+      "botanical_name": "Sesamum indicum",
+      "plant_part": "seed",
+      "primary_use": "oil and food",
+      "common_form": "dried seed"
+    },
+    "image_search_terms": "sesame seeds",
+    "preferred_visual_description": "Photograph of sesame seeds."
+  },
+  {
+    "slug": "sunflower",
+    "catalogue_id": "m14:sunflower",
+    "name": "Sunflower Seed",
+    "category": "Oilseeds",
+    "subcategory": "Edible Oilseeds",
+    "description": "Sunflower seed is the oil-rich seed of a tall annual crop grown in warm seasons. Black and striped seeds are used for oil extraction and bird or animal feed, while confectionery types are eaten roasted.",
+    "varieties": [
+      "KBSH 1",
+      "DRSH 1",
+      "Local black types",
+      "Striped confectionery types"
+    ],
+    "quality_grading": "Grade seed by uniform size, plumpness, clean seed coat, safe moisture and absence of mould, insect damage and foreign matter. Oil content and cleanliness affect milling value.",
+    "storage_handling": "Store dry seed in cool, ventilated conditions. Protect from moisture, insects and rodents; keep bags off the floor.",
+    "uses": "Crushed for edible sunflower oil. Confectionery types are roasted and eaten as snacks; cake is used in animal feed.",
+    "keywords": [
+      "sunflower seed",
+      "surajmukhi",
+      "oilseed",
+      "edible oilseed",
+      "sunflower"
+    ],
+    "unit": "kg",
+    "attributes": {
+      "botanical_name": "Helianthus annuus",
+      "plant_part": "seed",
+      "primary_use": "oil extraction",
+      "common_form": "dried seed"
+    },
+    "image_search_terms": "sunflower seeds",
+    "preferred_visual_description": "Photograph of sunflower seeds."
+  },
+  {
+    "slug": "mustard",
+    "catalogue_id": "m14:mustard",
+    "name": "Mustard Seed",
+    "category": "Oilseeds",
+    "subcategory": "Edible Oilseeds",
+    "description": "Mustard seed is a small pungent oilseed grown in rabi season. Indian types range from yellow to brown and black, used for oil extraction, tempering and pickles.",
+    "varieties": [
+      "Yellow sarson",
+      "Brown rai",
+      "Black mustard",
+      "Pusa Mustard types",
+      "Local bold types"
+    ],
+    "quality_grading": "Grade seed by uniform size, clean bright colour, plumpness, safe moisture and absence of dust, stones, mould and insect damage.",
+    "storage_handling": "Store dry seed in clean, ventilated containers or bags. Protect from moisture and insects; keep off the floor.",
+    "uses": "Crushed for mustard oil and seed meal. Seeds are used in tempering, pickles, chutney and spice blends.",
+    "keywords": [
+      "mustard seed",
+      "rai",
+      "sarson",
+      "oilseed",
+      "black mustard"
+    ],
+    "unit": "kg",
+    "attributes": {
+      "botanical_name": "Brassica juncea",
+      "plant_part": "seed",
+      "primary_use": "oil and seasoning",
+      "common_form": "dried seed"
+    },
+    "image_search_terms": "mustard seeds",
+    "preferred_visual_description": "Photograph of mustard seeds."
+  },
+  {
+    "slug": "soybean",
+    "catalogue_id": "m14:soybean",
+    "name": "Soybean",
+    "category": "Oilseeds",
+    "subcategory": "Edible Oilseeds",
+    "description": "Soybean is a protein- and oil-rich legume oilseed grown mainly in central India. The seed is processed for oil and protein meal and used in food products such as tofu and soymilk.",
+    "varieties": [
+      "JS 95-60",
+      "JS 335",
+      "NRC 7",
+      "Local black types",
+      "Yellow seeded types"
+    ],
+    "quality_grading": "Grade seed by uniform yellow colour, plumpness, clean seed coat, safe moisture and absence of mould, insect damage and foreign matter.",
+    "storage_handling": "Dry seed to safe moisture and store in clean, ventilated conditions. Protect from moisture and insects; damp seed loses quality quickly.",
+    "uses": "Crushed for soybean oil and protein meal. Processed into soymilk, tofu, flour and snacks, and used as animal feed.",
+    "keywords": [
+      "soybean",
+      "soya",
+      "oilseed",
+      "legume",
+      "yellow soybean"
+    ],
+    "unit": "kg",
+    "attributes": {
+      "botanical_name": "Glycine max",
+      "plant_part": "seed",
+      "primary_use": "oil and protein food",
+      "common_form": "dried seed"
+    },
+    "image_search_terms": "soybean seeds",
+    "preferred_visual_description": "Photograph of soybean seeds."
+  },
+  {
+    "slug": "safflower",
+    "catalogue_id": "m14:safflower",
+    "name": "Safflower Seed",
+    "category": "Oilseeds",
+    "subcategory": "Edible Oilseeds",
+    "description": "Safflower is a drought-tolerant oilseed crop grown in dry regions. White, high-oil seeds are crushed for edible oil, and the crop also gives bird seed and fodder.",
+    "varieties": [
+      "A-1",
+      "PBNS 12",
+      "NARI 6",
+      "Local white types"
+    ],
+    "quality_grading": "Grade seed by clean white colour, plumpness, uniform size, safe moisture and absence of mould, insect damage and foreign matter.",
+    "storage_handling": "Store dry seed in clean, ventilated conditions. Protect from moisture and insects; keep off the floor.",
+    "uses": "Crushed for edible oil used in cooking and food processing. Seed and meal are also used in animal and bird feed.",
+    "keywords": [
+      "safflower",
+      "kusum",
+      "oilseed",
+      "edible oilseed",
+      "safflower seed"
+    ],
+    "unit": "kg",
+    "attributes": {
+      "botanical_name": "Carthamus tinctorius",
+      "plant_part": "seed",
+      "primary_use": "oil extraction",
+      "common_form": "dried seed"
+    },
+    "image_search_terms": "safflower seeds",
+    "preferred_visual_description": "Photograph of safflower seeds."
+  },
+  {
+    "slug": "niger",
+    "catalogue_id": "m14:niger",
+    "name": "Niger Seed",
+    "category": "Oilseeds",
+    "subcategory": "Edible Oilseeds",
+    "description": "Niger seed is a small black oilseed grown in hill and tribal areas of India. Seeds are crushed for edible oil and used as bird feed, and the crop is hardy on poor soils.",
+    "varieties": [
+      "IGP 1",
+      "GA 10",
+      "Local black types",
+      "Hill selections"
+    ],
+    "quality_grading": "Grade seed by clean uniform small black seeds, low foreign matter, safe moisture and absence of mould and insect damage.",
+    "storage_handling": "Store dry seed in clean, ventilated bags or bins. Protect from moisture, insects and rodents; keep off the floor.",
+    "uses": "Crushed for edible oil, especially in hill regions. Seeds are also used as bird feed and in traditional food preparations.",
+    "keywords": [
+      "niger seed",
+      "ramtil",
+      "sarguja",
+      "oilseed",
+      "hill oilseed"
+    ],
+    "unit": "kg",
+    "attributes": {
+      "botanical_name": "Guizotia abyssinica",
+      "plant_part": "seed",
+      "primary_use": "oil extraction",
+      "common_form": "dried seed"
+    },
+    "image_search_terms": "niger seeds ramtil",
+    "preferred_visual_description": "Photograph of niger seeds."
+  },
+  {
+    "slug": "perilla",
+    "catalogue_id": "m14:perilla",
+    "name": "Perilla Seed",
+    "category": "Oilseeds",
+    "subcategory": "Edible Oilseeds",
+    "description": "Perilla is a herb-like oilseed crop grown in north-eastern hill areas. Small seeds are crushed for oil and used in traditional foods and condiments.",
+    "varieties": [
+      "Local hill types",
+      "Brown seeded types",
+      "White seeded types",
+      "Northeast selections"
+    ],
+    "quality_grading": "Grade seed by clean uniform seeds, low foreign matter, safe moisture and absence of mould, insects and stones.",
+    "storage_handling": "Store dry seed in clean, ventilated containers. Protect from moisture, insects and strong odours; keep off the floor.",
+    "uses": "Seeds are crushed for oil and roasted or ground into chutney and condiments. Used in traditional hill foods.",
+    "keywords": [
+      "perilla",
+      "perilla seed",
+      "oilseed",
+      "hill oilseed",
+      "northeast crop"
+    ],
+    "unit": "kg",
+    "attributes": {
+      "botanical_name": "Perilla frutescens",
+      "plant_part": "seed",
+      "primary_use": "oil and food",
+      "common_form": "dried seed"
+    },
+    "image_search_terms": "perilla seeds",
+    "preferred_visual_description": "Photograph of perilla seeds."
+  },
+  {
+    "slug": "castor",
+    "catalogue_id": "m14:castor",
+    "name": "Castor Seed",
+    "category": "Oilseeds",
+    "subcategory": "Industrial Oilseeds",
+    "description": "Castor seed is an industrial oilseed grown mainly in Gujarat and other dry regions. Seeds are crushed for castor oil used in industrial, lubricant and pharmaceutical applications.",
+    "varieties": [
+      "GCH 7",
+      "DCS 107",
+      "Local bold types",
+      "Spiny capsule types"
+    ],
+    "quality_grading": "Grade seed by uniform size, glossy mottled colour, clean surface, safe moisture and absence of mould, insect damage and foreign matter.",
+    "storage_handling": "Store dry seed in cool, ventilated conditions. Protect from moisture and insects; keep bags off the floor.",
+    "uses": "Crushed for castor oil used in lubricants, coatings, plastics and pharmaceutical products. Seed meal is used as fertiliser or feed after proper processing.",
+    "keywords": [
+      "castor seed",
+      "arandi",
+      "castor oil",
+      "industrial oilseed",
+      "oilseed"
+    ],
+    "unit": "kg",
+    "attributes": {
+      "botanical_name": "Ricinus communis",
+      "plant_part": "seed",
+      "primary_use": "industrial oil",
+      "common_form": "dried seed"
+    },
+    "image_search_terms": "castor seeds",
+    "preferred_visual_description": "Photograph of castor seeds."
+  },
+  {
+    "slug": "linseed",
+    "catalogue_id": "m14:linseed",
+    "name": "Linseed (Flaxseed)",
+    "category": "Oilseeds",
+    "subcategory": "Industrial Oilseeds",
+    "description": "Linseed, also called flaxseed, is an oilseed grown in cooler regions. Brown seeds are crushed for oil used in paints, varnishes and industrial products, and edible types are used in food.",
+    "varieties": [
+      "Local brown types",
+      "Jawahar 23",
+      "Hill selections",
+      "Golden flax types"
+    ],
+    "quality_grading": "Grade seed by uniform size, glossy brown colour, clean surface, safe moisture and absence of mould, insect damage and foreign matter.",
+    "storage_handling": "Store dry seed in cool, dry, ventilated conditions. Protect from moisture and insects; edible flaxseed should be kept sealed and cool.",
+    "uses": "Crushed for industrial linseed oil and oilcake. Edible flaxseed is used in flour, porridge and bakery products.",
+    "keywords": [
+      "linseed",
+      "flaxseed",
+      "alsi",
+      "oilseed",
+      "industrial oilseed"
+    ],
+    "unit": "kg",
+    "attributes": {
+      "botanical_name": "Linum usitatissimum",
+      "plant_part": "seed",
+      "primary_use": "oil and food",
+      "common_form": "dried seed"
+    },
+    "image_search_terms": "linseed flax seeds",
+    "preferred_visual_description": "Photograph of linseed or flaxseed."
+  },
+  {
+    "slug": "tea",
+    "catalogue_id": "m14:tea",
+    "name": "Tea",
+    "category": "Plantation & Commercial Crops",
+    "subcategory": "Beverage Crops",
+    "description": "Tea is made from the processed leaves of an evergreen plantation shrub grown in hill regions. Indian teas range from Assam and Darjeeling leaf teas to Nilgiri and CTC grades used for daily brewing.",
+    "varieties": [
+      "Assam CTC",
+      "Assam orthodox",
+      "Darjeeling orthodox",
+      "Nilgiri CTC",
+      "Dooars CTC"
+    ],
+    "quality_grading": "Grade made tea by leaf grade, even colour, clean aroma, absence of stems, dust and moisture, and characteristic liquor colour after brewing. Grades follow sieve size and leaf style.",
+    "storage_handling": "Store tea in airtight, opaque containers away from moisture, heat, light and strong odours. Protect from dampness; tea readily absorbs surrounding smells.",
+    "uses": "Brewed as a hot beverage with or without milk and sugar. Used in masala chai, iced tea and food flavourings.",
+    "keywords": [
+      "tea",
+      "chai",
+      "assam tea",
+      "darjeeling tea",
+      "plantation crop",
+      "beverage crop"
+    ],
+    "unit": "kg",
+    "attributes": {
+      "botanical_name": "Camellia sinensis",
+      "plant_part": "leaf",
+      "primary_use": "beverage",
+      "common_form": "processed dried leaf"
+    },
+    "image_search_terms": "tea leaves dried",
+    "preferred_visual_description": "Photograph of dried tea leaves."
+  },
+  {
+    "slug": "coffee",
+    "catalogue_id": "m14:coffee",
+    "name": "Coffee",
+    "category": "Plantation & Commercial Crops",
+    "subcategory": "Beverage Crops",
+    "description": "Coffee is produced from the roasted seeds of a tropical evergreen shrub grown in hill regions. Indian coffee includes Arabica and Robusta types, traded as green beans or roasted and ground coffee.",
+    "varieties": [
+      "Arabica",
+      "Robusta",
+      "Selection 9",
+      "Local estate types"
+    ],
+    "quality_grading": "Green coffee is graded by bean size, even colour, clean surface, low defect count and safe moisture. Roasted coffee is judged by fresh aroma, even roast and absence of burnt or musty notes.",
+    "storage_handling": "Store green beans dry and ventilated; store roasted coffee in airtight containers away from light, heat and moisture. Use promptly after grinding for best aroma.",
+    "uses": "Roasted and ground for filter coffee, espresso and instant-style brews. Used in beverages, desserts and flavouring.",
+    "keywords": [
+      "coffee",
+      "coffee beans",
+      "arabica",
+      "robusta",
+      "plantation crop",
+      "beverage crop"
+    ],
+    "unit": "kg",
+    "attributes": {
+      "botanical_name": "Coffea arabica",
+      "plant_part": "seed",
+      "primary_use": "beverage",
+      "common_form": "green or roasted bean"
+    },
+    "image_search_terms": "coffee beans",
+    "preferred_visual_description": "Photograph of coffee beans."
+  },
+  {
+    "slug": "rubber",
+    "catalogue_id": "m14:rubber",
+    "name": "Natural Rubber",
+    "category": "Plantation & Commercial Crops",
+    "subcategory": "Tree Plantation Crops",
+    "description": "Natural rubber is produced from the latex of the rubber tree, grown mainly in Kerala and adjoining areas. Latex is processed into sheets, blocks or crepe for tyres, tubes and industrial products.",
+    "varieties": [
+      "RRII 105",
+      "RRII 414",
+      "GT 1",
+      "Local estate selections"
+    ],
+    "quality_grading": "Grade raw rubber by cleanliness, colour, moisture, ash and absence of foreign matter, bark and sand. Uniform dried sheets or blocks are preferred for factory processing.",
+    "storage_handling": "Store dried rubber sheets or blocks in cool, dry, shaded conditions away from sunlight and oils. Protect from dirt and moisture contamination.",
+    "uses": "Processed into tyres, tubes, belts, hoses, footwear and industrial moulded goods. Latex is also used in dipped products and adhesives.",
+    "keywords": [
+      "rubber",
+      "natural rubber",
+      "latex",
+      "rubber sheet",
+      "plantation crop"
+    ],
+    "unit": "kg",
+    "attributes": {
+      "botanical_name": "Hevea brasiliensis",
+      "plant_part": "latex",
+      "primary_use": "industrial raw material",
+      "common_form": "dried sheet or block"
+    },
+    "image_search_terms": "natural rubber latex",
+    "preferred_visual_description": "Photograph of natural rubber latex or rubber sheets."
+  },
+  {
+    "slug": "sugarcane",
+    "catalogue_id": "m14:sugarcane",
+    "name": "Sugarcane",
+    "category": "Plantation & Commercial Crops",
+    "subcategory": "Sugar Crops",
+    "description": "Sugarcane is a tall tropical grass grown for its sweet juice-rich stalks. Stalks are crushed for juice, jaggery, sugar and molasses, and are also sold fresh for chewing.",
+    "varieties": [
+      "Co 0238",
+      "Co 86032",
+      "CoM 0265",
+      "Local thick types",
+      "Chewing cane types"
+    ],
+    "quality_grading": "Grade stalks by thickness, length, straightness, fresh green leaves removed, high juice content and absence of borer holes, red rot and drying. Freshness affects juice recovery.",
+    "storage_handling": "Transport and crush stalks soon after harvest because sugar content falls with delay. Keep bundled stalks shaded and avoid long hot storage.",
+    "uses": "Crushed for sugarcane juice, jaggery, sugar and molasses. Fresh stalks are chewed in season; bagasse is used for fuel, paper and board.",
+    "keywords": [
+      "sugarcane",
+      "ganna",
+      "sugar crop",
+      "jaggery cane",
+      "plantation crop"
+    ],
+    "unit": "kg",
+    "attributes": {
+      "botanical_name": "Saccharum officinarum",
+      "plant_part": "stalk",
+      "primary_use": "sugar and juice",
+      "common_form": "fresh stalks"
+    },
+    "image_search_terms": "sugarcane stalks",
+    "preferred_visual_description": "Photograph of harvested sugarcane stalks."
+  },
+  {
+    "slug": "cotton",
+    "catalogue_id": "m14:cotton",
+    "name": "Cotton",
+    "category": "Plantation & Commercial Crops",
+    "subcategory": "Fibre Crops",
+    "description": "Cotton is a fibre crop grown for the soft white lint surrounding its seeds. Lint is ginned and pressed into bales for spinning, while cottonseed is processed for oil and meal.",
+    "varieties": [
+      "Bt cotton hybrids",
+      "Desi cotton",
+      "American cotton types",
+      "Long staple selections"
+    ],
+    "quality_grading": "Grade lint by staple length, strength, fineness, clean white colour, low trash and moisture. Cottonseed is graded by oil content, cleanliness and absence of mould.",
+    "storage_handling": "Store cotton bales and seed in dry, shaded, well-ventilated conditions away from sparks and moisture. Protect from dampness, contamination and pests.",
+    "uses": "Lint is spun into yarn for cloth, towels, home textiles and industrial fabrics. Cottonseed is crushed for oil and used in animal feed after processing.",
+    "keywords": [
+      "cotton",
+      "kapas",
+      "cotton lint",
+      "fibre crop",
+      "cottonseed"
+    ],
+    "unit": "kg",
+    "attributes": {
+      "botanical_name": "Gossypium hirsutum",
+      "plant_part": "seed fibre",
+      "primary_use": "textile fibre",
+      "common_form": "raw lint or bale"
+    },
+    "image_search_terms": "cotton bolls",
+    "preferred_visual_description": "Photograph of raw cotton or cotton bolls."
+  },
+  {
+    "slug": "jute",
+    "catalogue_id": "m14:jute",
+    "name": "Jute",
+    "category": "Plantation & Commercial Crops",
+    "subcategory": "Fibre Crops",
+    "description": "Jute is a bast fibre crop grown mainly in eastern India. Stems are retted to extract soft golden fibres used for sacking, rope, twine and eco-friendly packaging.",
+    "varieties": [
+      "JRO 524",
+      "JRO 8432",
+      "White jute types",
+      "Tossa jute types"
+    ],
+    "quality_grading": "Grade fibre by length, softness, lustre, clean golden colour, strength and absence of roots, mud, knots and over-retting damage. Moisture should be low and uniform.",
+    "storage_handling": "Store dry fibre in shaded, ventilated godowns on pallets. Protect from moisture, fire and contamination; keep bales dry and off damp floors.",
+    "uses": "Used for gunny bags, sacks, ropes, twine and geotextiles. Also used in handicrafts and eco-friendly packaging products.",
+    "keywords": [
+      "jute",
+      "pat",
+      "jute fibre",
+      "fibre crop",
+      "gunny fibre"
+    ],
+    "unit": "kg",
+    "attributes": {
+      "botanical_name": "Corchorus olitorius",
+      "plant_part": "bast fibre",
+      "primary_use": "fibre and packaging",
+      "common_form": "dried raw fibre"
+    },
+    "image_search_terms": "jute fibre",
+    "preferred_visual_description": "Photograph of jute fibre."
+  },
+  {
+    "slug": "areca-nut",
+    "catalogue_id": "m14:areca-nut",
+    "name": "Areca Nut (Betel Nut)",
+    "category": "Plantation & Commercial Crops",
+    "subcategory": "Tree Plantation Crops",
+    "description": "Areca nut is the seed of the areca palm, grown mainly in coastal Karnataka, Kerala and parts of the northeast. Dried nuts are used in traditional chewing preparations and trade.",
+    "varieties": [
+      "Mangala",
+      "Sumangala",
+      "Sreemangala",
+      "Local white types",
+      "Red boiled types"
+    ],
+    "quality_grading": "Grade nuts by round shape, uniform size, sound hard kernel, clean surface and absence of mould, insect damage, cracks and foreign matter. Drying quality affects colour and keeping.",
+    "storage_handling": "Store dried nuts in dry, ventilated, closed conditions away from moisture and insects. Protect from dampness to avoid mould and discolouration.",
+    "uses": "Used in traditional areca and betel chewing preparations. Also processed into value-added products in some regions.",
+    "keywords": [
+      "areca nut",
+      "betel nut",
+      "supari",
+      "arecanut",
+      "plantation crop"
+    ],
+    "unit": "kg",
+    "attributes": {
+      "botanical_name": "Areca catechu",
+      "plant_part": "seed",
+      "primary_use": "traditional chewing product",
+      "common_form": "dried nut"
+    },
+    "image_search_terms": "areca nut betel nut",
+    "preferred_visual_description": "Photograph of areca nuts."
+  },
+  {
+    "slug": "oil-palm",
+    "catalogue_id": "m14:oil-palm",
+    "name": "Oil Palm Fresh Fruit Bunches",
+    "category": "Plantation & Commercial Crops",
+    "subcategory": "Tree Plantation Crops",
+    "description": "Oil palm is a commercial tree plantation crop grown for fresh fruit bunches rich in oil. Bunches are processed into crude palm oil and palm kernel oil for edible and industrial uses.",
+    "varieties": [
+      "Tenera hybrids",
+      "Local plantation hybrids",
+      "Dura types",
+      "Pisifera crosses"
+    ],
+    "quality_grading": "Grade bunches by ripeness, weight, high fruit-to-bunch ratio, bright orange fruit colour and absence of over-ripe, damaged or rotten fruit. Freshness is important for oil quality.",
+    "storage_handling": "Send bunches to the mill quickly after harvest because oil quality declines with delay. Keep bunches shaded and avoid rough handling that bruises fruit.",
+    "uses": "Processed into crude palm oil for cooking and food processing, and palm kernel oil for edible and industrial products. Used in soap and oleochemical production.",
+    "keywords": [
+      "oil palm",
+      "palm oil",
+      "fresh fruit bunch",
+      "plantation crop",
+      "commercial crop"
+    ],
+    "unit": "kg",
+    "attributes": {
+      "botanical_name": "Elaeis guineensis",
+      "plant_part": "fruit bunch",
+      "primary_use": "oil extraction",
+      "common_form": "fresh fruit bunch"
+    },
+    "image_search_terms": "oil palm fruit bunch",
+    "preferred_visual_description": "Photograph of oil palm fresh fruit bunches."
+  },
+  {
+    "slug": "cocoa",
+    "catalogue_id": "m14:cocoa",
+    "name": "Cocoa",
+    "category": "Plantation & Commercial Crops",
+    "subcategory": "Beverage Crops",
+    "description": "Cocoa is grown for its seeds, which are fermented, dried and roasted to make cocoa products. Indian cocoa is grown mainly in southern states and is processed into nibs, butter, powder and chocolate.",
+    "varieties": [
+      "Forastero types",
+      "Trinitario types",
+      "Criollo types",
+      "Local plantation selections"
+    ],
+    "quality_grading": "Dried cocoa beans are graded by moisture, bean size, even fermentation colour, cleanliness and absence of mould, insects and smoke taint. Well-fermented beans are preferred for chocolate.",
+    "storage_handling": "Store dried beans in cool, dry, ventilated conditions in clean bags away from odours, moisture and pests. Protect from dampness and direct sunlight.",
+    "uses": "Processed into cocoa nibs, cocoa butter, cocoa powder and chocolate. Used in confectionery, bakery, beverages and ice cream.",
+    "keywords": [
+      "cocoa",
+      "cocoa beans",
+      "chocolate",
+      "plantation crop",
+      "beverage crop"
+    ],
+    "unit": "kg",
+    "attributes": {
+      "botanical_name": "Theobroma cacao",
+      "plant_part": "seed",
+      "primary_use": "chocolate and beverage",
+      "common_form": "fermented dried bean"
+    },
+    "image_search_terms": "cocoa beans",
+    "preferred_visual_description": "Photograph of cocoa beans or cocoa pods."
+  },
+  {
+    "slug": "betel-leaf",
+    "catalogue_id": "m14:betel-leaf",
+    "name": "Betel Leaf",
+    "category": "Plantation & Commercial Crops",
+    "subcategory": "Tree Plantation Crops",
+    "description": "Betel leaf is the heart-shaped leaf of a climbing vine grown in coastal and warm regions. Fresh leaves are sold in bundles for traditional chewing preparations and ceremonial use.",
+    "varieties": [
+      "Kolkata Paan",
+      "Banarasi Paan",
+      "Maghai",
+      "Local green types",
+      "Meetha paan leaf"
+    ],
+    "quality_grading": "Grade leaves by whole heart shape, bright green colour, tender texture, clean surface and absence of yellowing, tears, spots and insect damage. Freshness and leaf size affect market value.",
+    "storage_handling": "Keep leaves cool and humid in ventilated baskets or wrapped bundles. Betel leaf wilts quickly; avoid crushing and protect from direct sun and dry air.",
+    "uses": "Used as a wrapper for traditional betel chewing preparations and paan. Also used in ceremonial offerings and some traditional preparations.",
+    "keywords": [
+      "betel leaf",
+      "paan",
+      "pan leaf",
+      "vine crop",
+      "commercial crop"
+    ],
+    "unit": "bunch",
+    "attributes": {
+      "botanical_name": "Piper betle",
+      "plant_part": "leaf",
+      "primary_use": "traditional chewing and ceremonial use",
+      "common_form": "fresh leaf"
+    },
+    "image_search_terms": "betel leaves",
+    "preferred_visual_description": "Photograph of fresh betel leaves."
+  },
+  {
+    "slug": "honey",
+    "catalogue_id": "m14:honey",
+    "name": "Natural Honey",
+    "category": "Other Farm Products",
+    "subcategory": "Apiary Products",
+    "description": "Honey is a natural sweet substance produced by honeybees from flower nectar. Its colour, aroma and crystallisation vary with floral source and processing, and it is used as a sweetener and food ingredient.",
+    "varieties": [
+      "Multifloral honey",
+      "Mustard honey",
+      "Litchi honey",
+      "Eucalyptus honey",
+      "Forest honey"
+    ],
+    "quality_grading": "Grade honey by moisture content, clean appearance, characteristic floral aroma, absence of fermentation, wax and foreign matter. Crystallisation is a natural property of many honeys.",
+    "storage_handling": "Store in clean, dry, airtight food-grade containers away from direct sunlight and heat. Use dry spoons and keep containers closed to prevent moisture absorption and fermentation.",
+    "uses": "Used as a sweetener for drinks, breakfast foods and desserts. Also used in traditional home remedies and food processing.",
+    "keywords": [
+      "honey",
+      "shahad",
+      "natural honey",
+      "apiary product",
+      "sweetener"
+    ],
+    "unit": "kg",
+    "attributes": {
+      "product_class": "apiary product",
+      "source": "honeybee nectar",
+      "primary_use": "sweetener",
+      "common_form": "liquid or crystallised"
+    },
+    "image_search_terms": "honey jar",
+    "preferred_visual_description": "Photograph of honey in a jar or comb."
+  },
+  {
+    "slug": "jaggery",
+    "catalogue_id": "m14:jaggery",
+    "name": "Jaggery",
+    "category": "Other Farm Products",
+    "subcategory": "Sweeteners",
+    "description": "Jaggery is a traditional unrefined sweetener made by concentrating sugarcane juice or palm sap. It is sold in blocks, lumps or powder and used in sweets, beverages and everyday cooking.",
+    "varieties": [
+      "Sugarcane jaggery",
+      "Palm jaggery",
+      "Powder jaggery",
+      "Liquid jaggery"
+    ],
+    "quality_grading": "Grade jaggery by clean golden to dark brown colour, firm texture, sweet aroma and absence of dirt, sand, insects, mould and sour off-flavour. Colour varies with sugarcane and processing.",
+    "storage_handling": "Store in cool, dry, airtight containers away from moisture and heat. Jaggery softens in humid conditions; keep blocks wrapped and dry.",
+    "uses": "Used in sweets, kheer, tea, coffee, chutneys and traditional drinks. Used as a sweetener in place of refined sugar in many home recipes.",
+    "keywords": [
+      "jaggery",
+      "gur",
+      "sweetener",
+      "sugarcane jaggery",
+      "palm jaggery"
+    ],
+    "unit": "kg",
+    "attributes": {
+      "product_class": "unrefined sweetener",
+      "source": "sugarcane juice or palm sap",
+      "primary_use": "sweetening",
+      "common_form": "block, lump or powder"
+    },
+    "image_search_terms": "jaggery blocks",
+    "preferred_visual_description": "Photograph of jaggery blocks or powder."
+  },
+  {
+    "slug": "oyster-mushroom",
+    "catalogue_id": "m14:oyster-mushroom",
+    "name": "Oyster Mushroom",
+    "category": "Other Farm Products",
+    "subcategory": "Specialty Crops",
+    "description": "Oyster mushroom is a cultivated edible fungus grown on agricultural residue and sold fresh. Its soft fan-shaped caps are used in curries, stir-fries, soups and snacks.",
+    "varieties": [
+      "White oyster",
+      "Grey oyster",
+      "Pink oyster",
+      "Local cultivated types"
+    ],
+    "quality_grading": "Grade fresh mushrooms by firm plump caps, clean white stems, uniform size, fresh aroma and absence of sliminess, browning, mould and insect damage.",
+    "storage_handling": "Keep mushrooms cool and humid in ventilated packaging. They are highly perishable and lose quality quickly at room temperature; do not wash before storage.",
+    "uses": "Used in mushroom curry, stir-fry, soup, pakora, pasta and grilled dishes. Also used in mixed vegetable preparations.",
+    "keywords": [
+      "oyster mushroom",
+      "mushroom",
+      "specialty crop",
+      "fresh mushroom",
+      "cultivated mushroom"
+    ],
+    "unit": "kg",
+    "attributes": {
+      "botanical_name": "Pleurotus ostreatus",
+      "plant_part": "fruiting body",
+      "primary_use": "food",
+      "common_form": "fresh"
+    },
+    "image_search_terms": "oyster mushroom fresh",
+    "preferred_visual_description": "Photograph of fresh oyster mushrooms."
+  }
+]

@@ -45,6 +45,7 @@ const { createAdminCategoryRouter } = require("./adminCategoryRoutes");
 const { createAdminImageSourceRouter } = require("./adminImageSourceRoutes");
 const { createAdminCouponRouter } = require("./couponRoutes");
 const { createMarketplaceRouter } = require("./marketplaceRoutes");
+const { createCatalogueRouter, createCatalogueImageRouter } = require("./catalogueRoutes");
 const { createWriteLimiter } = require("./writeLimits");
 const { createCustomerExperienceRouter } = require("./customerExperienceRoutes");
 const {
@@ -371,6 +372,10 @@ function createApp(options = {}) {
     } catch { return res.status(404).json({ error: "Image not found" }); }
   });
   app.use("/api/marketplace", marketplaceReadLimit, createMarketplaceRouter({ db }));
+  // Read-only M14 agricultural product catalogue. This route serves the catalogue master
+  // and verified licensed images only; it never exposes catalogue placeholders as offers.
+  app.use("/api/catalogue", marketplaceReadLimit, createCatalogueRouter({ db }));
+  app.use("/api/catalogue-images", createCatalogueImageRouter());
   app.use("/api/products/:productId/reviews", createReviewRouter({
     db,
     auth
