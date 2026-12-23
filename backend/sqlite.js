@@ -18,22 +18,70 @@ function observeTransactionEnqueues(db, observer) {
     if (transactionQueueObserver === subscription) transactionQueueObserver = previous;
   };
 }
+function toPostgresPlaceholders(sql) {
+  if (typeof sql !== "string" || !sql.includes("?")) return sql;
+  let index = 0;
+  let inSingleQuote = false;
+  let result = "";
+  for (let i = 0; i < sql.length; i += 1) {
+    const char = sql[i];
+    if (char === "'") {
+      if (inSingleQuote && sql[i + 1] === "'") {
+        result += "''";
+        i += 1;
+      } else {
+        inSingleQuote = !inSingleQuote;
+        result += char;
+      }
+    } else if (char === "?" && !inSingleQuote) {
+      index += 1;
+      result += `$${index}`;
+    } else {
+      result += char;
+    }
+  }
+  return result;
+}
+
+function sqlForClient(db, sql) {
+  if (db?.client !== "postgres" || typeof sql !== "string") return sql;
+  return toPostgresPlaceholders(sql);
+}
+
+function normalizeMutationResult(result) {
+  if (!result || typeof result !== "object") return result;
+  if (typeof result.changes !== "number" && typeof result.rowCount === "number") {
+    result.changes = result.rowCount;
+  }
+  if (typeof result.changes !== "number") result.changes = 0;
+  return result;
+}
+
 function run(db, sql, params = []) {
-  if (db && (db.client === "sqlite" || db.client === "postgres") && typeof db.run === "function") return db.run(sql, params);
+  const translated = sqlForClient(db, sql);
+  if (db && (db.client === "sqlite" || db.client === "postgres") && typeof db.run === "function") {
+    const result = db.run(translated, params);
+    if (result && typeof result.then === "function") {
+      return result.then(normalizeMutationResult);
+    }
+    return normalizeMutationResult(result);
+  }
   return new Promise((resolve, reject) => {
-    db.run(sql, params, function (error) {
+    db.run(translated, params, function (error) {
       if (error) reject(error);
       else resolve({ lastID: this.lastID, changes: this.changes });
     });
   });
 }
 function get(db, sql, params = []) {
-  if (db && (db.client === "sqlite" || db.client === "postgres") && typeof db.get === "function") return db.get(sql, params);
-  return new Promise((resolve, reject) => db.get(sql, params, (error, row) => error ? reject(error) : resolve(row)));
+  const translated = sqlForClient(db, sql);
+  if (db && (db.client === "sqlite" || db.client === "postgres") && typeof db.get === "function") return db.get(translated, params);
+  return new Promise((resolve, reject) => db.get(translated, params, (error, row) => error ? reject(error) : resolve(row)));
 }
 function all(db, sql, params = []) {
-  if (db && (db.client === "sqlite" || db.client === "postgres") && typeof db.all === "function") return db.all(sql, params);
-  return new Promise((resolve, reject) => db.all(sql, params, (error, rows) => error ? reject(error) : resolve(rows)));
+  const translated = sqlForClient(db, sql);
+  if (db && (db.client === "sqlite" || db.client === "postgres") && typeof db.all === "function") return db.all(translated, params);
+  return new Promise((resolve, reject) => db.all(translated, params, (error, rows) => error ? reject(error) : resolve(rows)));
 }
 function transaction(db, callback) {
   if (db && (db.client === "sqlite" || db.client === "postgres") && typeof db.transaction === "function") return db.transaction(callback);

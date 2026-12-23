@@ -594,7 +594,7 @@ async function startSingletonWorkers(options = {}) {
           concurrency: config.pushNotificationWorkerConcurrency,
           leaseMs: config.pushNotificationLeaseMs,
           timeoutMs: config.pushNotificationTimeoutMs,
-          onError: () => console.error("Push notification worker failed; retrying on the next interval."),
+          onError: (error) => console.error(`Push notification worker failed; retrying on the next interval. code=${error?.code || "unknown"} message=${error?.message || "unknown"}`),
         });
         await pushWorkerHandle.ready;
         singleton.handles.push = pushWorkerHandle;

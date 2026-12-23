@@ -16,6 +16,10 @@
 const { all, get, inTransaction, run, savepoint, transaction } = require("./sqlite");
 const policyDefaults = require("./pushPolicy");
 
+function isPostgres(db) {
+  return db?.client === "postgres";
+}
+
 const DEFAULT_MAX_ATTEMPTS = policyDefaults.DEFAULTS.maxAttempts;
 const DEFAULT_TTL_MS = policyDefaults.DEFAULTS.jobTtlHours * 60 * 60 * 1000;
 const DEFAULT_LEASE_MS = 60 * 1000;
@@ -252,14 +256,25 @@ async function decideEnqueue(db, {
   // concurrent enqueues cannot pass the same capacity check and then overflow
   // the quota. SQLite evaluates the subqueries atomically with the insert.
   for (const subscription of subscriptions.slice(0, toInsert)) {
-    const inserted = await run(db, `INSERT OR IGNORE INTO notification_delivery_jobs
+    const insertSql = isPostgres(db)
+      ? `INSERT INTO notification_delivery_jobs
       (user_id,order_id,subscription_id,event_key,event_type,audience,title,body,link_path,
        status,attempts,max_attempts,next_attempt_at,expires_at,created_at,updated_at)
       SELECT ?,?,?,?,?,?,?,?,?,'pending',0,?,?,?,?,?
       WHERE (SELECT COUNT(*) FROM notification_delivery_jobs
              WHERE user_id=? AND status IN ('pending','retrying','processing')) < ?
         AND (SELECT COUNT(*) FROM notification_delivery_jobs
-             WHERE status IN ('pending','retrying','processing')) < ?`,
+             WHERE status IN ('pending','retrying','processing')) < ?
+      ON CONFLICT (subscription_id, event_key) DO NOTHING`
+      : `INSERT OR IGNORE INTO notification_delivery_jobs
+      (user_id,order_id,subscription_id,event_key,event_type,audience,title,body,link_path,
+       status,attempts,max_attempts,next_attempt_at,expires_at,created_at,updated_at)
+      SELECT ?,?,?,?,?,?,?,?,?,'pending',0,?,?,?,?,?
+      WHERE (SELECT COUNT(*) FROM notification_delivery_jobs
+             WHERE user_id=? AND status IN ('pending','retrying','processing')) < ?
+        AND (SELECT COUNT(*) FROM notification_delivery_jobs
+             WHERE status IN ('pending','retrying','processing')) < ?`;
+    const inserted = await run(db, insertSql,
     [target, orderId === null ? null : Number(orderId), subscription.id, eventKey, eventType, safeAudience,
       String(title).slice(0, 120), String(body).slice(0, 300), storedLink,
       attemptLimit, createdAt, expiresAt, createdAt, createdAt,
@@ -297,10 +312,12 @@ async function claimNextJob(db, { workerId, leaseMs = DEFAULT_LEASE_MS, now = ne
   await transaction(db, async () => {
     // Fairness: the user whose most recent delivery attempt is oldest goes
     // first. A user with a large backlog cannot starve everyone else.
+    const fairnessOrder = isPostgres(db)
+      ? "COALESCE((SELECT MAX(COALESCE(u.last_attempt_at, '1970-01-01 00:00:00+00'::timestamptz)) FROM notification_delivery_jobs u WHERE u.user_id = j.user_id), '1970-01-01 00:00:00+00'::timestamptz)"
+      : "COALESCE((SELECT MAX(COALESCE(u.last_attempt_at, '')) FROM notification_delivery_jobs u WHERE u.user_id = j.user_id), '')";
     const row = await get(db, `SELECT j.id FROM notification_delivery_jobs j
       WHERE ${claimable("j.")}
-      ORDER BY COALESCE((SELECT MAX(COALESCE(u.last_attempt_at,'')) FROM notification_delivery_jobs u
-        WHERE u.user_id=j.user_id),'') ASC, j.next_attempt_at, j.id
+      ORDER BY ${fairnessOrder} ASC, j.next_attempt_at, j.id
       LIMIT 1`, [at, at, at]);
     if (!row) return;
     const updated = await run(db, `UPDATE notification_delivery_jobs

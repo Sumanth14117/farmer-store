@@ -70,10 +70,19 @@ function createPostgresSharedDatabase(config, options = {}) {
     const result = await pool.query(text, params);
     return (result.rows && result.rows[0]) || null;
   }
+  // Compatibility helpers for modules that use the SQLite-style get/all API.
+  async function get(text, params = []) {
+    const result = await pool.query(text, params);
+    return (result.rows && result.rows[0]) || null;
+  }
+  async function all(text, params = []) {
+    const result = await pool.query(text, params);
+    return result.rows || [];
+  }
   async function run(text, params = []) {
     const result = await pool.query(text, params);
     const lastId = result.rows && result.rows[0] ? result.rows[0].id : undefined;
-    return { rowCount: result.rowCount || 0, lastId, lastID: lastId };
+    return { rowCount: result.rowCount || 0, changes: result.rowCount || 0, lastId, lastID: lastId };
   }
   async function transaction(callback) {
     const client = await pool.connect();
@@ -89,10 +98,18 @@ function createPostgresSharedDatabase(config, options = {}) {
           const r = await client.query(t, p);
           return (r.rows && r.rows[0]) || null;
         },
+        get: async (t, p = []) => {
+          const r = await client.query(t, p);
+          return (r.rows && r.rows[0]) || null;
+        },
+        all: async (t, p = []) => {
+          const r = await client.query(t, p);
+          return r.rows || [];
+        },
         run: async (t, p = []) => {
           const r = await client.query(t, p);
           const lastId = r.rows && r.rows[0] ? r.rows[0].id : undefined;
-          return { rowCount: r.rowCount || 0, lastId, lastID: lastId };
+          return { rowCount: r.rowCount || 0, changes: r.rowCount || 0, lastId, lastID: lastId };
         },
       };
       const value = await callback(tx);
@@ -110,6 +127,8 @@ function createPostgresSharedDatabase(config, options = {}) {
     config,
     query,
     queryOne,
+    get,
+    all,
     run,
     transaction,
     async health() { return checkPostgresHealth(pool); },
