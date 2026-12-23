@@ -19,6 +19,113 @@ RUN npm ci --omit=dev --unsafe-perm
 RUN npm rebuild sqlite3 --build-from-source || true
 RUN node -e "require('sqlite3').verbose()"
 
+FROM node:22.22.2-bookworm-slim@sha256:9f6d5975c7dca860947d3915877f85607946403fc55349f39b4bc3688448bb6e AS catalogue-assets
+
+WORKDIR /source
+
+COPY --chown=node:node catalogue/m14-products.json catalogue/m14-image-manifest.json ./
+COPY --chown=node:node catalogue/m14/images/ ./images/
+
+RUN mkdir -p /assets/catalogue/m14/images && node - <<'NODE'
+'use strict';
+const fs = require('fs');
+const crypto = require('crypto');
+const path = require('path');
+
+const sourceDir = path.resolve('/source/images');
+const outputDir = path.resolve('/assets/catalogue/m14/images');
+const productsPath = '/source/m14-products.json';
+const manifestPath = '/source/m14-image-manifest.json';
+
+let products;
+try {
+  products = JSON.parse(fs.readFileSync(productsPath, 'utf8'));
+} catch (error) {
+  throw new Error('M14 catalogue JSON is not valid JSON: ' + error.message);
+}
+if (!Array.isArray(products) || products.length !== 120) {
+  throw new Error('M14 catalogue must contain exactly 120 products');
+}
+
+let manifest;
+try {
+  manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+} catch (error) {
+  throw new Error('M14 image manifest is not valid JSON: ' + error.message);
+}
+if (!manifest || typeof manifest !== 'object' || Array.isArray(manifest)) {
+  throw new Error('M14 image manifest must be a JSON object');
+}
+if (manifest.generator !== 'Farmer Store M14 catalogue image acquisition') {
+  throw new Error('M14 image manifest has an unexpected generator');
+}
+if (manifest.schemaVersion !== 1) {
+  throw new Error('M14 image manifest has an unexpected schema version');
+}
+if (!Array.isArray(manifest.items)) {
+  throw new Error('M14 image manifest items must be an array');
+}
+if (manifest.items.length !== 119) {
+  throw new Error('M14 image manifest must contain exactly 119 referenced images');
+}
+if (!Array.isArray(manifest.missingImages)) {
+  throw new Error('M14 image manifest missingImages must be an array');
+}
+if (manifest.missingImages.length !== 1) {
+  throw new Error('M14 image manifest must contain exactly one missing-image record');
+}
+
+const seen = new Set();
+for (const item of manifest.items) {
+  if (!item || typeof item !== 'object' || Array.isArray(item)) {
+    throw new Error('M14 image manifest contains an invalid image record');
+  }
+  const fileName = item.localFileName;
+  if (typeof fileName !== 'string' || !/^[a-z0-9]+(?:-[a-z0-9]+)*\.webp$/.test(fileName)) {
+    throw new Error('M14 image manifest contains an invalid image filename: ' + String(fileName));
+  }
+  const resolved = path.resolve(sourceDir, fileName);
+  if (path.dirname(resolved) !== sourceDir) {
+    throw new Error('M14 image path escapes the image directory: ' + fileName);
+  }
+  if (seen.has(fileName)) {
+    throw new Error('M14 image manifest contains a duplicate image reference: ' + fileName);
+  }
+  seen.add(fileName);
+
+  let stat;
+  try {
+    stat = fs.statSync(resolved);
+  } catch (error) {
+    throw new Error('Referenced M14 image is missing: ' + fileName);
+  }
+  if (!stat.isFile()) {
+    throw new Error('Referenced M14 image is not a regular file: ' + fileName);
+  }
+  if (typeof item.fileSize !== 'undefined') {
+    if (!Number.isInteger(item.fileSize) || item.fileSize <= 0) {
+      throw new Error('M14 image manifest has an invalid file size: ' + fileName);
+    }
+    if (stat.size !== item.fileSize) {
+      throw new Error('M14 image file size does not match manifest: ' + fileName);
+    }
+  }
+  if (typeof item.sha256 !== 'undefined') {
+    if (typeof item.sha256 !== 'string' || !/^[0-9a-fA-F]{64}$/.test(item.sha256)) {
+      throw new Error('M14 image manifest has an invalid SHA-256: ' + fileName);
+    }
+    const actualHash = crypto.createHash('sha256').update(fs.readFileSync(resolved)).digest('hex');
+    if (actualHash.toLowerCase() !== item.sha256.toLowerCase()) {
+      throw new Error('M14 image SHA-256 does not match manifest: ' + fileName);
+    }
+  }
+  fs.copyFileSync(resolved, path.join(outputDir, fileName));
+}
+
+fs.copyFileSync(productsPath, '/assets/catalogue/m14-products.json');
+fs.copyFileSync(manifestPath, '/assets/catalogue/m14-image-manifest.json');
+NODE
+
 FROM node:22.22.2-bookworm-slim@sha256:9f6d5975c7dca860947d3915877f85607946403fc55349f39b4bc3688448bb6e AS runtime
 
 ENV NODE_ENV=production \
@@ -55,7 +162,7 @@ COPY --chown=node:node index.js config.js db.js sqlite.js middleware.js \
     pushTransport.js reauthCleanup.js securityEvents.js securityMode.js securityRateLimit.js units.js \
     databaseConfig.js databaseHandle.js databaseSerialization.js deliveryExceptionService.js etaTransparency.js \
     orderAddressCrypto.js postgres.js postgresSsl.js productContentVersion.js productDiscoveryQuery.js sharedDatabase.js \
-    sqliteToPostgres.js storageAdapter.js logger.js ./
+    sqliteToPostgres.js storageAdapter.js logger.js catalogueRepository.js catalogueRoutes.js ./
 
 COPY --chown=node:node repositories/adminAuditRepository.js repositories/adminCategoryRepository.js \
     repositories/adminOrderOversightRepository.js repositories/adminProductRepository.js \
@@ -66,6 +173,11 @@ COPY --chown=node:node repositories/adminAuditRepository.js repositories/adminCa
 
 # JavaScript modules and package.json do not need execute bits; COPY preserves a 0755 mode.
 RUN chmod 0644 /app/*.js /app/repositories/*.js /app/package.json
+
+# M14 catalogue runtime data is prepared by the catalogue-assets stage. That stage
+# validates the manifest and copies only the 119 referenced WebP images, so the
+# 23 unreferenced source images are not part of any final runtime layer.
+COPY --from=catalogue-assets --chown=node:node /assets/catalogue ./catalogue
 
 USER node
 
