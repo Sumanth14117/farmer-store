@@ -161,6 +161,41 @@ test("concurrent refresh calls share one request", async () => {
   }
 });
 
+test("a late 401 cannot start a refresh for a newer sign-in", async () => {
+  const oldFetch = globalThis.fetch;
+  const oldWindow = globalThis.window;
+  const events = [];
+  globalThis.window = { dispatchEvent: event => events.push(event.type) };
+  let release;
+  const gate = new Promise(resolve => { release = resolve; });
+  const paths = [];
+  globalThis.fetch = async url => {
+    paths.push(String(url));
+    await gate;
+    return jsonResponse({ error: "Authentication required" }, 401);
+  };
+  try {
+    setAccessToken("old-token");
+    const pending = apiRequest("/orders");
+    setAccessToken("new-token");
+    release();
+    await assert.rejects(pending, error => error.name === "StaleSessionError");
+    assert.equal(paths.length, 1, "no CSRF or refresh request for the newer session");
+    assert.deepEqual(events, []);
+    assert.equal(getSessionTrust(), "verified");
+    let authorization;
+    globalThis.fetch = async (_url, options) => {
+      authorization = options.headers.get("Authorization");
+      return jsonResponse({});
+    };
+    await apiRequest("/orders");
+    assert.equal(authorization, "Bearer new-token");
+  } finally {
+    globalThis.fetch = oldFetch;
+    globalThis.window = oldWindow;
+  }
+});
+
 test("a 401 retry that becomes stale does not clear a newer sign-in", async () => {
   const oldFetch = globalThis.fetch;
   const oldWindow = globalThis.window;

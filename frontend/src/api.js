@@ -231,6 +231,8 @@ export async function apiRequest(path, options = {}) {
   try {
     return await raw(path, { ...requestOptions, responseType });
   } catch (e) {
+    // A response for an earlier session must not refresh or clear the current one.
+    if (auth && generation !== sessionGeneration) throw new StaleSessionError();
     if (e.status === 401 && auth && retry && !["/auth/login", "/auth/signup", "/auth/refresh", "/auth/logout", "/auth/csrf"].some(endpoint => path.startsWith(endpoint)) && typeof window !== "undefined") {
       try {
         const refreshed = await refresh();
