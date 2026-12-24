@@ -8,6 +8,16 @@ import { allowSessionRecovery, resetTabSession } from "./sessionReset";
 import { endSession, revalidateSession, restoreSession } from "./sessionRestore";
 import { AuthContext } from "./authContext";
 
+// The relay page only finishes Google OAuth. It must not restore or refresh an
+// older session while the callback creates the new one.
+function isGoogleRelayRoute() {
+  try {
+    return typeof window !== "undefined" && window.location?.pathname === "/auth/google-relay";
+  } catch {
+    return false;
+  }
+}
+
 function safelyRemoveStoredItem(key) {
   try {
     localStorage.removeItem(key);
@@ -21,7 +31,7 @@ export function AuthProvider({
 }) {
   const [user, setUser] = useState(null),
     [unverified, setUnverified] = useState(false),
-    [loading, setLoading] = useState(true);
+    [loading, setLoading] = useState(() => !isGoogleRelayRoute());
   const guardRef = useRef(null);
   if (!guardRef.current) guardRef.current = createAuthGuard();
   // Number of restores in flight. Focus revalidation waits while a restore runs.
@@ -44,6 +54,7 @@ export function AuthProvider({
       setLoading(false);
     };
     const restore = () => {
+      if (isGoogleRelayRoute()) return Promise.resolve();
       const ticket = sequence.begin();
       restoring.current += 1;
       return restoreSession().then(result => {
@@ -57,7 +68,7 @@ export function AuthProvider({
     };
     // Re-check the session without racing the initial restore.
     const revalidate = () => {
-      if (restoring.current > 0) return;
+      if (isGoogleRelayRoute() || restoring.current > 0) return;
       const ticket = sequence.begin();
       revalidateSession().then(result => {
         if (sequence.isCurrent(ticket)) apply(result);
@@ -81,7 +92,18 @@ export function AuthProvider({
     const renewed = () => revalidate();
     // Connectivity returned: revalidate the session and restore the identity.
     const online = () => restore();
+    // A refresh can be rejected for a non-expiry reason such as CSRF. The token
+    // is already cleared by the API layer; keep React state in sync without
+    // treating it as a confirmed cross-tab expiry.
+    const refreshRejected = () => {
+      if (!active) return;
+      sequence.invalidate();
+      setUnverified(false);
+      setUser(null);
+      setLoading(false);
+    };
     window.addEventListener("auth:expired", expire);
+    window.addEventListener("auth:refresh-rejected", refreshRejected);
     window.addEventListener("auth:renewed", renewed);
     window.addEventListener("focus", renewed);
     window.addEventListener("online", online);
@@ -89,6 +111,7 @@ export function AuthProvider({
     return () => {
       active = false;
       window.removeEventListener("auth:expired", expire);
+      window.removeEventListener("auth:refresh-rejected", refreshRejected);
       window.removeEventListener("auth:renewed", renewed);
       window.removeEventListener("focus", renewed);
       window.removeEventListener("online", online);

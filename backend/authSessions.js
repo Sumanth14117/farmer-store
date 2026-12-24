@@ -171,6 +171,28 @@ async function ensureCsrf(req, _res, db) {
   return true;
 }
 
+// Returns the CSRF token only for a live, unused refresh session. Expired,
+// revoked, consumed, or inactive sessions get no token.
+async function csrfForRefresh(db, refreshToken) {
+  if (typeof refreshToken !== "string" || !refreshToken) return null;
+  const row = await get(db, "SELECT s.csrf_token, s.revoked_at, r.used_at, r.expires_at AS refresh_expires_at, s.expires_at AS session_expires_at, s.idle_expires_at, s.absolute_expires_at, u.status AS user_status FROM sessions s JOIN session_refresh_tokens r ON r.session_id=s.id JOIN users u ON u.id=s.user_id WHERE r.token_hash=?", [hash(refreshToken)]);
+  if (!row || row.revoked_at || row.used_at || row.user_status !== "active" || !row.csrf_token) return null;
+  const nowMs = Date.now();
+  const refreshMs = timestampMs(row.refresh_expires_at);
+  const sessionMs = timestampMs(row.session_expires_at);
+  if (!Number.isFinite(refreshMs) || refreshMs <= nowMs) return null;
+  if (!Number.isFinite(sessionMs) || sessionMs <= nowMs) return null;
+  if (row.idle_expires_at) {
+    const idleMs = timestampMs(row.idle_expires_at);
+    if (!Number.isFinite(idleMs) || idleMs <= nowMs) return null;
+  }
+  if (row.absolute_expires_at) {
+    const absoluteMs = timestampMs(row.absolute_expires_at);
+    if (!Number.isFinite(absoluteMs) || absoluteMs <= nowMs) return null;
+  }
+  return row.csrf_token;
+}
+
 // Validates the CSRF proof independently of refresh-token consumption. A consumed token
 // can pass this proof check, but it cannot authorize rotation because rotate() re-checks
 // used_at atomically and returns a reuse result.
@@ -202,34 +224,43 @@ async function rotate(db, req, res, secret) {
   const token = req.cookies?.[cookieName];
   if (!token) return null;
   const digest = hash(token), now = new Date(), nowIso = now.toISOString();
-  return transaction(db, async () => {
-    const old = await get(db, "SELECT rt.session_id,rt.used_at,s.user_id,s.csrf_token,s.created_at,s.expires_at,s.revoked_at,s.idle_expires_at,s.absolute_expires_at,u.id,u.name,u.email,u.role,u.status,u.phone,u.profile_image_url,u.google_sub,u.password_hash,u.email_verified,u.mfa_enabled FROM session_refresh_tokens rt JOIN sessions s ON s.id=rt.session_id JOIN users u ON u.id=s.user_id WHERE rt.token_hash=?", [digest]);
+  return transaction(db, async tx => {
+    // Use the transaction handle when the database provides one so token
+    // consumption and session rotation commit atomically on PostgreSQL too.
+    const ops = tx || db;
+    const old = await get(ops, "SELECT rt.session_id,rt.used_at,s.user_id,s.csrf_token,s.created_at,s.expires_at,s.revoked_at,s.idle_expires_at,s.absolute_expires_at,u.id,u.name,u.email,u.role,u.status,u.phone,u.profile_image_url,u.google_sub,u.password_hash,u.email_verified,u.mfa_enabled FROM session_refresh_tokens rt JOIN sessions s ON s.id=rt.session_id JOIN users u ON u.id=s.user_id WHERE rt.token_hash=?", [digest]);
     if (!old) return null;
     if (old.used_at || old.revoked_at || old.status !== "active") {
-      await run(db, "UPDATE sessions SET revoked_at=COALESCE(revoked_at,?) WHERE id=?", [nowIso, old.session_id]);
+      await run(ops, "UPDATE sessions SET revoked_at=COALESCE(revoked_at,?) WHERE id=?", [nowIso, old.session_id]);
       return { reuse: true };
     }
     // idle/absolute expiry enforcement
     if (old.idle_expires_at) {
       const idleMs = timestampMs(old.idle_expires_at);
       if (!Number.isFinite(idleMs) || idleMs <= now.getTime()) {
-        await run(db, "UPDATE sessions SET revoked_at=COALESCE(revoked_at,?) WHERE id=?", [nowIso, old.session_id]);
+        await run(ops, "UPDATE sessions SET revoked_at=COALESCE(revoked_at,?) WHERE id=?", [nowIso, old.session_id]);
         return null;
       }
     }
     if (old.absolute_expires_at) {
       const absoluteMs = timestampMs(old.absolute_expires_at);
       if (!Number.isFinite(absoluteMs) || absoluteMs <= now.getTime()) {
-        await run(db, "UPDATE sessions SET revoked_at=COALESCE(revoked_at,?) WHERE id=?", [nowIso, old.session_id]);
+        await run(ops, "UPDATE sessions SET revoked_at=COALESCE(revoked_at,?) WHERE id=?", [nowIso, old.session_id]);
         return null;
       }
     }
     const expiresMs = timestampMs(old.expires_at);
     if (!Number.isFinite(expiresMs) || expiresMs <= now.getTime()) {
-      await run(db, "UPDATE sessions SET revoked_at=COALESCE(revoked_at,?) WHERE id=?", [nowIso, old.session_id]);
+      await run(ops, "UPDATE sessions SET revoked_at=COALESCE(revoked_at,?) WHERE id=?", [nowIso, old.session_id]);
       return null;
     }
-    await run(db, "UPDATE session_refresh_tokens SET used_at=? WHERE token_hash=? AND used_at IS NULL", [nowIso, digest]);
+    const consumed = await run(ops, "UPDATE session_refresh_tokens SET used_at=? WHERE token_hash=? AND used_at IS NULL", [nowIso, digest]);
+    // Another concurrent request consumed the token after our read. Treat it
+    // as reuse so the old session is revoked and cannot be rotated twice.
+    if (consumed.changes !== 1) {
+      await run(ops, "UPDATE sessions SET revoked_at=COALESCE(revoked_at,?) WHERE id=?", [nowIso, old.session_id]);
+      return { reuse: true };
+    }
     const role = old.role || "customer";
     const idleMs = idleMsForRole(role);
     const idleExpires = new Date(now.getTime() + idleMs).toISOString();
@@ -239,8 +270,8 @@ async function rotate(db, req, res, secret) {
     const refreshLimitMs = now.getTime() + config.refreshTokenLifetimeMs;
     const refreshExpiresMs = Number.isFinite(absExpiresMs) ? Math.min(absExpiresMs, refreshLimitMs) : refreshLimitMs;
     const refreshExpires = new Date(refreshExpiresMs).toISOString();
-    await run(db, "UPDATE sessions SET refresh_token_hash=?,last_used_at=?,expires_at=?,idle_expires_at=? WHERE id=?", [hash(next), nowIso, refreshExpires, idleExpires, old.session_id]);
-    await run(db, "INSERT INTO session_refresh_tokens(session_id,token_hash,created_at,expires_at) VALUES(?,?,?,?)", [old.session_id, hash(next), nowIso, refreshExpires]);
+    await run(ops, "UPDATE sessions SET refresh_token_hash=?,last_used_at=?,expires_at=?,idle_expires_at=? WHERE id=?", [hash(next), nowIso, refreshExpires, idleExpires, old.session_id]);
+    await run(ops, "INSERT INTO session_refresh_tokens(session_id,token_hash,created_at,expires_at) VALUES(?,?,?,?)", [old.session_id, hash(next), nowIso, refreshExpires]);
     setRefreshCookie(res, next);
     setCsrfCookie(res, old.csrf_token);
     return { accessToken: issueAccess(old, old.session_id, secret), user: safeUser(old), csrfToken: old.csrf_token };
@@ -290,7 +321,7 @@ async function cleanupExpiredSessions(db, { now = new Date(), batchSize = 100 } 
 
 module.exports = {
   cookieName, csrfCookie, hash, random, setRefreshCookie, clearRefreshCookie, setCsrfCookie, clearCsrfCookie,
-  issueAccess, makeSession, createSessionInTransaction, setSessionCookies, safeUser, ensureCsrf, ensureCsrfProof, rotate, listSessions, revokeSession,
+  issueAccess, makeSession, createSessionInTransaction, setSessionCookies, safeUser, ensureCsrf, ensureCsrfProof, csrfForRefresh, rotate, listSessions, revokeSession,
   revokeOtherSessions, revokeAllSessions, cleanupExpiredSessions, deviceDescription, ipHash,
   idleMsForRole, absoluteMsForRole,
   DEFAULT_MAX_CONCURRENT_SESSIONS, MAX_CONCURRENT_SESSIONS_LIMIT,

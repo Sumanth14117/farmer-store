@@ -383,22 +383,23 @@ function createAuthRouter({ db, secret, auth, rateLimit, googleClient, enumerati
 
   // CSRF
   router.get("/csrf", async (req, res) => {
-    const token = req.cookies?.[S.cookieName];
-    if (token) {
-      const row = await get(db, "SELECT s.csrf_token FROM sessions s JOIN session_refresh_tokens r ON r.session_id=s.id WHERE r.token_hash=? AND r.used_at IS NULL AND s.revoked_at IS NULL AND s.expires_at>?", [S.hash(token), new Date().toISOString()]);
-      if (row) { S.setCsrfCookie(res, row.csrf_token); return res.json({ csrfToken: row.csrf_token }); }
-    }
-    return res.json({ csrfToken: req.cookies?.[S.csrfCookie] || null });
+    const csrfToken = await S.csrfForRefresh(db, req.cookies?.[S.cookieName]);
+    if (!csrfToken) return res.json({ csrfToken: null });
+    S.setCsrfCookie(res, csrfToken);
+    return res.json({ csrfToken });
   });
 
   router.post("/refresh", async (req, res) => {
     if (!(await S.ensureCsrfProof(req, res, db))) {
-      S.clearRefreshCookie(res); S.clearCsrfCookie(res);
+      // Do not clear cookies here. This response can arrive after a newer login
+      // or OAuth callback has replaced the cookie jar. CSRF checks still fail closed.
       return res.status(403).json({ error: "CSRF validation failed" });
     }
     try {
       const result = await S.rotate(db, req, res, secret);
-      if (!result || result.reuse) { S.clearRefreshCookie(res); return res.status(401).json({ error: "Session expired. Sign in again." }); }
+      // Reuse or expiry revokes the session in the database and clears the
+      // frontend session. A stale response must not erase newer cookies.
+      if (!result || result.reuse) return res.status(401).json({ error: "Session expired. Sign in again." });
       return res.json(result);
     } catch { return res.status(500).json({ error: "Unable to refresh session" }); }
   });

@@ -170,18 +170,29 @@ async function refresh({ timeoutMs = AUTH_TIMEOUT_MS } = {}) {
   }).catch(e => {
     // A stale result is not a rejection: the session already changed.
     if (e instanceof StaleSessionError) throw e;
+    // A newer sign-in or explicit clear owns the session now. An old refresh
+    // failure must not clear its token, React user or other tabs.
+    if (generation !== sessionGeneration) throw new StaleSessionError();
     // Keep the in-memory token when the server is unreachable. It is still
     // valid until the server says otherwise.
     if (isAuthRejection(e)) clearAccessToken();
     // The session cannot be refreshed (for example a missing CSRF proof).
     // Drop this tab's token only: the session is not confirmed expired, so
     // other tabs must not be signed out.
-    else if (isRefreshRejection(e)) clearAccessToken({
-      broadcast: false,
-      // A 403 is not a confirmed expiry. Keep the restore generation stable so
-      // session restoration still clears the rejected cached identity.
-      advanceGeneration: false
-    });
+    else if (isRefreshRejection(e)) {
+      clearAccessToken({
+        broadcast: false,
+        // A 403 is not a confirmed expiry. Keep the restore generation stable so
+        // session restoration still clears the rejected cached identity.
+        advanceGeneration: false
+      });
+      // The access token is already gone. Notify this tab's React tree without
+      // broadcasting a cross-tab logout or bumping the session generation, so a
+      // newer sign-in is not affected and recovery can still clear cached state.
+      if (typeof window !== "undefined" && generation === sessionGeneration) {
+        window.dispatchEvent(new Event("auth:refresh-rejected"));
+      }
+    }
     throw e;
   });
   // Only this refresh may clear the slot. A newer refresh that started after
