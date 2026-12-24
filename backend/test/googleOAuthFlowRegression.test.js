@@ -4,6 +4,7 @@ const crypto = require("node:crypto");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
+const { pathToFileURL } = require("node:url");
 
 const root = fs.mkdtempSync(path.join(os.tmpdir(), "fs-google-oauth-fix-"));
 process.env.NODE_ENV = "test";
@@ -34,6 +35,7 @@ let base;
 let tokenMode = "valid";
 let identityFor = () => ({});
 let lastTokenRequest = null;
+let safeRelayRedirect = null;
 const optionsByState = new Map();
 const capturedSql = [];
 
@@ -127,6 +129,7 @@ async function callback(flow, { state = flow.state, code = "mock-code", error, i
 }
 
 test.before(async () => {
+  ({ safeRelayRedirect } = await import(pathToFileURL(path.join(__dirname, "..", "..", "frontend", "src", "googleRelayModel.js")).href));
   db = database.createDatabase(path.join(root, "oauth.sqlite"));
   await db.ready;
   const sqliteHandle = wrapSqliteConnection(db, { client: "sqlite" });
@@ -261,7 +264,7 @@ test("successful authentication establishes a backend-confirmed session", async 
   const flow = await startFlow();
   assert.equal(flow.cookies.values.fs_refresh, undefined, "no session exists before the callback");
   const result = await callback(flow, { identity: { sub: "oauth-success-sub", email: "success@example.test" } });
-  assert.match(result.response.headers.get("location"), /\/auth\/callback\?google=success$/);
+  assert.equal(result.response.headers.get("location"), "http://127.0.0.1:5173/auth/callback?google=success", "direct GET OAuth keeps its absolute frontend redirect");
   assert.ok(flow.cookies.values.fs_refresh, "the callback sets the refresh cookie");
   assert.ok(flow.cookies.values.fs_csrf, "the callback sets the CSRF cookie");
   const refreshed = await request("/auth/refresh", { method: "POST", body: {}, cookies: flow.cookies });
@@ -295,13 +298,15 @@ test("proxy-started Google login relays through the frontend route and returns J
 
   const withoutCookie = await request("/auth/google/callback", { method: "POST", body: { state, code: "mock-code" } });
   assert.equal(withoutCookie.response.status, 200);
-  assert.match(withoutCookie.data.redirect, /\/auth\/callback\?error=invalid_state$/);
+  assert.equal(withoutCookie.data.redirect, "/auth/callback?error=invalid_state", "proxy error redirects use an internal path");
+  assert.equal(safeRelayRedirect(withoutCookie.data.redirect), "/auth/callback?error=invalid_state");
 
   assert.equal(cookies.values.fs_refresh, undefined, "no session exists before the callback is validated");
   lastTokenRequest = null;
   const proxied = await request("/auth/google/callback", { method: "POST", body: { state, code: "mock-code" }, cookies });
   assert.equal(proxied.response.status, 200);
-  assert.match(proxied.data.redirect, /\/auth\/callback\?google=success$/);
+  assert.equal(proxied.data.redirect, "/auth/callback?google=success", "proxy JSON redirects use an internal path accepted by the frontend relay");
+  assert.equal(safeRelayRedirect(proxied.data.redirect), "/auth/callback?google=success");
   assert.equal(lastTokenRequest?.code, "mock-code");
   assert.equal(lastTokenRequest?.codeVerifier, "verifier-for-tests", "the POST relay still uses the stored PKCE verifier");
   assert.match(lastTokenRequest?.redirect_uri, /\/api\/auth\/google\/callback$/);
@@ -312,7 +317,8 @@ test("proxy-started Google login relays through the frontend route and returns J
 
   const replay = await request("/auth/google/callback", { method: "POST", body: { state, code: "mock-code" } });
   assert.equal(replay.response.status, 200);
-  assert.match(replay.data.redirect, /\/auth\/callback\?error=invalid_state$/);
+  assert.equal(replay.data.redirect, "/auth/callback?error=invalid_state");
+  assert.equal(safeRelayRedirect(replay.data.redirect), "/auth/callback?error=invalid_state");
   const sessionsAfterReplay = await get(db, "SELECT COUNT(*) AS n FROM sessions s JOIN users u ON u.id=s.user_id WHERE u.google_sub=?", ["oauth-proxy-sub"]);
   assert.equal(sessionsAfterReplay.n, 1, "a replayed POST relay creates no second session");
 });
@@ -325,7 +331,8 @@ test("proxy-started POST relay rejects an expired flow without creating a sessio
   await run(db, "UPDATE oauth_flows SET expires_at=? WHERE state_hash=?", [new Date(Date.now() - 1000).toISOString(), hash(state)]);
   const expired = await request("/auth/google/callback", { method: "POST", body: { state, code: "mock-code" }, cookies });
   assert.equal(expired.response.status, 200);
-  assert.match(expired.data.redirect, /\/auth\/callback\?error=expired_flow$/);
+  assert.equal(expired.data.redirect, "/auth/callback?error=expired_flow");
+  assert.equal(safeRelayRedirect(expired.data.redirect), "/auth/callback?error=expired_flow");
   assert.equal(cookies.values.fs_refresh, undefined, "an expired POST relay creates no session");
 });
 

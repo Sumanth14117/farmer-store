@@ -489,7 +489,9 @@ function createAuthRouter({ db, secret, auth, rateLimit, googleClient, enumerati
 
   async function handleGoogleCallback(req, res, { state, code, oauthError, proxyJson }) {
     const stateCookieName = state ? oauthStateCookieName(state) : "";
-    const redirectTo = (location) => proxyJson ? res.json({ redirect: location }) : res.redirect(location);
+    // Proxy JSON responses return a same-origin frontend path for the relay page
+    // to validate. Direct browser callbacks still redirect to the absolute URL.
+    const redirectTo = (path) => proxyJson ? res.json({ redirect: path }) : res.redirect(`${config.frontendBaseUrl}${path}`);
     let callbackStage = "validate_state";
     let operation = "none";
     const stateCookiePresent = Boolean(stateCookieName && req.cookies?.[stateCookieName]);
@@ -523,7 +525,7 @@ function createAuthRouter({ db, secret, auth, rateLimit, googleClient, enumerati
           googleConfigured: Boolean(google), statePresent: Boolean(state), codePresent: Boolean(code),
           authorizationError: true, stateCookiePresent, stateCookieMatches,
         });
-        return redirectTo(`${config.frontendBaseUrl}/auth/callback?error=invalid_state`);
+        return redirectTo(`/auth/callback?error=invalid_state`);
       }
       try {
         const outcome = await transaction(db, async () => {
@@ -534,11 +536,11 @@ function createAuthRouter({ db, secret, auth, rateLimit, googleClient, enumerati
           await run(db, "DELETE FROM google_reauth_flows WHERE state_hash=?", [stateHash]);
           return { reauth: Boolean(reauth), approved: Boolean(reauth || ordinary) };
         });
-        if (!outcome.approved) return redirectTo(`${config.frontendBaseUrl}/auth/callback?error=expired_flow`);
-        if (outcome.reauth) return redirectTo(`${config.frontendBaseUrl}/account-security?error=reauth_cancelled`);
-        return redirectTo(`${config.frontendBaseUrl}/auth/callback?error=${oauthError === "access_denied" ? "access_denied" : "google_authorization_failed"}`);
+        if (!outcome.approved) return redirectTo(`/auth/callback?error=expired_flow`);
+        if (outcome.reauth) return redirectTo(`/account-security?error=reauth_cancelled`);
+        return redirectTo(`/auth/callback?error=${oauthError === "access_denied" ? "access_denied" : "google_authorization_failed"}`);
       } catch {
-        return redirectTo(`${config.frontendBaseUrl}/auth/callback?error=google_signin_failed`);
+        return redirectTo(`/auth/callback?error=google_signin_failed`);
       }
     }
     if (invalidState || !code) {
@@ -546,7 +548,7 @@ function createAuthRouter({ db, secret, auth, rateLimit, googleClient, enumerati
         googleConfigured: Boolean(google), statePresent: Boolean(state), codePresent: Boolean(code),
         stateCookiePresent, stateCookieMatches,
       });
-      return redirectTo(`${config.frontendBaseUrl}/auth/callback?error=invalid_state`);
+      return redirectTo(`/auth/callback?error=invalid_state`);
     }
     try {
       callbackStage = "consume_flow";
@@ -563,33 +565,33 @@ function createAuthRouter({ db, secret, auth, rateLimit, googleClient, enumerati
         const removed = await run(db, "DELETE FROM google_reauth_flows WHERE state_hash=? AND expires_at>?", [stateHash, now]);
         return removed.changes === 1 ? { ...reauth, intent: "reauth_password", flow_kind: "reauth" } : null;
       });
-      if (!flow) return redirectTo(`${config.frontendBaseUrl}/auth/callback?error=expired_flow`);
+      if (!flow) return redirectTo(`/auth/callback?error=expired_flow`);
       callbackStage = "verify_google_token";
       operation = "google.token.verify";
       const { tokens } = await google.getToken({ code, codeVerifier: _dec(flow.code_verifier_ciphertext), redirect_uri: config.googleCallbackUrl });
       const ticket = await google.verifyIdToken({ idToken: tokens.id_token, audience: config.googleClientId });
       const p = ticket.getPayload();
-      if (!p || p.nonce === undefined || S.hash(p.nonce) !== flow.nonce_hash || !p.email_verified || !p.sub || !p.email || String(p.email).length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(p.email))) return redirectTo(`${config.frontendBaseUrl}/auth/callback?error=identity_verification_failed`);
+      if (!p || p.nonce === undefined || S.hash(p.nonce) !== flow.nonce_hash || !p.email_verified || !p.sub || !p.email || String(p.email).length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(p.email))) return redirectTo(`/auth/callback?error=identity_verification_failed`);
       if (flow.flow_kind === "reauth") {
-        if (!hasFreshGoogleAuthTime(p.auth_time) || !Number.isSafeInteger(p.exp)) return redirectTo(`${config.frontendBaseUrl}/account-security?error=reauth_stale`);
+        if (!hasFreshGoogleAuthTime(p.auth_time) || !Number.isSafeInteger(p.exp)) return redirectTo(`/account-security?error=reauth_stale`);
         const account = await get(db, "SELECT id,password_hash,google_sub,status FROM users WHERE id=?", [flow.user_id]);
         const session = await get(db, "SELECT id FROM sessions WHERE id=? AND user_id=? AND revoked_at IS NULL AND expires_at>?", [flow.session_id, flow.user_id, new Date().toISOString()]);
-        if (!account || account.status !== "active" || account.password_hash || account.google_sub !== p.sub || !session) return redirectTo(`${config.frontendBaseUrl}/account-security?error=reauth_identity`);
+        if (!account || account.status !== "active" || account.password_hash || account.google_sub !== p.sub || !session) return redirectTo(`/account-security?error=reauth_identity`);
         const idTokenHash = crypto.createHash("sha256").update(tokens.id_token).digest("hex");
         const proof = crypto.randomBytes(32).toString("base64url"), now = Date.now();
         const expires = new Date(Math.min(now + 5 * 60 * 1000, p.exp * 1000)).toISOString();
         try {
           await run(db, "INSERT INTO google_reauth_proofs(id,user_id,session_id,operation,token_hash,id_token_hash,expires_at,created_at) VALUES(?,?,?,'set_password',?,?,?,?)", [crypto.randomBytes(16).toString("base64url"), account.id, session.id, crypto.createHash("sha256").update(proof).digest("hex"), idTokenHash, expires, new Date(now).toISOString()]);
-        } catch { return redirectTo(`${config.frontendBaseUrl}/account-security?error=reauth_replayed`); }
-        return redirectTo(`${config.frontendBaseUrl}/account-security#google-reauth=${encodeURIComponent(proof)}`);
+        } catch { return redirectTo(`/account-security?error=reauth_replayed`); }
+        return redirectTo(`/account-security#google-reauth=${encodeURIComponent(proof)}`);
       }
       if (flow.intent === "link") {
         const session = await get(db, "SELECT id FROM sessions WHERE id=? AND user_id=? AND revoked_at IS NULL AND expires_at>?", [flow.session_id, flow.user_id, new Date().toISOString()]);
-        if (!session) return redirectTo(`${config.frontendBaseUrl}/auth/callback?error=session_expired`);
+        if (!session) return redirectTo(`/auth/callback?error=session_expired`);
         const collision = await get(db, "SELECT id FROM users WHERE google_sub=? AND id<>?", [p.sub, flow.user_id]);
-        if (collision) return redirectTo(`${config.frontendBaseUrl}/auth/callback?error=account_already_linked`);
+        if (collision) return redirectTo(`/auth/callback?error=account_already_linked`);
         await run(db, "UPDATE users SET google_sub=? WHERE id=?", [p.sub, flow.user_id]);
-        return redirectTo(`${config.frontendBaseUrl}/auth/callback?linked=1`);
+        return redirectTo(`/auth/callback?linked=1`);
       }
       callbackStage = "create_or_link_account";
       operation = "user.lookup.google_sub";
@@ -618,10 +620,10 @@ function createAuthRouter({ db, secret, auth, rateLimit, googleClient, enumerati
         account = await get(db, "SELECT * FROM users WHERE id=?", [insert.lastID]);
         return { account };
       });
-      if (created.emailConflict) return redirectTo(`${config.frontendBaseUrl}/auth/callback?error=link_from_account_settings`);
+      if (created.emailConflict) return redirectTo(`/auth/callback?error=link_from_account_settings`);
       const u = created.account;
       callbackStage = "post_account";
-      if (u.status !== "active") return redirectTo(`${config.frontendBaseUrl}/auth/callback?error=account_suspended`);
+      if (u.status !== "active") return redirectTo(`/auth/callback?error=account_suspended`);
       if (u.mfa_enabled) {
         callbackStage = "mfa_challenge";
         operation = "mfa.challenge.cleanup";
@@ -649,16 +651,16 @@ function createAuthRouter({ db, secret, auth, rateLimit, googleClient, enumerati
           purpose: "google", provider: "google", ctx: contextHash,
         }, secret, { expiresIn: "5m", issuer: "farmer-store", audience: "farmer-store-mfa" });
         res.cookie(MFA_BINDING_COOKIE, binding, mfaBindingCookieOptions());
-        return redirectTo(`${config.frontendBaseUrl}/login#mfa_challenge=${encodeURIComponent(challengeToken)}`);
+        return redirectTo(`/login#mfa_challenge=${encodeURIComponent(challengeToken)}`);
       }
       callbackStage = "session_create";
       operation = "session.create";
       await S.makeSession(db, u, req, res, secret);
-      return redirectTo(`${config.frontendBaseUrl}/auth/callback?google=success`);
+      return redirectTo(`/auth/callback?google=success`);
    } catch (error) {
   console.error("Google OAuth callback failed", { stage: callbackStage, operation, name: error?.name, code: error?.code, status: error?.response?.status, stack: error?.stack });
   if (res.headersSent) return;
-  return redirectTo(`${config.frontendBaseUrl}/auth/callback?error=google_signin_failed`);
+  return redirectTo(`/auth/callback?error=google_signin_failed`);
  }
  }
 

@@ -160,7 +160,7 @@ test("normal Google login without MFA still creates a session and refresh remain
   const flow = await begin(cookies);
   const result = await callback(flow, { sub: currentSub, email: currentEmail });
   assert.equal(result.response.status, 302);
-  assert.match(result.response.headers.get("location"), /auth\/callback\?google=success$/);
+  assert.equal(result.response.headers.get("location"), "http://localhost:5173/auth/callback?google=success", "direct GET MFA flow keeps its absolute frontend redirect");
   assert.ok(cookies.values.fs_refresh, "normal Google login must still issue a refresh cookie");
   const user = await get(db, "SELECT id FROM users WHERE google_sub=?", [currentSub]);
   const session = await get(db, "SELECT mfa_completed_at FROM sessions WHERE user_id=? AND revoked_at IS NULL", [user.id]);
@@ -262,7 +262,8 @@ test("proxy-started Google MFA login keeps the binding cookie and still requires
   assert.equal(cookies.values.fs_refresh, undefined, "no session exists before the callback");
   const proxied = await request("/auth/google/callback", { method: "POST", body: { state: authOptions.state, code: "proxy-mfa-code" }, cookies, redirect: "manual" });
   assert.equal(proxied.response.status, 200);
-  assert.match(proxied.data.redirect, /\/login#mfa_challenge=/);
+  assert.ok(typeof proxied.data.redirect === "string" && proxied.data.redirect.startsWith("/login#mfa_challenge="), "the proxy MFA redirect is an internal login path");
+  assert.equal(proxied.data.redirect.includes("://"), false, "the proxy MFA redirect is not absolute");
   assert.equal(cookies.values.fs_refresh, undefined, "no session cookie may be issued before MFA");
   assert.ok(cookies.values.fs_mfa_binding, "the proxied callback sets the MFA browser binding cookie");
   const verified = await request("/auth/mfa/verify-login", {

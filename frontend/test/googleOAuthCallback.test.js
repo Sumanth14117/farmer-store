@@ -174,6 +174,69 @@ test("a callback returnTo cannot point back at the callback route or another ori
   assert.match(authCallbackErrorMessage("unknown_error"), /could not be completed/);
 });
 
+test("google=success restores the session and renders the authenticated navbar", async (t) => {
+  const requests = [];
+  const fetchHandler = (url, options = {}) => {
+    const pathname = new URL(String(url), "http://127.0.0.1:5173").pathname;
+    const method = options.method || "GET";
+    const headers = new Headers(options.headers || {});
+    requests.push({
+      pathname,
+      method,
+      credentials: options.credentials,
+      csrf: headers.get("X-CSRF-Token"),
+      authorization: headers.get("Authorization"),
+    });
+    if (pathname.endsWith("/auth/csrf")) return Promise.resolve(json({ csrfToken: "csrf-restore" }));
+    if (pathname.endsWith("/auth/refresh")) return Promise.resolve(json({
+      accessToken: "restored-access",
+      user: { id: 7, name: "Google Customer", email: "google@example.test", role: "customer" },
+      csrfToken: "csrf-restore",
+    }));
+    if (pathname.endsWith("/auth/me")) return Promise.resolve(json({ user: { id: 7, name: "Google Customer", email: "google@example.test", role: "customer" } }));
+    return Promise.reject(new Error(`unexpected request ${method} ${pathname}`));
+  };
+  const h = await harness(t, "http://127.0.0.1:5173/auth/callback?google=success", fetchHandler);
+  h.dom.window.matchMedia = () => ({ matches: false, media: "", addListener() {}, removeListener() {}, addEventListener() {}, removeEventListener() {} });
+  const [{ default: AuthCallback }, { default: Navbar }, { AuthProvider }, { ThemeProvider }] = await Promise.all([
+    h.vite.ssrLoadModule("/src/AuthCallback.jsx"),
+    h.vite.ssrLoadModule("/src/Navbar.jsx"),
+    h.vite.ssrLoadModule("/src/AuthContext.jsx"),
+    h.vite.ssrLoadModule("/src/ThemeContext.jsx"),
+  ]);
+  const { MemoryRouter, Routes, Route } = await import("react-router-dom");
+  const container = h.dom.window.document.getElementById("root");
+  await act(async () => {
+    h.root.render(
+      React.createElement(AuthProvider, null,
+        React.createElement(ThemeProvider, null,
+          React.createElement(MemoryRouter, { initialEntries: ["/auth/callback?google=success"] },
+            React.createElement(Navbar, { cart: [] }),
+            React.createElement(Routes, null,
+              React.createElement(Route, { path: "/auth/callback", element: React.createElement(AuthCallback) }),
+              React.createElement(Route, { path: "/store", element: React.createElement("div", null, "Store destination") })
+            )
+          )
+        )
+      )
+    );
+  });
+  for (let attempt = 0; attempt < 100; attempt += 1) {
+    if (container.querySelector(".nav-account-name")?.textContent === "Google Customer") break;
+    await flush();
+  }
+  assert.equal(container.querySelector(".nav-account-name")?.textContent, "Google Customer", "the navbar shows the backend-confirmed user");
+  assert.equal(container.querySelector(".nav-guest-actions"), null, "Sign in and Sign up are replaced by the account menu");
+  assert.doesNotMatch(container.textContent, /Sign in|Sign up/);
+  assert.match(container.textContent, /Store destination/);
+  assert.ok(requests.some((item) => item.pathname.endsWith("/auth/csrf") && item.credentials === "include"), "session initialization requests CSRF with credentials");
+  const refreshCalls = requests.filter((item) => item.pathname.endsWith("/auth/refresh"));
+  assert.equal(refreshCalls.length, 1, "the callback and app restore share one refresh request");
+  assert.equal(refreshCalls[0].method, "POST");
+  assert.equal(refreshCalls[0].credentials, "include");
+  assert.equal(refreshCalls[0].csrf, "csrf-restore", "refresh sends the CSRF proof header");
+});
+
 test("the callback route is statically imported so a chunk failure cannot blank the page", () => {
   const app = readFileSync(fileURLToPath(new URL("../src/App.jsx", import.meta.url)), "utf8");
   assert.match(app, /import AuthCallback from "\.\/AuthCallback"/);

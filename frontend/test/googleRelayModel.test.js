@@ -59,6 +59,7 @@ test("relay redirects stay on an internal frontend path", () => {
   assert.equal(safeRelayRedirect("/auth/callback?google=success"), "/auth/callback?google=success");
   assert.equal(safeRelayRedirect("/login#mfa_challenge=abc"), "/login#mfa_challenge=abc");
   assert.equal(safeRelayRedirect("https://evil.test/auth/callback"), null);
+  assert.equal(safeRelayRedirect("https://farmer-store.pages.dev/auth/callback?google=success"), null, "proxy JSON redirects must be internal paths, not absolute URLs");
   assert.equal(safeRelayRedirect("//evil.test/auth/callback"), null);
   assert.equal(safeRelayRedirect("/\\evil.test"), null);
   assert.equal(safeRelayRedirect("/auth/callback\r\nX-Test: 1"), null);

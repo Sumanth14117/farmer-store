@@ -115,6 +115,30 @@ test("first install waits and activate removes old caches", async () => {
   assert.equal(harness.stores.has("farmer-store-shell-old"), false, "obsolete cache removed");
 });
 
+test("activation removes stale v1 caches and cached auth pages are never served by the current worker", async () => {
+  const harness = buildHarness(async () => { throw new Error("offline"); });
+  await harness.install();
+  harness.stores.set("farmer-store-shell-v1", new Map([
+    [`${ORIGIN}/auth/google-relay`, new Response("stale relay page", { headers: { "Cache-Control": "public" } })],
+    [`${ORIGIN}/auth/callback?google=success`, new Response("stale callback page", { headers: { "Cache-Control": "public" } })],
+  ]));
+  harness.stores.set("farmer-store-assets-v1", new Map());
+  harness.stores.set("farmer-store-public-api-v1", new Map());
+  await harness.activate();
+  for (const oldCache of ["farmer-store-shell-v1", "farmer-store-assets-v1", "farmer-store-public-api-v1"]) {
+    assert.equal(harness.stores.has(oldCache), false, `${oldCache} must be deleted on activation`);
+  }
+  for (const authPath of ["/auth/google-relay", "/auth/callback?google=success"]) {
+    const response = await harness.fetch(request(authPath, { mode: "navigate" }));
+    assert.equal(response, null, `${authPath} must bypass the v2 worker and never fall back to a cached auth page`);
+  }
+  for (const [name, store] of harness.stores) {
+    for (const key of store.keys()) {
+      assert.equal(key.includes("/auth/"), false, `${name} must not contain cached authentication routes: ${key}`);
+    }
+  }
+});
+
 test("public catalogue responses are cached and stale fallback is marked", async () => {
   let online = true;
   const harness = buildHarness(async () => {

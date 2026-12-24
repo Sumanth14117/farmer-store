@@ -73,7 +73,8 @@ test("pages proxy forwards the Google relay POST JSON body, state cookie, and mu
       res.writeHead(200, {
         "content-type": "application/json",
         "set-cookie": [
-          "fs_refresh=opaque-value; Path=/api; HttpOnly; Secure; SameSite=None",
+          "fs_refresh=opaque-refresh-value; Path=/api; HttpOnly; Secure; SameSite=None",
+          "fs_csrf=opaque-csrf-value; Path=/api; Secure; SameSite=None",
           "fs_oauth_state_p.abc=; Path=/api/auth/google; Max-Age=0; Secure; SameSite=Lax",
         ],
       });
@@ -85,7 +86,7 @@ test("pages proxy forwards the Google relay POST JSON body, state cookie, and mu
     const payload = JSON.stringify({ state: "p.abc", code: "relay-code-1" });
     const request = new Request("https://store.pages.dev/api/auth/google/callback", {
       method: "POST",
-      headers: { "content-type": "application/json", cookie: "fs_oauth_state_p.abc=p.abc" },
+      headers: { "content-type": "application/json", origin: "https://store.pages.dev", cookie: "fs_oauth_state_p.abc=p.abc" },
       body: payload,
     });
     const response = await onRequest({ request, env: { BACKEND_ORIGIN: origin } });
@@ -96,10 +97,58 @@ test("pages proxy forwards the Google relay POST JSON body, state cookie, and mu
     assert.equal(received[0].url, "/api/auth/google/callback", "the relay callback has no OAuth query string");
     assert.equal(received[0].body, payload, "the JSON body is forwarded unchanged");
     assert.equal(received[0].headers.cookie, "fs_oauth_state_p.abc=p.abc", "the state cookie is forwarded");
+    assert.equal(received[0].headers.origin, "https://store.pages.dev", "the browser Origin header is forwarded for CSRF validation");
     const cookies = response.headers.getSetCookie();
-    assert.equal(cookies.length, 2, "both session and state-clear Set-Cookie headers survive");
-    assert.ok(cookies.some((value) => value.startsWith("fs_refresh=opaque-value")));
+    assert.equal(cookies.length, 3, "refresh, CSRF, and state-clear Set-Cookie headers survive");
+    assert.ok(cookies.some((value) => value.startsWith("fs_refresh=opaque-refresh-value;") && /Path=\/api/i.test(value) && /HttpOnly/i.test(value) && /Secure/i.test(value) && /SameSite=None/i.test(value) && !/Domain=/i.test(value)));
+    assert.ok(cookies.some((value) => value.startsWith("fs_csrf=opaque-csrf-value;") && /Path=\/api/i.test(value) && !/HttpOnly/i.test(value) && /Secure/i.test(value) && /SameSite=None/i.test(value) && !/Domain=/i.test(value)));
     assert.ok(cookies.some((value) => value.startsWith("fs_oauth_state_p.abc=;")));
+  } finally {
+    await new Promise((resolve) => backend.close(resolve));
+  }
+});
+
+test("pages proxy forwards /api session cookies on refresh and returns rotated multiple Set-Cookie headers", async () => {
+  const received = [];
+  const backend = await listen((req, res) => {
+    const chunks = [];
+    req.on("data", (chunk) => chunks.push(chunk));
+    req.on("end", () => {
+      received.push({ method: req.method, url: req.url, headers: req.headers, body: Buffer.concat(chunks).toString() });
+      res.writeHead(200, {
+        "content-type": "application/json",
+        "set-cookie": [
+          "fs_refresh=opaque-rotated-refresh; Path=/api; HttpOnly; Secure; SameSite=None",
+          "fs_csrf=opaque-rotated-csrf; Path=/api; Secure; SameSite=None",
+        ],
+      });
+      res.end(JSON.stringify({ accessToken: "opaque-access", user: { id: 1, role: "customer" }, csrfToken: "opaque-rotated-csrf" }));
+    });
+  });
+  try {
+    const origin = `http://127.0.0.1:${backend.address().port}`;
+    const request = new Request("https://store.pages.dev/api/auth/refresh", {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        origin: "https://store.pages.dev",
+        cookie: "fs_refresh=opaque-refresh; fs_csrf=opaque-csrf",
+        "x-csrf-token": "opaque-csrf",
+      },
+      body: "{}",
+    });
+    const response = await onRequest({ request, env: { BACKEND_ORIGIN: origin } });
+    assert.equal(response.status, 200);
+    assert.equal(received.length, 1);
+    assert.equal(received[0].method, "POST");
+    assert.equal(received[0].url, "/api/auth/refresh");
+    assert.equal(received[0].headers.cookie, "fs_refresh=opaque-refresh; fs_csrf=opaque-csrf", "both /api cookies reach the backend refresh route");
+    assert.equal(received[0].headers["x-csrf-token"], "opaque-csrf", "the CSRF proof is forwarded unchanged");
+    assert.equal(received[0].headers.origin, "https://store.pages.dev");
+    const cookies = response.headers.getSetCookie();
+    assert.equal(cookies.length, 2, "the rotated refresh and CSRF cookies are preserved independently");
+    assert.ok(cookies.some((value) => value.startsWith("fs_refresh=opaque-rotated-refresh;") && /Path=\/api/i.test(value) && /HttpOnly/i.test(value) && /Secure/i.test(value) && /SameSite=None/i.test(value)));
+    assert.ok(cookies.some((value) => value.startsWith("fs_csrf=opaque-rotated-csrf;") && /Path=\/api/i.test(value) && /SameSite=None/i.test(value)));
   } finally {
     await new Promise((resolve) => backend.close(resolve));
   }
