@@ -19,9 +19,19 @@ function resolveBackendOrigin(raw) {
 }
 
 function collectSetCookies(headers) {
-  if (typeof headers.getSetCookie === "function") return headers.getSetCookie();
-  const single = headers.get("set-cookie");
-  return single ? [single] : [];
+  let cookies;
+  if (typeof headers.getAll === "function") cookies = headers.getAll("Set-Cookie");
+  else if (typeof headers.getSetCookie === "function") cookies = headers.getSetCookie();
+  else {
+    // A single get() may contain folded cookies. Never guess at their boundaries.
+    if (headers.get("set-cookie") !== null) throw new Error("Cookie headers unavailable");
+    return [];
+  }
+  if (!Array.isArray(cookies) || cookies.some(cookie => typeof cookie !== "string" ||
+    !cookie || /,\s*[^\s;,=]+=/.test(cookie))) {
+    throw new Error("Invalid cookie headers");
+  }
+  return cookies;
 }
 
 export async function onRequest(context) {
@@ -59,10 +69,30 @@ export async function onRequest(context) {
     if (lower === "set-cookie" || lower === "content-encoding" || lower === "content-length" || lower === "transfer-encoding" || lower === "connection") continue;
     responseHeaders.set(name, value);
   }
-  for (const cookie of collectSetCookies(upstream.headers)) responseHeaders.append("set-cookie", cookie);
+  let cookies;
+  try { cookies = collectSetCookies(upstream.headers); }
+  catch {
+    if (context.env?.GOOGLE_OAUTH_DIAGNOSTICS === "true" && incoming.pathname === "/api/auth/google/callback") {
+      console.info("Google OAuth proxy diagnostic", { outcome: "cookie_retrieval_failed" });
+    }
+    return jsonResponse(502, { error: "Service unavailable" });
+  }
+  let appendedCookieHeaders = 0;
+  for (const cookie of cookies) {
+    responseHeaders.append("set-cookie", cookie);
+    appendedCookieHeaders += 1;
+  }
+  if (context.env?.GOOGLE_OAUTH_DIAGNOSTICS === "true" && incoming.pathname === "/api/auth/google/callback") {
+    console.info("Google OAuth proxy diagnostic", {
+      getAllAvailable: typeof upstream.headers.getAll === "function",
+      getSetCookieAvailable: typeof upstream.headers.getSetCookie === "function",
+      upstreamCookieHeaders: cookies.length,
+      appendedCookieHeaders,
+    });
+  }
 
   const body = method === "HEAD" ? null : await upstream.arrayBuffer();
   return new Response(body, { status: upstream.status, statusText: upstream.statusText, headers: responseHeaders });
 }
 
-export { resolveBackendOrigin };
+export { resolveBackendOrigin, collectSetCookies };

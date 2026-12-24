@@ -189,6 +189,37 @@ async function relayCallback(jar, fragment) {
   });
 }
 
+async function captureCallbackDiagnostics(runCallback, flag) {
+  const previousFlag = process.env.GOOGLE_OAUTH_DIAGNOSTICS;
+  const previousInfo = console.info;
+  const logs = [];
+  try {
+    if (flag === undefined) delete process.env.GOOGLE_OAUTH_DIAGNOSTICS;
+    else process.env.GOOGLE_OAUTH_DIAGNOSTICS = flag;
+    console.info = (...args) => logs.push(args);
+    const response = await runCallback();
+    return { response, logs };
+  } finally {
+    if (previousFlag === undefined) delete process.env.GOOGLE_OAUTH_DIAGNOSTICS;
+    else process.env.GOOGLE_OAUTH_DIAGNOSTICS = previousFlag;
+    console.info = previousInfo;
+  }
+}
+
+test("callback diagnostics require the exact opt-in value", async () => {
+  for (const flag of [undefined, "", "false", "TRUE", " true", "true"]) {
+    const { logs } = await captureCallbackDiagnostics(() => proxyRequest(createCookieJar(), "/api/auth/google/callback", {
+      method: "POST", body: {},
+    }), flag);
+    assert.equal(logs.length, flag === "true" ? 1 : 0);
+    if (flag === "true") {
+      assert.equal(logs[0][1].outcome, "error");
+      assert.equal(logs[0][1].googleIdentityValidated, false);
+      assert.equal(logs[0][1].sessionCreated, false);
+    }
+  }
+});
+
 function cookieNamesWithPrefix(jar, prefix) {
   return jar.names().filter((name) => name.startsWith(prefix));
 }
@@ -233,7 +264,12 @@ test("proxy Google OAuth returns an accepted internal redirect, keeps refresh co
   const fragment = await googleRedirectToRelay(flow, code);
   setIdentity(flow, { sub: "proxy-flow-success-sub", email: "proxy-flow-success@example.test" });
 
-  const proxied = await relayCallback(jar, fragment);
+  const { response: proxied, logs } = await captureCallbackDiagnostics(() => relayCallback(jar, fragment), "true");
+  assert.equal(logs[0][1].outcome, "success");
+  assert.equal(logs[0][1].accountEligibility, "eligible");
+  assert.equal(logs[0][1].sessionCreated, true);
+  assert.equal(logs[0][1].refreshCookieIssued, true);
+  assert.equal(logs[0][1].csrfCookieIssued, true);
   assert.equal(proxied.response.status, 200);
   assert.equal(proxied.data.redirect, "/auth/callback?google=success", "the proxy JSON redirect is an internal frontend path");
   assert.equal(relayModel.safeRelayRedirect(proxied.data.redirect), "/auth/callback?google=success", "the frontend relay validator accepts the backend redirect");
@@ -349,7 +385,10 @@ test("proxy Google MFA login returns an accepted challenge redirect and keeps th
   const fragment = await googleRedirectToRelay(flow, "proxy-mfa-code");
   setIdentity(flow, { email, sub, name: "Proxy MFA User" });
 
-  const proxied = await relayCallback(jar, fragment);
+  const { response: proxied, logs } = await captureCallbackDiagnostics(() => relayCallback(jar, fragment), "true");
+  assert.equal(logs[0][1].outcome, "mfa_challenge");
+  assert.equal(logs[0][1].googleIdentityValidated, true);
+  assert.equal(logs[0][1].sessionCreated, false);
   assert.equal(proxied.response.status, 200);
   assert.ok(typeof proxied.data.redirect === "string" && proxied.data.redirect.startsWith("/login#mfa_challenge="), "the MFA redirect is an internal login path with the challenge fragment");
   assert.equal(relayModel.safeRelayRedirect(proxied.data.redirect), proxied.data.redirect, "the frontend relay validator accepts the MFA redirect");

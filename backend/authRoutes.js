@@ -490,9 +490,28 @@ function createAuthRouter({ db, secret, auth, rateLimit, googleClient, enumerati
 
   async function handleGoogleCallback(req, res, { state, code, oauthError, proxyJson }) {
     const stateCookieName = state ? oauthStateCookieName(state) : "";
+    const diagnosticsEnabled = process.env.GOOGLE_OAUTH_DIAGNOSTICS === "true";
+    let googleIdentityValidated = false, sessionCreated = false, accountEligibility = "unchecked";
+    // Temporary diagnostics. Inspect cookie names only and never emit header values.
+    const diagnoseCallback = outcome => {
+      if (!diagnosticsEnabled) return;
+      const header = res.getHeader("set-cookie");
+      const cookies = Array.isArray(header) ? header : typeof header === "string" ? [header] : [];
+      console.info("Google OAuth callback diagnostic", {
+        googleIdentityValidated, accountEligibility, sessionCreated, outcome,
+        stage: callbackStage,
+        refreshCookieIssued: cookies.some(value => value.startsWith(`${S.cookieName}=`)),
+        csrfCookieIssued: cookies.some(value => value.startsWith(`${S.csrfCookie}=`)),
+      });
+    };
     // Proxy JSON responses return a same-origin frontend path for the relay page
     // to validate. Direct browser callbacks still redirect to the absolute URL.
-    const redirectTo = (path) => proxyJson ? res.json({ redirect: path }) : res.redirect(`${config.frontendBaseUrl}${path}`);
+    const redirectTo = (path) => {
+      diagnoseCallback(path.startsWith("/login#mfa_challenge=") ? "mfa_challenge"
+        : path.includes("?error=") ? "error"
+        : path === "/auth/callback?google=success" ? "success" : "other");
+      return proxyJson ? res.json({ redirect: path }) : res.redirect(`${config.frontendBaseUrl}${path}`);
+    };
     let callbackStage = "validate_state";
     let operation = "none";
     const stateCookiePresent = Boolean(stateCookieName && req.cookies?.[stateCookieName]);
@@ -515,6 +534,7 @@ function createAuthRouter({ db, secret, auth, rateLimit, googleClient, enumerati
           if (code) fragment.set("code", code);
           if (oauthError) fragment.set("error", oauthError);
           relay.hash = fragment.toString();
+          diagnoseCallback("relay");
           return res.redirect(relay.toString());
         }
       } catch { /* Fall through to the normal invalid-state response. */ }
@@ -522,10 +542,6 @@ function createAuthRouter({ db, secret, auth, rateLimit, googleClient, enumerati
     const invalidState = !google || !state || !stateCookieMatches;
     if (oauthError) {
       if (invalidState) {
-        console.warn("Google OAuth callback state validation failed", {
-          googleConfigured: Boolean(google), statePresent: Boolean(state), codePresent: Boolean(code),
-          authorizationError: true, stateCookiePresent, stateCookieMatches,
-        });
         return redirectTo(`/auth/callback?error=invalid_state`);
       }
       try {
@@ -545,10 +561,6 @@ function createAuthRouter({ db, secret, auth, rateLimit, googleClient, enumerati
       }
     }
     if (invalidState || !code) {
-      console.warn("Google OAuth callback state validation failed", {
-        googleConfigured: Boolean(google), statePresent: Boolean(state), codePresent: Boolean(code),
-        stateCookiePresent, stateCookieMatches,
-      });
       return redirectTo(`/auth/callback?error=invalid_state`);
     }
     try {
@@ -573,6 +585,7 @@ function createAuthRouter({ db, secret, auth, rateLimit, googleClient, enumerati
       const ticket = await google.verifyIdToken({ idToken: tokens.id_token, audience: config.googleClientId });
       const p = ticket.getPayload();
       if (!p || p.nonce === undefined || S.hash(p.nonce) !== flow.nonce_hash || !p.email_verified || !p.sub || !p.email || String(p.email).length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(p.email))) return redirectTo(`/auth/callback?error=identity_verification_failed`);
+      googleIdentityValidated = true;
       if (flow.flow_kind === "reauth") {
         if (!hasFreshGoogleAuthTime(p.auth_time) || !Number.isSafeInteger(p.exp)) return redirectTo(`/account-security?error=reauth_stale`);
         const account = await get(db, "SELECT id,password_hash,google_sub,status FROM users WHERE id=?", [flow.user_id]);
@@ -621,10 +634,17 @@ function createAuthRouter({ db, secret, auth, rateLimit, googleClient, enumerati
         account = await get(db, "SELECT * FROM users WHERE id=?", [insert.lastID]);
         return { account };
       });
-      if (created.emailConflict) return redirectTo(`/auth/callback?error=link_from_account_settings`);
+      if (created.emailConflict) {
+        accountEligibility = "ineligible";
+        return redirectTo(`/auth/callback?error=link_from_account_settings`);
+      }
       const u = created.account;
-      callbackStage = "post_account";
-      if (u.status !== "active") return redirectTo(`/auth/callback?error=account_suspended`);
+      callbackStage = "account_eligibility";
+      if (u.status !== "active") {
+        accountEligibility = "ineligible";
+        return redirectTo(`/auth/callback?error=account_suspended`);
+      }
+      accountEligibility = "eligible";
       if (u.mfa_enabled) {
         callbackStage = "mfa_challenge";
         operation = "mfa.challenge.cleanup";
@@ -657,9 +677,10 @@ function createAuthRouter({ db, secret, auth, rateLimit, googleClient, enumerati
       callbackStage = "session_create";
       operation = "session.create";
       await S.makeSession(db, u, req, res, secret);
+      sessionCreated = true;
       return redirectTo(`/auth/callback?google=success`);
    } catch (error) {
-  console.error("Google OAuth callback failed", { stage: callbackStage, operation, name: error?.name, code: error?.code, status: error?.response?.status, stack: error?.stack });
+  if (diagnosticsEnabled) console.error("Google OAuth callback failed", { stage: callbackStage, operation });
   if (res.headersSent) return;
   return redirectTo(`/auth/callback?error=google_signin_failed`);
  }
