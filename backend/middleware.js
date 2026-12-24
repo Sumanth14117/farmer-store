@@ -1,5 +1,26 @@
 const jwt = require("jsonwebtoken");
 const { get, run } = require("./sqlite");
+// Session deadlines may be PostgreSQL UTC text or ISO timestamps. Validate
+// components before conversion because Date.parse normalizes invalid dates.
+function timestampMs(value) {
+  if (value instanceof Date) return value.getTime();
+  if (typeof value === "number") return Number.isFinite(new Date(value).getTime()) ? value : NaN;
+  if (typeof value !== "string") return NaN;
+  const match = /^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2}):(\d{2})(?:\.(\d{1,9}))?(?:Z|([+-])(\d{2})(?::?(\d{2}))?)?$/.exec(value.trim());
+  if (!match) return NaN;
+  const [, y, mo, d, h, mi, s, fraction = "", sign, oh = "00", om = "00"] = match;
+  const [year, month, day, hour, minute, second, offsetHour, offsetMinute] =
+    [y, mo, d, h, mi, s, oh, om].map(Number);
+  const leap = year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0);
+  const days = [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+  if (year < 1 || month < 1 || month > 12 || day < 1 || day > days[month - 1] ||
+      hour > 23 || minute > 59 || second > 59 || offsetHour > 23 || offsetMinute > 59) return NaN;
+  const date = new Date(0);
+  date.setUTCFullYear(year, month - 1, day);
+  date.setUTCHours(hour, minute, second, Number(fraction.padEnd(3, "0").slice(0, 3)));
+  const offset = (offsetHour * 60 + offsetMinute) * 60000;
+  return date.getTime() - (sign === "+" ? offset : sign === "-" ? -offset : 0);
+}
 function createAuthMiddleware(db, secret) {
   return async function authenticate(req,res,next) {
     const parts=(req.get("authorization")||"").trim().split(/\s+/);
@@ -9,7 +30,13 @@ function createAuthMiddleware(db, secret) {
       const id=Number(claims.sub); if(!Number.isSafeInteger(id)||id<=0||typeof claims.sid!=="string") throw new Error("bad claims");
       const now=new Date().toISOString();
       const user=await get(db,"SELECT u.id,u.name,u.email,u.is_admin,u.role,u.status,u.created_at,u.phone,u.profile_image_url,u.google_sub,u.password_hash,u.email_verified,u.mfa_enabled,s.id AS session_id,s.mfa_completed_at,s.idle_expires_at,s.absolute_expires_at FROM users u JOIN sessions s ON s.user_id=u.id WHERE u.id=? AND s.id=? AND s.revoked_at IS NULL AND s.expires_at>?",[id,claims.sid,now]);
-      if(user && ((user.idle_expires_at && user.idle_expires_at <= now) || (user.absolute_expires_at && user.absolute_expires_at <= now))) { await run(db,"UPDATE sessions SET revoked_at=COALESCE(revoked_at,?) WHERE id=?",[now,claims.sid]); return res.status(401).json({error:"Session expired"}); }
+      // PostgreSQL returns UTC text with a space where SQLite may store ISO
+      // text with a T. Compare instants, never their different representations.
+      const deadlines = user ? [user.idle_expires_at, user.absolute_expires_at]
+        .filter(value => value !== null && value !== undefined).map(timestampMs) : [];
+      // Reject corrupt metadata without permanently revoking the session.
+      if (deadlines.some(value => !Number.isFinite(value))) return res.status(401).json({error:"Invalid or expired session"});
+      if(user && deadlines.some(value => value <= Date.now())) { await run(db,"UPDATE sessions SET revoked_at=COALESCE(revoked_at,?) WHERE id=?",[now,claims.sid]); return res.status(401).json({error:"Session expired"}); }
       if(!user||user.status!=="active") return res.status(401).json({error:"Invalid or expired session"});
       req.user={...user,is_admin:user.role==="admin"};return next();
     } catch { return res.status(401).json({error:"Invalid or expired session"}); }
@@ -91,4 +118,4 @@ function createRateLimiter({ windowMs, max, globalMax, message = "Too many reque
   return limiter;
 }
 function safeErrorHandler(error,req,res,_next) { if(res.headersSent)return;if(error?.type==="entity.parse.failed"||error?.type==="entity.too.large")return res.status(error.type==="entity.too.large"?413:400).json({error:error.type==="entity.too.large"?"Request body is too large":"Malformed JSON request"});if(error?.message==="CORS origin denied")return res.status(403).json({error:"Origin not allowed"});return res.status(500).json({error:"Internal server error"}); }
-module.exports={createAuthMiddleware,requireAdmin,requireRoles,requireVerifiedEmail,requireVerifiedEmailStrict,createRateLimiter,safeErrorHandler};
+module.exports={createAuthMiddleware,timestampMs,requireAdmin,requireRoles,requireVerifiedEmail,requireVerifiedEmailStrict,createRateLimiter,safeErrorHandler};

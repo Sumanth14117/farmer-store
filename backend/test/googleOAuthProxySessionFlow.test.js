@@ -26,6 +26,7 @@ const database = require("../db");
 const { createApp } = require("../index");
 const { get, run } = require("../sqlite");
 const { wrapSqliteConnection } = require("../databaseHandle");
+const { parsePostgresTimestamp } = require("../databaseSerialization");
 const MFA = require("../mfaService");
 
 const FRONTEND_ORIGIN = "https://farmer-store.pages.dev";
@@ -39,6 +40,7 @@ let relayModel;
 let authOptions;
 let identityPayload;
 let lastTokenRequest;
+let postgresAuthTimestamps = false;
 
 const googleClient = {
   async generateCodeVerifierAsync() {
@@ -231,8 +233,21 @@ test.before(async () => {
   db = database.createDatabase(path.join(root, "oauth-proxy.sqlite"));
   await db.ready;
   const sqliteHandle = wrapSqliteConnection(db, { client: "sqlite" });
+  // Exercise the production PostgreSQL driver's timestamp representation while
+  // retaining the isolated local database and the real authentication routes.
+  const databaseHandle = {
+    ...sqliteHandle,
+    async get(sql, params) {
+      const row = await sqliteHandle.get(sql, params);
+      if (postgresAuthTimestamps && row && sql.includes("s.id AS session_id")) {
+        return { ...row, idle_expires_at: parsePostgresTimestamp(row.idle_expires_at),
+          absolute_expires_at: parsePostgresTimestamp(row.absolute_expires_at) };
+      }
+      return row;
+    },
+  };
   const app = createApp({
-    database: sqliteHandle,
+    database: databaseHandle,
     secret: process.env.JWT_SECRET,
     rateLimit: (_req, _res, next) => next(),
     googleClient,
@@ -337,6 +352,33 @@ test("proxy Google OAuth returns an accepted internal redirect, keeps refresh co
     headers: { "x-csrf-token": "invalid-csrf-proof" },
   });
   assert.equal(rejected.response.status, 403, "refresh fails closed without a matching CSRF proof");
+});
+
+test("Google session survives authenticated requests with PostgreSQL-formatted deadlines", async () => {
+  const jar = createCookieJar();
+  const flow = await startProxyFlow(jar);
+  const fragment = await googleRedirectToRelay(flow, "timestamp-regression-code");
+  setIdentity(flow, { sub: "timestamp-regression-sub", email: "timestamp-regression@example.test" });
+  assert.equal((await relayCallback(jar, fragment)).data.redirect, "/auth/callback?google=success");
+  const csrf = await proxyRequest(jar, "/api/auth/csrf");
+  assert.ok(csrf.data.csrfToken);
+  const refreshed = await proxyRequest(jar, "/api/auth/refresh", {
+    method: "POST", body: {}, headers: { "x-csrf-token": csrf.data.csrfToken },
+  });
+  assert.ok(refreshed.data.accessToken);
+  postgresAuthTimestamps = true;
+  try {
+    for (let i = 0; i < 2; i += 1) {
+      const me = await proxyRequest(jar, "/api/auth/me", {
+        headers: { authorization: `Bearer ${refreshed.data.accessToken}` },
+      });
+      assert.equal(me.response.status, 200);
+      assert.ok(me.data.user);
+      assert.ok((await proxyRequest(jar, "/api/auth/csrf")).data.csrfToken);
+    }
+  } finally {
+    postgresAuthTimestamps = false;
+  }
 });
 
 test("proxy Google OAuth rejects invalid and expired state with accepted internal error redirects and no session", async () => {
