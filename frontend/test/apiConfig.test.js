@@ -18,9 +18,13 @@ test("production never embeds the development localhost URL", () => {
   }
 });
 
-test("absolute production URLs are accepted and trailing slashes are trimmed", () => {
-  assert.equal(resolveApiBase("https://api.example.test/api/", true), "https://api.example.test/api");
-  assert.equal(resolveApiBase("http://127.0.0.1:4000/api", false), "http://127.0.0.1:4000/api");
+test("production ignores a cross-origin API base so auth cookies stay first-party", () => {
+  assert.equal(resolveApiBase("https://api.example.test/api/", true), "/api");
+  assert.equal(resolveApiBase("https://farmer-store-backend.onrender.com/api", true), "/api");
+});
+
+test("development accepts absolute API URLs and trims trailing slashes", () => {
+  assert.equal(resolveApiBase("http://127.0.0.1:4000/api/", false), "http://127.0.0.1:4000/api");
 });
 
 test("same-origin paths are accepted", () => {

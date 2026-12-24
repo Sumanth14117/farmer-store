@@ -55,8 +55,51 @@ test("pages proxy forwards method, query, body, cookies and set-cookie to the co
     assert.equal(received[0].headers.cookie, "session=one");
     assert.equal(received[0].headers.authorization, "Bearer token");
     const cookies = response.headers.getSetCookie();
-    assert.equal(cookies.length, 2);
+    assert.equal(cookies.length, 2, "both Set-Cookie headers are preserved independently");
     assert.ok(cookies.some((value) => value.startsWith("refresh=abc")));
+    assert.ok(cookies.some((value) => value.startsWith("csrf=xyz")), "the second Set-Cookie header is preserved");
+  } finally {
+    await new Promise((resolve) => backend.close(resolve));
+  }
+});
+
+test("pages proxy forwards the Google relay POST JSON body, state cookie, and multiple Set-Cookie headers", async () => {
+  const received = [];
+  const backend = await listen((req, res) => {
+    const chunks = [];
+    req.on("data", (chunk) => chunks.push(chunk));
+    req.on("end", () => {
+      received.push({ method: req.method, url: req.url, headers: req.headers, body: Buffer.concat(chunks).toString() });
+      res.writeHead(200, {
+        "content-type": "application/json",
+        "set-cookie": [
+          "fs_refresh=opaque-value; Path=/api; HttpOnly; Secure; SameSite=None",
+          "fs_oauth_state_p.abc=; Path=/api/auth/google; Max-Age=0; Secure; SameSite=Lax",
+        ],
+      });
+      res.end(JSON.stringify({ redirect: "/auth/callback?google=success" }));
+    });
+  });
+  try {
+    const origin = `http://127.0.0.1:${backend.address().port}`;
+    const payload = JSON.stringify({ state: "p.abc", code: "relay-code-1" });
+    const request = new Request("https://store.pages.dev/api/auth/google/callback", {
+      method: "POST",
+      headers: { "content-type": "application/json", cookie: "fs_oauth_state_p.abc=p.abc" },
+      body: payload,
+    });
+    const response = await onRequest({ request, env: { BACKEND_ORIGIN: origin } });
+    assert.equal(response.status, 200);
+    assert.deepEqual(await response.json(), { redirect: "/auth/callback?google=success" });
+    assert.equal(received.length, 1);
+    assert.equal(received[0].method, "POST");
+    assert.equal(received[0].url, "/api/auth/google/callback", "the relay callback has no OAuth query string");
+    assert.equal(received[0].body, payload, "the JSON body is forwarded unchanged");
+    assert.equal(received[0].headers.cookie, "fs_oauth_state_p.abc=p.abc", "the state cookie is forwarded");
+    const cookies = response.headers.getSetCookie();
+    assert.equal(cookies.length, 2, "both session and state-clear Set-Cookie headers survive");
+    assert.ok(cookies.some((value) => value.startsWith("fs_refresh=opaque-value")));
+    assert.ok(cookies.some((value) => value.startsWith("fs_oauth_state_p.abc=;")));
   } finally {
     await new Promise((resolve) => backend.close(resolve));
   }

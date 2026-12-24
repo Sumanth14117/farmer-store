@@ -224,6 +224,44 @@ jobs.
 6. Update Render variables `FRONTEND_BASE_URL` and `CORS_ALLOWED_ORIGINS` to
    the final Pages origin and redeploy if the origin changed.
 
+## 6.1 Mandatory Google OAuth proxy deployment order
+
+**Deploy the Render backend before the Cloudflare Pages frontend.** This order is
+mandatory for the Google OAuth proxy fix, not a preference.
+
+Why backend-first is mandatory:
+
+- The new frontend starts production Google login with
+  `POST /auth/google/start` and `{"oauth_proxy": true}`, then expects the backend
+  to redirect to `/auth/google-relay#state=...&code=...` (fragment, never query).
+- The new relay page removes the fragment, then sends a `POST` JSON request to
+  the same-origin `/api/auth/google/callback` route. The old backend has no POST
+  callback route and expects the old query-string GET relay.
+- If the frontend is deployed first, marked proxy logins break until the backend
+  deploy completes. If the backend is deployed first, the old frontend and direct
+  non-proxy Google OAuth remain compatible while the new relay is verified.
+
+Procedure (run after the reviewed changes are approved):
+
+1. **Run local checks before publishing.** From the repository root:
+   - Backend OAuth and MFA tests (`node --test test/googleOAuthFlowRegression.test.js test/m35-google-mfa.test.js` in `backend`), plus the backend lint (`npm run lint` in `backend`).
+   - Relevant frontend tests, including Pages Function proxy, service worker, and relay tests (`node --test test/apiConfig.test.js test/googleRelayModel.test.js test/googleRelay.test.js test/googleOAuthCallback.test.js test/pagesFunction.test.js test/serviceWorkerHarness.test.js` in `frontend`), plus frontend lint (`npm run lint` in `frontend`).
+   - Production frontend build (`npm run build` in `frontend`) and `git diff --check`.
+   - Do not continue if a check introduced by this change fails. Record any confirmed pre-existing failures separately.
+2. **Commit and push the reviewed changes** to the deployment branch. Do not include secrets, real OAuth codes, or cookie values in commits, logs, or documentation.
+3. **Deploy the backend on Render first.** Trigger a Render deploy from the pushed commit and wait for configuration validation and the service to listen. Do not start the Cloudflare Pages production deploy yet.
+4. **Verify the backend before the frontend.** On the Render origin, confirm `GET /health` returns `200` JSON. Then confirm the new relay callback is reachable through the existing Pages `/api` proxy: send a safe `POST` with `Content-Type: application/json` and an empty JSON body `{}` to `/api/auth/google/callback`. It must return `200` JSON with a safe internal `redirect` ending in `/auth/callback?error=invalid_state` (a missing state cookie is rejected). This proves the POST relay route exists and the proxy forwards it without using any real authorization code or state. Also confirm the existing GET callback still responds normally for direct non-proxy OAuth.
+5. **Only after step 4 passes, deploy the frontend on Cloudflare Pages** from the same reviewed commit. Confirm `BACKEND_ORIGIN` points to the Render origin and that the deploy includes the updated service worker (`sw.js`), relay page, and Pages Function proxy.
+6. **Verify Google sign-in with a non-MFA account.** Sign in through Google on the Pages origin. In browser developer tools, confirm the relay navigation is `/auth/google-relay#state=...&code=...` with an empty query string, the fragment disappears from the address bar before the network request, and the callback is a same-origin `POST /api/auth/google/callback` with a JSON body and no code or state in the URL. Confirm the session reaches the application.
+7. **Verify Google sign-in with an MFA-enrolled account.** Complete Google sign-in and confirm the browser lands on `/login#mfa_challenge=...`. Before entering the authenticator code, confirm no authenticated session exists: no application refresh cookie beyond the MFA binding cookie, refresh returns no access token, the navbar does not show account controls, and protected routes remain inaccessible. Complete TOTP or recovery verification and confirm the session is created only after MFA succeeds.
+8. **Verify session and account controls.** After each successful sign-in, reload the page and confirm the session persists. Confirm the navbar shows the account controls (profile/account menu and sign-out). Sign out and confirm the session is cleared, refresh no longer restores a session, and protected routes redirect to sign-in.
+9. **Check cache storage and history.** Confirm the browser Cache Storage contains no `/auth/*` navigation entries and no URL with OAuth query parameters. Confirm browser history does not retain the relay fragment after the page has loaded.
+10. **Rollback considerations if the frontend deployment fails.**
+    - If the Pages deploy fails before production switches, leave the new backend deployed. It remains compatible with direct (non-proxy) Google OAuth and is ready for a corrected frontend deploy.
+    - If the new frontend is live and broken, roll back Cloudflare Pages to the previous successful production deployment. Keep the new Render backend deployed; it still supports direct GET callbacks and is required when the corrected frontend is redeployed.
+    - Do not roll back the Render backend while the new frontend is live: that frontend requires the fragment relay and POST callback. If a backend rollback is unavoidable, roll back the frontend first (or simultaneously).
+    - This OAuth relay change makes no database migration. Do not drop or rewrite production data during rollback.
+
 ## 7. Post-deploy smoke tests
 
 Run the non-destructive smoke script from the repository:

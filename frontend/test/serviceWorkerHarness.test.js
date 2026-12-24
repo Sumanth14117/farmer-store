@@ -139,7 +139,7 @@ test("private farmer product routes never enter the public cache", async () => {
   await harness.fetch(request("/api/products/mine"));
   await harness.fetch(request("/api/products/mine/12"));
   await harness.fetch(request("/api/products/mine", { authorization: "Bearer token" }));
-  const publicCache = harness.stores.get("farmer-store-public-api-v1");
+  const publicCache = harness.stores.get("farmer-store-public-api-v2");
   assert.equal(publicCache?.size || 0, 0, "no private farmer response was cached");
 });
 
@@ -151,8 +151,8 @@ test("API image URLs and no-store responses are not cached", async () => {
   await harness.install();
   await harness.fetch(request("/api/product-images/abc.webp"));
   await harness.fetch(request("/api/products/2"));
-  const assetCache = harness.stores.get("farmer-store-assets-v1");
-  const apiCache = harness.stores.get("farmer-store-public-api-v1");
+  const assetCache = harness.stores.get("farmer-store-assets-v2");
+  const apiCache = harness.stores.get("farmer-store-public-api-v2");
   assert.equal(assetCache?.has(`${ORIGIN}/api/product-images/abc.webp`) || false, false, "API image not in asset cache");
   assert.equal(apiCache?.has(`${ORIGIN}/api/products/2`) || false, false, "no-store API response not cached");
 });
@@ -214,10 +214,54 @@ test("a failed uncached asset fetch returns a valid error Response, never null",
 test("a failed navigation with no cached shell returns a valid error Response", async () => {
   const harness = buildHarness(async () => { throw new Error("connection refused"); });
   await harness.install();
-  harness.stores.delete("farmer-store-shell-v1");
-  const response = await harness.fetch(request("/auth/callback?google=success", { mode: "navigate" }));
+  harness.stores.delete("farmer-store-shell-v2");
+  const response = await harness.fetch(request("/store", { mode: "navigate" }));
   assert.ok(response instanceof Response);
   assert.equal(response.type, "error");
+});
+
+test("authentication navigation routes bypass the worker and never enter Cache Storage", async () => {
+  let fetched = 0;
+  const harness = buildHarness(async () => {
+    fetched += 1;
+    return new Response("auth page", { headers: { "Cache-Control": "public, max-age=0, must-revalidate" } });
+  });
+  await harness.install();
+  const paths = ["/auth/google-relay", "/auth/callback", "/auth/google/start", "/login", "/signup", "/verify-email", "/forgot-password", "/reset-password", "/account-security"];
+  for (const path of paths) {
+    const response = await harness.fetch(request(path, { mode: "navigate" }));
+    assert.equal(response, null, `${path} must bypass the service worker`);
+    for (const [name, store] of harness.stores) {
+      assert.equal(store.has(`${ORIGIN}${path}`), false, `${path} must not enter ${name}`);
+      assert.equal(store.has(path), false, `${path} must not enter ${name}`);
+    }
+  }
+  assert.equal(fetched, 0, "the worker must not fetch or cache authentication navigations");
+});
+
+test("URLs with OAuth-sensitive query parameters bypass the worker and never enter Cache Storage", async () => {
+  let fetched = 0;
+  const harness = buildHarness(async () => {
+    fetched += 1;
+    return new Response("sensitive", { headers: { "Cache-Control": "public, max-age=3600" } });
+  });
+  await harness.install();
+  const cases = [
+    ["/store?code=test-code&state=test-state", "navigate"],
+    ["/auth/google-relay?code=test-code&state=test-state", "navigate"],
+    ["/assets/index-abc.js?code=test-code", "cors"],
+    ["/api/products?state=test-state", "cors"],
+    ["/?error=access_denied", "navigate"],
+  ];
+  for (const [path, mode] of cases) {
+    const response = await harness.fetch(request(path, { mode }));
+    assert.equal(response, null, `${path} must bypass the service worker`);
+    for (const [name, store] of harness.stores) {
+      assert.equal(store.has(`${ORIGIN}${path}`), false, `${path} must not enter ${name}`);
+      for (const key of store.keys()) assert.equal(/[?&](code|state|error)=/.test(key), false, `${name} must not contain OAuth query data: ${key}`);
+    }
+  }
+  assert.equal(fetched, 0, "the worker must not fetch or cache OAuth-sensitive URLs");
 });
 
 test("development server resources are never intercepted or cached", async () => {
@@ -232,5 +276,5 @@ test("development server resources are never intercepted or cached", async () =>
     assert.equal(response, null, `${path} must bypass the service worker`);
   }
   assert.equal(fetched, 0, "the worker must not fetch or cache development resources");
-  assert.equal(harness.stores.get("farmer-store-assets-v1")?.size || 0, 0);
+  assert.equal(harness.stores.get("farmer-store-assets-v2")?.size || 0, 0);
 });

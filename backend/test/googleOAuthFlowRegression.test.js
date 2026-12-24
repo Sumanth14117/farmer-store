@@ -33,6 +33,7 @@ let server;
 let base;
 let tokenMode = "valid";
 let identityFor = () => ({});
+let lastTokenRequest = null;
 const optionsByState = new Map();
 const capturedSql = [];
 
@@ -42,7 +43,8 @@ const googleClient = {
     optionsByState.set(options.state, options);
     return `https://accounts.google.test/oauth?state=${encodeURIComponent(options.state)}`;
   },
-  async getToken() {
+  async getToken(options) {
+    lastTokenRequest = options;
     if (tokenMode === "invalid") throw new Error("invalid_grant");
     return { tokens: { id_token: "mock-id-token" } };
   },
@@ -267,6 +269,64 @@ test("successful authentication establishes a backend-confirmed session", async 
   assert.ok(refreshed.data.accessToken);
   assert.equal(refreshed.data.user.email, "success@example.test");
   assert.equal(flow.cookies.headers.fs_refresh.includes("HttpOnly"), true);
+});
+
+test("proxy-started Google login relays through the frontend route and returns JSON only through the proxied callback", async () => {
+  const cookies = cookieJar();
+  const started = await request("/auth/google/start", { method: "POST", body: { oauth_proxy: true }, cookies });
+  assert.equal(started.response.status, 200);
+  const state = new URL(started.data.url).searchParams.get("state");
+  assert.match(state, /^p\./);
+  assert.equal(cookies.values[oauthStateCookieName(state)], state, "the proxy start sets the frontend state cookie");
+  const options = optionsByState.get(state);
+  const flow = { cookies, state, nonce: options.nonce, cookieName: oauthStateCookieName(state) };
+  identityFor = () => identityForFlow(flow, { sub: "oauth-proxy-sub", email: "oauth-proxy@example.test" });
+
+  const first = await request(`/auth/google/callback?state=${encodeURIComponent(state)}&code=mock-code`);
+  assert.equal(first.response.status, 302);
+  const relay = new URL(first.response.headers.get("location"));
+  assert.equal(relay.pathname, "/auth/google-relay");
+  assert.equal(relay.search, "", "the relay URL must not put code or state in the query string");
+  assert.equal(relay.searchParams.get("state"), null);
+  assert.equal(relay.searchParams.get("code"), null);
+  const fragment = new URLSearchParams(relay.hash.replace(/^#/, ""));
+  assert.equal(fragment.get("state"), state);
+  assert.equal(fragment.get("code"), "mock-code");
+
+  const withoutCookie = await request("/auth/google/callback", { method: "POST", body: { state, code: "mock-code" } });
+  assert.equal(withoutCookie.response.status, 200);
+  assert.match(withoutCookie.data.redirect, /\/auth\/callback\?error=invalid_state$/);
+
+  assert.equal(cookies.values.fs_refresh, undefined, "no session exists before the callback is validated");
+  lastTokenRequest = null;
+  const proxied = await request("/auth/google/callback", { method: "POST", body: { state, code: "mock-code" }, cookies });
+  assert.equal(proxied.response.status, 200);
+  assert.match(proxied.data.redirect, /\/auth\/callback\?google=success$/);
+  assert.equal(lastTokenRequest?.code, "mock-code");
+  assert.equal(lastTokenRequest?.codeVerifier, "verifier-for-tests", "the POST relay still uses the stored PKCE verifier");
+  assert.match(lastTokenRequest?.redirect_uri, /\/api\/auth\/google\/callback$/);
+  assert.ok(cookies.values.fs_refresh, "the proxied callback issues the refresh cookie");
+  assert.ok(cookies.values.fs_csrf, "the proxied callback issues the CSRF cookie");
+  const sessions = await get(db, "SELECT COUNT(*) AS n FROM sessions s JOIN users u ON u.id=s.user_id WHERE u.google_sub=?", ["oauth-proxy-sub"]);
+  assert.equal(sessions.n, 1, "the relay creates one session, not a duplicate");
+
+  const replay = await request("/auth/google/callback", { method: "POST", body: { state, code: "mock-code" } });
+  assert.equal(replay.response.status, 200);
+  assert.match(replay.data.redirect, /\/auth\/callback\?error=invalid_state$/);
+  const sessionsAfterReplay = await get(db, "SELECT COUNT(*) AS n FROM sessions s JOIN users u ON u.id=s.user_id WHERE u.google_sub=?", ["oauth-proxy-sub"]);
+  assert.equal(sessionsAfterReplay.n, 1, "a replayed POST relay creates no second session");
+});
+
+test("proxy-started POST relay rejects an expired flow without creating a session", async () => {
+  const cookies = cookieJar();
+  const started = await request("/auth/google/start", { method: "POST", body: { oauth_proxy: true }, cookies });
+  assert.equal(started.response.status, 200);
+  const state = new URL(started.data.url).searchParams.get("state");
+  await run(db, "UPDATE oauth_flows SET expires_at=? WHERE state_hash=?", [new Date(Date.now() - 1000).toISOString(), hash(state)]);
+  const expired = await request("/auth/google/callback", { method: "POST", body: { state, code: "mock-code" }, cookies });
+  assert.equal(expired.response.status, 200);
+  assert.match(expired.data.redirect, /\/auth\/callback\?error=expired_flow$/);
+  assert.equal(cookies.values.fs_refresh, undefined, "an expired POST relay creates no session");
 });
 
 test("Google OAuth email verification SQL uses PostgreSQL-compatible Boolean values", async () => {

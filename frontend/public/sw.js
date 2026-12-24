@@ -6,13 +6,14 @@
  * - Static same-origin assets: stale-while-revalidate.
  * - Public catalogue reads: network first, then a cached copy for offline use.
  * - Private, authenticated and no-store responses are never cached.
+ * - Authentication routes and OAuth-sensitive query URLs always bypass the worker.
  *
  * A new worker waits until the page sends SKIP_WAITING, so users are not moved
  * to a partially updated application in the middle of an action.
  */
 importScripts("/pushTargets.js");
 
-const VERSION = "v1";
+const VERSION = "v2";
 const SHELL_CACHE = `farmer-store-shell-${VERSION}`;
 const ASSET_CACHE = `farmer-store-assets-${VERSION}`;
 const PUBLIC_API_CACHE = `farmer-store-public-api-${VERSION}`;
@@ -26,6 +27,34 @@ const SHELL_ASSETS = ["/", "/index.html", "/manifest.webmanifest", "/theme-boots
 
 function isSameOrigin(url) {
   return url.origin === self.location.origin;
+}
+
+const AUTH_PATHS = new Set([
+  "/login",
+  "/signup",
+  "/verify-email",
+  "/forgot-password",
+  "/reset-password",
+  "/account-security",
+]);
+const OAUTH_SENSITIVE_QUERY_KEYS = [
+  "code", "state", "error", "mfa_challenge", "google-reauth", "oauth_via_proxy",
+  "id_token", "access_token", "refresh_token", "challenge", "challengeToken",
+];
+
+function isAuthenticationPath(pathname) {
+  if (typeof pathname !== "string") return false;
+  if (pathname === "/auth" || pathname.startsWith("/auth/")) return true;
+  return AUTH_PATHS.has(pathname);
+}
+
+function hasOAuthSensitiveQuery(url) {
+  if (!url || !url.searchParams) return false;
+  return OAUTH_SENSITIVE_QUERY_KEYS.some((key) => url.searchParams.has(key));
+}
+
+function isAuthenticationUrl(url) {
+  return isAuthenticationPath(url.pathname) || hasOAuthSensitiveQuery(url);
 }
 
 // Exact public API surface. /api/products/mine and /api/products/mine/<id>
@@ -148,6 +177,8 @@ self.addEventListener("notificationclick", (event) => {
 });
 
 async function networkFirst(request, cacheName, fallbackToShell) {
+  const url = new URL(request.url);
+  if (isAuthenticationUrl(url)) return fetch(request);
   const cache = await caches.open(cacheName);
   try {
     const response = await fetch(request);
@@ -173,6 +204,8 @@ async function networkFirst(request, cacheName, fallbackToShell) {
 }
 
 async function staleWhileRevalidate(request, cacheName) {
+  const url = new URL(request.url);
+  if (isAuthenticationUrl(url)) return fetch(request);
   const cache = await caches.open(cacheName);
   const cached = await cache.match(request);
   const network = fetch(request)
@@ -191,6 +224,9 @@ self.addEventListener("fetch", (event) => {
   const { request } = event;
   if (request.method !== "GET") return;
   const url = new URL(request.url);
+  // Authentication routes and OAuth-sensitive URLs must never be intercepted,
+  // cached, or served from the application shell.
+  if (isAuthenticationUrl(url)) return;
   const credentialed = hasCredentials(request);
 
   if (request.mode === "navigate") {

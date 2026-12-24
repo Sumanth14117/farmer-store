@@ -244,6 +244,37 @@ test("TOTP and recovery verification create MFA-completed sessions; replay and r
   assert.equal(freshSignupToken.mfaRequired, true, "password login is still MFA-gated");
 });
 
+test("proxy-started Google MFA login keeps the binding cookie and still requires the authenticator step", async () => {
+  const account = await createMfaAdmin("m35-proxy-mfa@example.test", "m35-proxy-mfa-sub");
+  const cookies = cookieJar();
+  const started = await request("/auth/google/start", { method: "POST", body: { oauth_proxy: true }, cookies });
+  assert.equal(started.response.status, 200);
+  assert.match(authOptions.state, /^p\./);
+  currentSub = account.sub;
+  currentEmail = account.email;
+  const first = await request(`/auth/google/callback?state=${encodeURIComponent(authOptions.state)}&code=proxy-mfa-code`, { redirect: "manual" });
+  const relay = new URL(first.response.headers.get("location"));
+  assert.equal(relay.pathname, "/auth/google-relay");
+  assert.equal(relay.search, "", "the relay URL must not put code or state in the query string");
+  const fragment = new URLSearchParams(relay.hash.replace(/^#/, ""));
+  assert.equal(fragment.get("state"), authOptions.state);
+  assert.equal(fragment.get("code"), "proxy-mfa-code");
+  assert.equal(cookies.values.fs_refresh, undefined, "no session exists before the callback");
+  const proxied = await request("/auth/google/callback", { method: "POST", body: { state: authOptions.state, code: "proxy-mfa-code" }, cookies, redirect: "manual" });
+  assert.equal(proxied.response.status, 200);
+  assert.match(proxied.data.redirect, /\/login#mfa_challenge=/);
+  assert.equal(cookies.values.fs_refresh, undefined, "no session cookie may be issued before MFA");
+  assert.ok(cookies.values.fs_mfa_binding, "the proxied callback sets the MFA browser binding cookie");
+  const verified = await request("/auth/mfa/verify-login", {
+    method: "POST",
+    cookies,
+    body: { challengeToken: challengeFrom(proxied.data.redirect), code: futureCode(account.secret) },
+  });
+  assert.equal(verified.response.status, 200);
+  assert.ok(verified.data.accessToken);
+  assert.ok(cookies.values.fs_refresh, "MFA verification through the proxy establishes the session");
+});
+
 test("invalid, expired, replayed, cross-account, cross-browser, and concurrent challenges fail closed", async () => {
   const account = await createMfaAdmin("m35-admin-races@example.test", "m35-admin-races-sub");
   const other = await createMfaAdmin("m35-other-admin@example.test", "m35-other-admin-sub");

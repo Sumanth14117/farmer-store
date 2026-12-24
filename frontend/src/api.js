@@ -294,8 +294,19 @@ export const getGoogleStatus = () => apiRequest("/auth/google/status", {
   timeoutMs: 8000
 });
 export const startGoogleLogin = async () => {
-  // Start through a top-level backend navigation so the OAuth state cookie is
-  // stored as a first-party cookie before the browser visits Google.
+  // With the same-origin /api proxy, start through a POST fetch so the state
+  // cookie is stored on the frontend origin and the service worker does not
+  // intercept the redirect. Local development keeps the top-level backend GET.
+  if (API_BASE.startsWith("/")) {
+    const result = await apiRequest("/auth/google/start", {
+      method: "POST",
+      body: json({ oauth_proxy: true }),
+      auth: false
+    });
+    if (!result?.url) throw new ApiError("Google sign-in is unavailable", 0, {});
+    window.location.assign(result.url);
+    return;
+  }
   window.location.assign(`${API_BASE}/auth/google/start`);
 };
 export const startGoogleLink = async () => {

@@ -13,7 +13,7 @@ export function resolveApiBase(configured, isProduction) {
   }
   if (raw.startsWith("/")) {
     if (raw.length < 2) throw new Error('VITE_API_BASE_URL must be an absolute path such as "/api" or an absolute http(s) URL.');
-    return raw.replace(/\/+$/, "");
+    return isProduction ? "/api" : raw.replace(/\/+$/, "");
   }
   let parsed;
   try {
@@ -24,5 +24,8 @@ export function resolveApiBase(configured, isProduction) {
   if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
     throw new Error(`VITE_API_BASE_URL must use http or https: ${raw}`);
   }
+  // Production auth cookies must stay first-party. The Pages Function proxy
+  // serves /api on the frontend origin, so do not ship a cross-origin API base.
+  if (isProduction) return "/api";
   return raw.replace(/\/+$/, "");
 }
