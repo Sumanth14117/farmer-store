@@ -16,13 +16,20 @@ export default function AuthCallback() {
   const [message, setMessage] = useState(initial);
   const [failed, setFailed] = useState(Boolean(error));
   const navigate = useNavigate();
-  const { login } = useAuth();
+  const auth = useAuth();
+  const login = auth?.login;
+  const setUser = auth?.setUser;
+  const setUnverified = auth?.setUnverified;
+  const clearAuthState = () => {
+    if (typeof setUser === "function") setUser(null);
+    if (typeof setUnverified === "function") setUnverified(false);
+  };
 
   useEffect(() => {
     let active = true;
     // An error callback shows its message immediately and never restores a session.
     // Clear any stale post-login destination so it cannot affect a later sign-in.
-    if (error) { forgetReturnTo(); return; }
+    if (error) { forgetReturnTo(); clearAuthState(); return; }
     if (linked) {
       const timer = setTimeout(() => navigate("/profile", { replace: true }), 1000);
       return () => clearTimeout(timer);
@@ -37,6 +44,7 @@ export default function AuthCallback() {
         navigate(returnTo, { replace: true });
       } else {
         forgetReturnTo();
+        clearAuthState();
         setFailed(true);
         setMessage(data?.unavailable
           ? "The sign-in service could not be reached. Please try again."
@@ -45,11 +53,12 @@ export default function AuthCallback() {
     }).catch(() => {
       if (!active) return;
       forgetReturnTo();
+      clearAuthState();
       setFailed(true);
       setMessage("Google sign-in could not be completed. Please try again.");
     });
     return () => { active = false; };
-  }, [error, linked, navigate, login, returnTo]);
+  }, [error, linked, navigate, login, returnTo, setUser, setUnverified]);
 
   const shownMessage = error ? authCallbackErrorMessage(error) : message;
   const shownFailed = Boolean(error) || failed;

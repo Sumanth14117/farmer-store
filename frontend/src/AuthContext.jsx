@@ -8,11 +8,12 @@ import { allowSessionRecovery, resetTabSession } from "./sessionReset";
 import { endSession, revalidateSession, restoreSession } from "./sessionRestore";
 import { AuthContext } from "./authContext";
 
-// The relay page only finishes Google OAuth. It must not restore or refresh an
-// older session while the callback creates the new one.
-function isGoogleRelayRoute() {
+// OAuth completion pages establish their own session. AuthProvider must not
+// restore or refresh an older session while that flow is in progress.
+function isOAuthCompletionRoute() {
   try {
-    return typeof window !== "undefined" && window.location?.pathname === "/auth/google-relay";
+    const path = typeof window !== "undefined" ? window.location?.pathname : "";
+    return path === "/auth/google-relay" || path === "/auth/callback";
   } catch {
     return false;
   }
@@ -31,7 +32,7 @@ export function AuthProvider({
 }) {
   const [user, setUser] = useState(null),
     [unverified, setUnverified] = useState(false),
-    [loading, setLoading] = useState(() => !isGoogleRelayRoute());
+    [loading, setLoading] = useState(() => !isOAuthCompletionRoute());
   const guardRef = useRef(null);
   if (!guardRef.current) guardRef.current = createAuthGuard();
   // Number of restores in flight. Focus revalidation waits while a restore runs.
@@ -54,7 +55,7 @@ export function AuthProvider({
       setLoading(false);
     };
     const restore = () => {
-      if (isGoogleRelayRoute()) return Promise.resolve();
+      if (isOAuthCompletionRoute()) return Promise.resolve();
       const ticket = sequence.begin();
       restoring.current += 1;
       return restoreSession().then(result => {
@@ -68,7 +69,7 @@ export function AuthProvider({
     };
     // Re-check the session without racing the initial restore.
     const revalidate = () => {
-      if (isGoogleRelayRoute() || restoring.current > 0) return;
+      if (isOAuthCompletionRoute() || restoring.current > 0) return;
       const ticket = sequence.begin();
       revalidateSession().then(result => {
         if (sequence.isCurrent(ticket)) apply(result);
@@ -154,7 +155,8 @@ export function AuthProvider({
     unverified,
     login,
     logout,
-    setUser
+    setUser,
+    setUnverified
   }), [user, loading, unverified, login, logout]);
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
 }
