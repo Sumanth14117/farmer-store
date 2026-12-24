@@ -8,6 +8,7 @@ on:
       - master
       - main
       - feature/farmer-store-m4-product-management
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -119,7 +120,7 @@ jobs:
     runs-on: ubuntu-latest
     services:
       postgres:
-        image: postgres:16
+        image: postgres:18
         env:
           POSTGRES_USER: postgres
           POSTGRES_PASSWORD: ci_disposable_postgres_password
