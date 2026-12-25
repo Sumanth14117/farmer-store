@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import {
+  clearAccessToken,
   getProfile,
   resendVerification,
   startGoogleLink,
@@ -60,6 +61,8 @@ export default function Profile() {
   const [googleBusy, setGoogleBusy] = useState(false);
   const [googleError, setGoogleError] = useState("");
   const [googleMessage, setGoogleMessage] = useState("");
+  const [googleLinkPassword, setGoogleLinkPassword] = useState("");
+  const [showGoogleLinkForm, setShowGoogleLinkForm] = useState(false);
   const [verificationBusy, setVerificationBusy] = useState(false);
   const [verificationError, setVerificationError] = useState("");
   const [verificationMessage, setVerificationMessage] = useState("");
@@ -187,10 +190,9 @@ export default function Profile() {
     if (profile?.google_linked) {
       try {
         await unlinkGoogle();
-        const data = await getProfile();
-        setUser(data.user);
-        setProfile(data.user);
-        setGoogleMessage("Google account unlinked.");
+        clearAccessToken();
+        setUser(null);
+        window.location.assign("/login");
       } catch (error) {
         setGoogleError(error.message || "Unable to unlink Google account.");
       } finally {
@@ -199,7 +201,8 @@ export default function Profile() {
       return;
     }
     try {
-      await startGoogleLink();
+      await startGoogleLink(googleLinkPassword);
+      setGoogleLinkPassword("");
     } catch (error) {
       setGoogleError(error.message || "Google account linking could not start.");
     } finally {
@@ -411,15 +414,24 @@ export default function Profile() {
               <p className="account-muted">
                 {profile.google_linked
                   ? "Google is linked to this account. You can use it to sign in."
-                  : "Link your Google account to sign in with one click."}
+                  : "Verify your current password before linking Google. Linking signs out existing sessions."}
               </p>
               {googleError && <p className="account-error" role="alert">{googleError}</p>}
               {googleMessage && <p className="account-status is-success" role="status">{googleMessage}</p>}
-              <div className="account-actions">
-                <button type="button" className="secondary-button" disabled={googleBusy} onClick={toggleGoogle}>
+              {showGoogleLinkForm && !profile.google_linked ? (
+                <form onSubmit={(event) => { event.preventDefault(); void toggleGoogle(); }}>
+                  <AuthPasswordField label="Current password" autoComplete="current-password" value={googleLinkPassword}
+                    onChange={(event) => setGoogleLinkPassword(event.target.value)} />
+                  <div className="account-actions">
+                    <button type="submit" className="secondary-button" disabled={googleBusy || !googleLinkPassword}>Continue to Google</button>
+                    <button type="button" className="secondary-button" onClick={() => { setShowGoogleLinkForm(false); setGoogleLinkPassword(""); }}>Cancel</button>
+                  </div>
+                </form>
+              ) : <div className="account-actions">
+                <button type="button" className="secondary-button" disabled={googleBusy} onClick={() => profile.google_linked ? void toggleGoogle() : setShowGoogleLinkForm(true)}>
                   {googleBusy ? (profile.google_linked ? "Unlinking…" : "Opening Google…") : profile.google_linked ? "Unlink Google" : "Link Google"}
                 </button>
-              </div>
+              </div>}
             </section>
 
             <section className="account-card" aria-labelledby="profile-security-heading">

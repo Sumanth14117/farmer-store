@@ -322,29 +322,33 @@ export const startGoogleLogin = async () => {
   }
   window.location.assign(`${API_BASE}/auth/google/start`);
 };
-export const startGoogleLink = async () => {
+export const startGoogleLink = async (currentPassword) => {
+  await ensureSecurityCsrf();
   const d = await apiRequest("/auth/google/link/start", {
     method: "POST",
-    body: "{}"
+    body: json({ currentPassword, oauth_proxy: true })
   });
   window.location.assign(d.url);
 };
-export const startGoogleReauth = async () => {
-  const d = await apiRequest("/auth/google/reauth/start", { method: "POST", body: "{}" });
+export const startGoogleReauth = async (operation = "set_password") => {
+  await ensureSecurityCsrf();
+  const d = await apiRequest("/auth/google/reauth/start", { method: "POST", body: json({ operation, oauth_proxy: true }) });
   window.location.assign(d.url);
 };
-export const unlinkGoogle = () => apiRequest("/auth/google/link", {
-  method: "DELETE"
-});
+export const unlinkGoogle = async () => {
+  await ensureSecurityCsrf();
+  return apiRequest("/auth/google/link", { method: "DELETE" });
+};
 export const getProfile = () => apiRequest("/profile");
 export const updateProfile = b => apiRequest("/profile", {
   method: "PATCH",
   body: json(b)
 });
-export const updatePassword = b => apiRequest("/auth/password", {
-  method: "POST",
-  body: json(b)
-});
+export const updatePassword = async b => {
+  const result = await apiRequest("/auth/password", { method: "POST", body: json(b) });
+  if (result.accessToken) setAccessToken(result.accessToken);
+  return result;
+};
 export const getAdminUsers = (limit = 25, offset = 0) => apiRequest(`/admin/users?limit=${limit}&offset=${offset}`);
 const adminAnalyticsQuery = params => { const query = new URLSearchParams(Object.entries(params || {}).filter(([, value]) => value !== undefined && value !== "")); return query.size ? `?${query}` : ""; };
 export const getAdminAnalytics = params => apiRequest(`/admin/analytics/summary${adminAnalyticsQuery(params)}`);
@@ -523,9 +527,26 @@ export const getVerificationStatus = () => apiRequest("/auth/verification-status
 export const resendVerification = () => apiRequest("/auth/resend-verification", { method: "POST", body: "{}" });
 export const requestEmailChange = (body) => apiRequest("/auth/email-change", { method: "POST", body: json(body) });
 export const getSecurityEvents = () => apiRequest("/auth/security-events");
-export const mfaSetup = (body) => apiRequest("/auth/mfa/setup", { method: "POST", body: json(body) });
+async function ensureSecurityCsrf() {
+  // A fresh password login may not have restored the session yet. Obtain the
+  // server's CSRF proof before submitting this sensitive operation.
+  const generation = sessionGeneration;
+  const data = await raw("/auth/csrf", { method: "GET", timeoutMs: AUTH_TIMEOUT_MS });
+  if (generation !== sessionGeneration) throw new StaleSessionError();
+  if (!data.csrfToken) throw new ApiError("Your session could not be verified. Sign in again.", 403, {});
+  csrfToken = data.csrfToken;
+}
+export async function mfaSetup(body) {
+  await ensureSecurityCsrf();
+  return apiRequest("/auth/mfa/setup", { method: "POST", body: json(body) });
+}
+export const mfaCancelSetup = () => apiRequest("/auth/mfa/cancel-setup", { method: "POST", body: "{}" });
 export const mfaVerifyEnable = (body) => apiRequest("/auth/mfa/verify-enable", { method: "POST", body: json(body) });
 export const mfaDisable = (body) => apiRequest("/auth/mfa/disable", { method: "POST", body: json(body) });
+export const regenerateMfaRecoveryCodes = async (body) => {
+  await ensureSecurityCsrf();
+  return apiRequest("/auth/mfa/recovery-codes/regenerate", { method: "POST", body: json(body) });
+};
 export const verifyEmailToken = (body) => apiRequest("/auth/verify-email", { method: "POST", body: json(body), auth: false });
 export const forgotPassword = (body) => apiRequest("/auth/forgot-password", { method: "POST", body: json(body), auth: false });
 export const resetPassword = (body) => apiRequest("/auth/reset-password", { method: "POST", body: json(body), auth: false });

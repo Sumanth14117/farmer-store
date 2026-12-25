@@ -1,6 +1,6 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
-import { initializeSession } from "./api";
+import { clearAccessToken, initializeSession } from "./api";
 import { useAuth } from "./useAuth";
 import { authCallbackErrorMessage, safeCallbackReturnTo } from "./oauthCallbackModel";
 import { forgetReturnTo } from "./returnTo";
@@ -12,7 +12,7 @@ export default function AuthCallback() {
   const rawReturnTo = params.get("returnTo");
   const storedReturnTo = (() => { try { return window.sessionStorage.getItem("fs:returnTo"); } catch { return null; } })();
   const returnTo = safeCallbackReturnTo(rawReturnTo || storedReturnTo);
-  const initial = error ? authCallbackErrorMessage(error) : linked ? "Google account linked." : "Completing your Google sign-in...";
+  const initial = error ? authCallbackErrorMessage(error) : linked ? "Google account linked. Sign in again to continue." : "Completing your Google sign-in...";
   const [message, setMessage] = useState(initial);
   const [failed, setFailed] = useState(Boolean(error));
   const navigate = useNavigate();
@@ -20,10 +20,10 @@ export default function AuthCallback() {
   const login = auth?.login;
   const setUser = auth?.setUser;
   const setUnverified = auth?.setUnverified;
-  const clearAuthState = () => {
+  const clearAuthState = useCallback(() => {
     if (typeof setUser === "function") setUser(null);
     if (typeof setUnverified === "function") setUnverified(false);
-  };
+  }, [setUser, setUnverified]);
 
   useEffect(() => {
     let active = true;
@@ -31,7 +31,9 @@ export default function AuthCallback() {
     // Clear any stale post-login destination so it cannot affect a later sign-in.
     if (error) { forgetReturnTo(); clearAuthState(); return; }
     if (linked) {
-      const timer = setTimeout(() => navigate("/profile", { replace: true }), 1000);
+      clearAccessToken();
+      clearAuthState();
+      const timer = setTimeout(() => navigate("/login", { replace: true }), 1000);
       return () => clearTimeout(timer);
     }
     // The google=success query parameter is never proof of sign-in. Only a
@@ -58,7 +60,7 @@ export default function AuthCallback() {
       setMessage("Google sign-in could not be completed. Please try again.");
     });
     return () => { active = false; };
-  }, [error, linked, navigate, login, returnTo, setUser, setUnverified]);
+  }, [error, linked, navigate, login, returnTo, clearAuthState]);
 
   const shownMessage = error ? authCallbackErrorMessage(error) : message;
   const shownFailed = Boolean(error) || failed;
