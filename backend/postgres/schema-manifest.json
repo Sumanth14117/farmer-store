@@ -4010,8 +4010,8 @@
         {
           "name": "chk_google_reauth_flows_01",
           "column": null,
-          "sourceExpression": "operation='set_password'",
-          "pgExpression": "operation='set_password'",
+          "sourceExpression": "operation IN ('set_password','mfa_setup','mfa_disable')",
+          "pgExpression": "operation IN ('set_password','mfa_setup','mfa_disable')",
           "status": "check"
         }
       ],
@@ -4198,8 +4198,8 @@
         {
           "name": "chk_google_reauth_proofs_01",
           "column": null,
-          "sourceExpression": "operation='set_password'",
-          "pgExpression": "operation='set_password'",
+          "sourceExpression": "operation IN ('set_password','mfa_setup','mfa_disable')",
+          "pgExpression": "operation IN ('set_password','mfa_setup','mfa_disable')",
           "status": "check"
         }
       ],
@@ -15408,6 +15408,32 @@
           "boolean": true,
           "jsonb": false,
           "timestamp": false
+        },
+        {
+          "name": "mfa_setup_session_id",
+          "sourceType": "TEXT",
+          "pgType": "TEXT",
+          "mapping": "text",
+          "identity": false,
+          "nullableSource": true,
+          "nullableTarget": false,
+          "defaultPg": null,
+          "boolean": false,
+          "jsonb": false,
+          "timestamp": false
+        },
+        {
+          "name": "mfa_setup_expires_at",
+          "sourceType": "TEXT",
+          "pgType": "TIMESTAMPTZ",
+          "mapping": "timestamptz",
+          "identity": false,
+          "nullableSource": true,
+          "nullableTarget": false,
+          "defaultPg": null,
+          "boolean": false,
+          "jsonb": false,
+          "timestamp": true
         }
       ],
       "uniqueConstraints": [

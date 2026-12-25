@@ -309,6 +309,8 @@ test("buildRoleConnectionUrl preserves connection options and encodes role crede
 });
 
 function createVerifyFake(options = {}) {
+  const globalFunctionDefaultCount = options.globalFunctionDefaultCount ?? 1;
+  const globalPublicExecuteCount = options.globalPublicExecuteCount ?? 0;
   const defaultRows = options.defaultRows || [
     { objtype: "r", grants: [`${RUNTIME_ROLE}:SELECT`, `${RUNTIME_ROLE}:INSERT`, `${RUNTIME_ROLE}:UPDATE`, `${RUNTIME_ROLE}:DELETE`] },
     { objtype: "S", grants: [`${RUNTIME_ROLE}:USAGE`, `${RUNTIME_ROLE}:SELECT`] },
@@ -351,6 +353,12 @@ function createVerifyFake(options = {}) {
       if (/AND NOT has_function_privilege/i.test(text)) {
         return { rows: [{ n: 0 }] };
       }
+      if (/a\.grantee = 0/i.test(text) && /d\.defaclnamespace = 0/i.test(text) && /d\.defaclobjtype = 'f'/i.test(text)) {
+        return { rows: [{ n: globalPublicExecuteCount }] };
+      }
+      if (/d\.defaclnamespace = 0/i.test(text) && /d\.defaclobjtype = 'f'/i.test(text)) {
+        return { rows: [{ n: globalFunctionDefaultCount }] };
+      }
       if (/FROM pg_default_acl d/i.test(text)) {
         return { rows: defaultRows };
       }
@@ -373,6 +381,22 @@ test("verification accepts complete runtime default privileges and rejects gaps"
   });
   assert.equal(ok.ok, true);
   assert.equal(ok.migratorDefaultPrivileges, true);
+
+  await assert.rejects(
+    () => verifyPostgresRoles({
+      adminUrl: ADMIN_URL,
+      createClient: createVerifyFake({ globalFunctionDefaultCount: 0 }).createClient,
+    }),
+    (error) => error.code === "GLOBAL_DEFAULT_FUNCTION_ACL_MISSING"
+  );
+
+  await assert.rejects(
+    () => verifyPostgresRoles({
+      adminUrl: ADMIN_URL,
+      createClient: createVerifyFake({ globalPublicExecuteCount: 1 }).createClient,
+    }),
+    (error) => error.code === "GLOBAL_DEFAULT_FUNCTION_PUBLIC_EXECUTE"
+  );
 
   await assert.rejects(
     () => verifyPostgresRoles({

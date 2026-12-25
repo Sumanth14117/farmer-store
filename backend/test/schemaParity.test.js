@@ -373,7 +373,7 @@ test("schema parity runSchemaParity fails closed on migration checksum, missing 
   assert.equal(result.functionCountMismatch, true);
   assert.equal(result.migrationOk, false);
   assert.equal(result.migrationChecksumMismatches.length, 1);
-  assert.equal(result.missingMigrations.length, 9);
+  assert.equal(result.missingMigrations.length, 13);
   assert.equal(result.unsupportedDimensions.length, UNSUPPORTED_PARITY_DIMENSIONS.length);
   assert.equal(queries.some((entry) => entry.text.includes("postgres_schema_migrations")), true);
 });

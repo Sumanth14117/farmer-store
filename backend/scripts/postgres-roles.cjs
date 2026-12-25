@@ -222,7 +222,7 @@ async function provisionPostgresRoles(options = {}) {
     await migrator.query(`ALTER DEFAULT PRIVILEGES FOR ROLE ${migratorIdent} IN SCHEMA ${schemaIdent} GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO ${runtimeIdent}`);
     await migrator.query(`ALTER DEFAULT PRIVILEGES FOR ROLE ${migratorIdent} IN SCHEMA ${schemaIdent} GRANT USAGE, SELECT ON SEQUENCES TO ${runtimeIdent}`);
     await migrator.query(`ALTER DEFAULT PRIVILEGES FOR ROLE ${migratorIdent} IN SCHEMA ${schemaIdent} GRANT EXECUTE ON FUNCTIONS TO ${runtimeIdent}`);
-    await migrator.query(`ALTER DEFAULT PRIVILEGES FOR ROLE ${migratorIdent} IN SCHEMA ${schemaIdent} REVOKE EXECUTE ON FUNCTIONS FROM PUBLIC`);
+    await migrator.query(`ALTER DEFAULT PRIVILEGES FOR ROLE ${migratorIdent} REVOKE EXECUTE ON FUNCTIONS FROM PUBLIC`);
 
     await revokePublicFunctionExecute(migrator, schema, migratorRole);
     await migrator.query("COMMIT");
@@ -375,6 +375,36 @@ async function verifyPostgresRoles(options = {}) {
     }
     if (hasDefault("f", "EXECUTE", "PUBLIC")) {
       throw fail("PUBLIC_DEFAULT_FUNCTION_EXECUTE", "Migrator default function privileges still grant EXECUTE to PUBLIC.");
+    }
+
+    // The built-in PUBLIC EXECUTE default on functions is global, so only a
+    // schema-less (global) default ACL override can remove it. Verify that
+    // such a global override exists and does not grant EXECUTE to PUBLIC.
+    const globalFunctionDefaultCount = await admin.query(`
+      SELECT count(*)::int AS n
+      FROM pg_default_acl d
+      JOIN pg_roles owner ON owner.oid = d.defaclrole
+      WHERE owner.rolname = $1
+        AND d.defaclnamespace = 0
+        AND d.defaclobjtype = 'f'
+    `, [migratorRole]);
+    if (globalFunctionDefaultCount.rows[0].n === 0) {
+      throw fail("GLOBAL_DEFAULT_FUNCTION_ACL_MISSING", "Migrator has no global default ACL override for functions; PUBLIC EXECUTE remains in effect.");
+    }
+    const globalFunctionPublicExecute = await admin.query(`
+      SELECT count(*)::int AS n
+      FROM pg_default_acl d
+      JOIN pg_roles owner ON owner.oid = d.defaclrole
+      CROSS JOIN LATERAL aclexplode(d.defaclacl) a
+      LEFT JOIN pg_roles grantee ON grantee.oid = a.grantee
+      WHERE owner.rolname = $1
+        AND d.defaclnamespace = 0
+        AND d.defaclobjtype = 'f'
+        AND a.grantee = 0
+        AND a.privilege_type = 'EXECUTE'
+    `, [migratorRole]);
+    if (globalFunctionPublicExecute.rows[0].n !== 0) {
+      throw fail("GLOBAL_DEFAULT_FUNCTION_PUBLIC_EXECUTE", "Migrator global default function privileges still grant EXECUTE to PUBLIC.");
     }
 
     const tableCount = await admin.query(

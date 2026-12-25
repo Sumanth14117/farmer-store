@@ -109,7 +109,9 @@ test("auth, authorization, product, checkout, ownership, and review API integrat
   // zero-stock products); the fixture needs enough units for the ordered quantities below.
   const defaultCategory = await get(db, "SELECT id FROM product_categories WHERE active=1 AND parent_id IS NULL ORDER BY id LIMIT 1");
   assert.ok(defaultCategory, "migration seeds an active product category");
-  const fixture = await run(db, "INSERT INTO products(name,description,price,price_minor,image,location,quantity,available,approval_status,category_id,updated_at) VALUES('Test Apples','Integration fixture',55.5,5550,'apple.jpg','Test farm',3,1,'approved',?,CURRENT_TIMESTAMP)", [defaultCategory.id]);
+  const fixtureFarmer = await run(db, "INSERT INTO users(name,email,password,password_hash,role,status,email_verified,mfa_enabled) VALUES(?,?,?,?, 'farmer','active',1,0)", ["Fixture Farmer", "fixture-farmer@example.test", adminHash, adminHash]);
+  await run(db, "INSERT INTO farmer_applications(user_id,status,farm_name,full_name) VALUES(?,'approved','Fixture Farm','Fixture Farmer')", [fixtureFarmer.lastID]);
+  const fixture = await run(db, "INSERT INTO products(name,description,price,price_minor,image,location,quantity,available,approval_status,category_id,owner_user_id,updated_at) VALUES('Test Apples','Integration fixture',55.5,5550,'apple.jpg','Test farm',3,1,'approved',?,?,CURRENT_TIMESTAMP)", [defaultCategory.id, fixtureFarmer.lastID]);
   productId = fixture.lastID;
   assert.equal((await request("/admin/stats", { token: adminToken })).response.status, 200);
   const catalogue = await request("/products");

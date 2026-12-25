@@ -122,7 +122,7 @@ const farmer = {
   product_count: 1, listed_product_count: 2,
   products: [], distance: null, distance_available: false,
 };
-const availableProduct = { id: 1, name: "Vine Tomatoes", price: 40, unit: "kg", quantity: 12, available: true, availability: "available", category: "Vegetables", image: "tomatoes.svg", description: "Firm and sweet." };
+const availableProduct = { id: 1, name: "Vine Tomatoes", price: 40, unit: "kg", quantity: 12, available: true, availability: "available", category: "Vegetables", image: "tomatoes.svg", description: "Firm and sweet.", farmer_name: "Green Valley Farm", farmer_public_id: FARMER_ID };
 const soldOutProduct = { id: 2, name: "Old Potatoes", price: 30, unit: "kg", quantity: 0, available: false, availability: "unavailable", category: "Vegetables", image: null, description: "" };
 
 test("the farmer profile renders public fields, filters, pagination and cart rules", async t => {

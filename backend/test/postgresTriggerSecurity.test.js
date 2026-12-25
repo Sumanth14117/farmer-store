@@ -19,7 +19,7 @@ test("postgres trigger security: all discovered migrations are recorded with mat
   try {
     const r = await pool.query("SELECT version, name, checksum FROM postgres_schema_migrations ORDER BY version");
     assert.equal(r.rows.length, expected.length);
-    assert.equal(expected.length, 10);
+    assert.equal(expected.length, 14);
     for (let i = 0; i < expected.length; i += 1) {
       assert.equal(Number(r.rows[i].version), expected[i].version);
       assert.equal(r.rows[i].name, expected[i].name);

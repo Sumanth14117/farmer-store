@@ -184,7 +184,7 @@ test("a 403 during /auth/refresh is not a global session expiry", async () => {
     setAccessToken("stale-token");
     globalThis.fetch = async () => jsonResponse({ error: "CSRF validation failed" }, 403);
     assert.equal(await initializeSession(), null, "the refresh is unsuccessful");
-    assert.deepEqual(events, [], "no auth:expired event is sent");
+    assert.deepEqual(events, ["auth:refresh-rejected"], "a 403 refresh notifies this tab without a cross-tab logout");
     assert.equal(storage.dump()[AUTH_SIGNAL_KEY], undefined, "other tabs are not signed out");
     let seenToken = "not-checked";
     globalThis.fetch = async (_url, options) => {

@@ -84,10 +84,10 @@ test("PostgreSQL migration runner applies pending migrations in order", async ()
     migrationsDir: MIGRATIONS_DIR,
   });
 
-  assert.equal(result.total, 10);
-  assert.equal(result.applied.length, 10);
+  assert.equal(result.total, 14);
+  assert.equal(result.applied.length, 14);
   assert.equal(result.alreadyApplied.length, 0);
-  assert.deepEqual(result.applied.map((item) => item.version), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+  assert.deepEqual(result.applied.map((item) => item.version), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]);
   assert.equal(fake.connectCalls, 1);
 });
 
@@ -107,7 +107,7 @@ test("PostgreSQL migration runner reports already applied migrations", async () 
   });
 
   assert.equal(result.applied.length, 0);
-  assert.equal(result.alreadyApplied.length, 10);
+  assert.equal(result.alreadyApplied.length, 14);
 });
 
 test("PostgreSQL migration runner rejects checksum mismatches", async () => {
@@ -171,12 +171,12 @@ test("PostgreSQL migration runner reports lock acquisition failure", async () =>
   assert.equal(fake.released, true);
 });
 
-test("PostgreSQL migration runner discovers migrations 0001-0010 in version order with valid SHA-256 checksums", () => {
+test("PostgreSQL migration runner discovers migrations 0001-0014 in version order with valid SHA-256 checksums", () => {
   const migrations = loadMigrations(DEFAULT_MIGRATIONS_DIR);
-  assert.equal(migrations.length, 10);
+  assert.equal(migrations.length, 14);
   assert.deepEqual(
     migrations.map((m) => m.version),
-    [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+    [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]
   );
   for (const migration of migrations) {
     assert.match(migration.checksum, /^[a-f0-9]{64}$/);
@@ -211,9 +211,9 @@ test("PostgreSQL migration runner detects modified migration file content via ch
   }
 });
 
-test("PostgreSQL migration runner upgrades existing 0009 database by applying only migration 0010", async () => {
+test("PostgreSQL migration runner upgrades existing 0013 database by applying only migration 0014", async () => {
   const migrations = loadMigrations(MIGRATIONS_DIR);
-  const existing = migrations.slice(0, 9).map((m) => ({
+  const existing = migrations.slice(0, 13).map((m) => ({
     version: m.version,
     name: m.name,
     checksum: m.checksum,
@@ -225,11 +225,11 @@ test("PostgreSQL migration runner upgrades existing 0009 database by applying on
     migrationsDir: MIGRATIONS_DIR,
   });
 
-  assert.equal(result.total, 10);
-  assert.equal(result.alreadyApplied.length, 9);
+  assert.equal(result.total, 14);
+  assert.equal(result.alreadyApplied.length, 13);
   assert.equal(result.applied.length, 1);
-  assert.equal(result.applied[0].version, 10);
-  assert.equal(result.applied[0].name, "0010_compat_function_security");
+  assert.equal(result.applied[0].version, 14);
+  assert.equal(result.applied[0].name, "0014_google_mfa_step_up_purposes");
 });
 
 test("PostgreSQL migration runner rejects name mismatch and duplicate versions", async () => {
