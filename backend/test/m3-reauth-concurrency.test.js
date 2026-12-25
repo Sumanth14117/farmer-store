@@ -91,8 +91,8 @@ test("Google reauthentication callback and password proof are single-use under c
 
   const start = await request("/auth/google/reauth/start", { method: "POST", cookies, token: signup.data.accessToken, body: {} });
   assert.equal(start.response.status, 200);
-  assert.equal(authOptions.max_age, 300);
-  assert.deepEqual(authOptions.claims, { id_token: { auth_time: { essential: true } } });
+  assert.equal(authOptions.max_age, undefined);
+  assert.deepEqual(JSON.parse(authOptions.claims), { id_token: { auth_time: { essential: true } } });
   const state = authOptions.state;
   const callbackUrl = `/auth/google/callback?state=${encodeURIComponent(state)}&code=concurrent`;
   const callbackResults = await Promise.all([

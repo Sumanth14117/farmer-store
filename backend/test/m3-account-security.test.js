@@ -50,6 +50,7 @@ test("migration count includes Google reauthentication protections", async () =>
   const versions = (await all(db, "SELECT version FROM schema_migrations ORDER BY version")).map((row) => row.version);
   assert.ok(versions.includes(27), "the Google reauthentication migration is applied");
   assert.ok(versions.includes(47), "the demo listing migration is applied");
+  assert.ok(versions.includes(48), "the Google MFA step-up migration is applied");
 });
 
 test("Google reauthentication flow and proof tables are installed", async () => {

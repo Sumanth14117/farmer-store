@@ -135,6 +135,17 @@ test.before(async () => {
   const sqliteHandle = wrapSqliteConnection(db, { client: "sqlite" });
   const capturedHandle = {
     ...sqliteHandle,
+    transaction: callback => sqliteHandle.transaction(tx => callback({
+      ...tx,
+      run: async (sql, params = []) => {
+        capturedSql.push(sql);
+        return tx.run(sql, params);
+      },
+      get: async (sql, params = []) => {
+        capturedSql.push(sql);
+        return tx.get(sql, params);
+      },
+    })),
     run: async (sql, params = []) => {
       capturedSql.push(sql);
       return sqliteHandle.run(sql, params);
@@ -352,10 +363,10 @@ test("Google OAuth email verification SQL uses PostgreSQL-compatible Boolean val
   assert.equal(Number(inserted.email_verified), 1, "SQLite accepts TRUE for the Boolean column");
   assert.equal(inserted.google_sub, "oauth-bool-new-sub");
 
-  await run(db, "INSERT INTO users(name,email,password,password_hash,role,status,email_verified,email_verified_at) VALUES(?,?,?,?,?,'active',0,NULL)", ["Pending OAuth User", "oauth-bool-pending@example.test", "x", "x", "customer"]);
+  await run(db, "INSERT INTO users(name,email,password,password_hash,role,status,email_verified,email_verified_at) VALUES(?,?,?,?,?,'active',0,NULL)", ["Pending OAuth User", "oauth-bool-pending@gmail.com", "x", "x", "customer"]);
   capturedSql.length = 0;
   const linkFlow = await startFlow();
-  const linked = await callback(linkFlow, { identity: { sub: "oauth-bool-link-sub", email: "oauth-bool-pending@example.test" } });
+  const linked = await callback(linkFlow, { identity: { sub: "oauth-bool-link-sub", email: "oauth-bool-pending@gmail.com" } });
   assert.match(linked.response.headers.get("location"), /\/auth\/callback\?google=success$/);
   const update = capturedSql.find((sql) => /UPDATE users SET google_sub=\?/i.test(sql) && /email_verified/i.test(sql));
   assert.ok(update, "Google login must verify and link an existing pending account");
@@ -365,7 +376,7 @@ test("Google OAuth email verification SQL uses PostgreSQL-compatible Boolean val
   const translatedUpdate = translateSqliteSqlToPostgres(update);
   assert.match(translatedUpdate, /email_verified\s*=\s*TRUE/i);
   assert.match(translatedUpdate, /email_verified\s*=\s*FALSE/i);
-  const linkedRow = await get(db, "SELECT email_verified, google_sub FROM users WHERE email=?", ["oauth-bool-pending@example.test"]);
+  const linkedRow = await get(db, "SELECT email_verified, google_sub FROM users WHERE email=?", ["oauth-bool-pending@gmail.com"]);
   assert.equal(Number(linkedRow.email_verified), 1, "SQLite accepts TRUE and FALSE for the Boolean column");
   assert.equal(linkedRow.google_sub, "oauth-bool-link-sub");
 });

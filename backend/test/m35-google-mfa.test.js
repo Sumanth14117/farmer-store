@@ -4,6 +4,7 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const jwt = require("jsonwebtoken");
+const { OAuth2Client } = require("google-auth-library");
 
 const root = fs.mkdtempSync(path.join(os.tmpdir(), "m35-google-mfa-"));
 process.env.NODE_ENV = "test";
@@ -42,10 +43,14 @@ let authOptions;
 let payload;
 let currentSub = "";
 let currentEmail = "";
+let payloadOverride = {};
 
 const googleClient = {
   async generateCodeVerifierAsync() { return { codeVerifier: "m35-verifier", codeChallenge: "m35-challenge" }; },
-  generateAuthUrl(options) { authOptions = options; return "https://accounts.google.test/oauth"; },
+  generateAuthUrl(options) {
+    authOptions = options;
+    return new OAuth2Client("test-client", "test-secret", "http://127.0.0.1:4000/api/auth/google/callback").generateAuthUrl(options);
+  },
   async getToken({ code }) { return { tokens: { id_token: `m35-id-token-${code}` } }; },
   async verifyIdToken() {
     return {
@@ -57,6 +62,7 @@ const googleClient = {
         name: "Google MFA User",
         auth_time: Math.floor(Date.now() / 1000),
         exp: Math.floor(Date.now() / 1000) + 600,
+        ...payloadOverride,
       }),
     };
   },
@@ -118,6 +124,26 @@ async function callback(flow, identity = {}) {
   });
 }
 
+let proofAttempt = 0;
+async function googleProof(cookies, token, account, operation, overrides = {}) {
+  const start = await request("/auth/google/reauth/start", { method: "POST", cookies, token, body: { operation } });
+  assert.equal(start.response.status, 200);
+  const state = authOptions.state;
+  currentSub = overrides.sub ?? account.sub;
+  currentEmail = account.email;
+  payloadOverride = overrides.payload || {};
+  const result = await request(`/auth/google/callback?state=${encodeURIComponent(state)}&code=proof-${++proofAttempt}`, { cookies, redirect: "manual" });
+  payloadOverride = {};
+  const location = result.response.headers.get("location") || "";
+  if (overrides.expectFailure) {
+    assert.ok(/error=reauth_|identity_verification_failed/.test(location), "invalid Google proof must be rejected");
+    return { state, location };
+  }
+  const match = location.match(/#mfa-reauth=([A-Za-z0-9_-]+)&purpose=(mfa_setup|mfa_disable)$/);
+  assert.ok(match && match[2] === operation, "expected purpose-bound MFA proof");
+  return match[1];
+}
+
 async function createMfaAdmin(email, sub) {
   const signup = await request("/auth/signup", {
     method: "POST",
@@ -153,6 +179,71 @@ function futureCode(secret) {
   return MFA.totpCode(secret, Math.floor(Date.now() / 30_000) + 1);
 }
 
+test("Google-only MFA enrollment requires authentication and CSRF and protects enrolled credentials", async () => {
+  const cookies = cookieJar();
+  const account = { sub: "mfa-enroll-google-sub", email: "mfa-enroll-google@example.test" };
+  const flow = await begin(cookies);
+  await callback(flow, account);
+  const session = await request("/auth/refresh", { method: "POST", body: {}, cookies });
+  assert.equal(session.response.status, 200);
+  const token = session.data.accessToken;
+  assert.equal((await request("/auth/mfa/setup", { method: "POST", body: {} })).response.status, 401);
+  assert.equal((await request("/auth/mfa/setup", { method: "POST", body: {}, token })).response.status, 403);
+  assert.equal((await request("/auth/mfa/setup", { method: "POST", body: {}, token, cookies })).response.status, 403);
+  const proof = await googleProof(cookies, token, account, "mfa_setup");
+  const setup = await request("/auth/mfa/setup", { method: "POST", body: { googleReauthProof: proof }, token, cookies });
+  assert.equal(setup.response.status, 200);
+  assert.ok(typeof setup.data.secret === "string" && setup.data.otpauthUrl?.startsWith("otpauth://totp/"));
+  const user = await get(db, "SELECT id,mfa_enabled,mfa_secret_ciphertext FROM users WHERE google_sub=?", [account.sub]);
+  assert.ok(!user.mfa_enabled && user.mfa_secret_ciphertext !== setup.data.secret);
+  const invalid = await request("/auth/mfa/verify-enable", { method: "POST", body: { code: "invalid" }, token, cookies });
+  assert.equal(invalid.response.status, 400);
+  assert.equal(Boolean((await get(db, "SELECT mfa_enabled FROM users WHERE id=?", [user.id])).mfa_enabled), false);
+  const enabled = await request("/auth/mfa/verify-enable", {
+    method: "POST", body: { code: MFA.totpCode(setup.data.secret) }, token, cookies,
+  });
+  assert.equal(enabled.response.status, 200);
+  assert.equal(enabled.data.recoveryCodes.length, 10);
+  const before = await get(db, "SELECT mfa_secret_ciphertext,mfa_recovery_codes_json FROM users WHERE id=?", [user.id]);
+  assert.equal((await request("/auth/me", { token })).response.status, 401);
+  assert.equal((await request("/auth/refresh", { method: "POST", body: {}, cookies })).response.status, 403);
+  assert.equal((await request("/auth/mfa/verify-enable", {
+    method: "POST", body: { code: MFA.totpCode(setup.data.secret) }, token, cookies,
+  })).response.status, 401);
+  const after = await get(db, "SELECT mfa_secret_ciphertext,mfa_recovery_codes_json FROM users WHERE id=?", [user.id]);
+  assert.ok(before.mfa_secret_ciphertext === after.mfa_secret_ciphertext &&
+    before.mfa_recovery_codes_json === after.mfa_recovery_codes_json);
+  const challenge = await googleMfaChallenge({ ...account, id: user.id });
+  const recovery = await request("/auth/mfa/verify-login", {
+    method: "POST", cookies: challenge.flow.cookies,
+    body: { challengeToken: challenge.challengeToken, recoveryCode: enabled.data.recoveryCodes[0] },
+  });
+  assert.equal(recovery.response.status, 200);
+  const another = await googleMfaChallenge({ ...account, id: user.id });
+  const reuse = await request("/auth/mfa/verify-login", {
+    method: "POST", cookies: another.flow.cookies,
+    body: { challengeToken: another.challengeToken, recoveryCode: enabled.data.recoveryCodes[0] },
+  });
+  assert.equal(reuse.response.status, 401);
+});
+
+test("password accounts must reauthenticate before MFA setup", async () => {
+  const cookies = cookieJar();
+  const password = "mfa-setup-test-password-123456";
+  const signup = await request("/auth/signup", {
+    method: "POST", cookies, body: { name: "Password User", email: "mfa-password@example.test", password },
+  });
+  assert.equal(signup.response.status, 201);
+  const token = signup.data.accessToken;
+  const wrong = await request("/auth/mfa/setup", { method: "POST", cookies, token, body: { currentPassword: "incorrect" } });
+  assert.equal(wrong.response.status, 403);
+  const user = await get(db, "SELECT mfa_secret_ciphertext,mfa_enabled FROM users WHERE id=?", [signup.data.user.id]);
+  assert.ok(!user.mfa_secret_ciphertext && !user.mfa_enabled);
+  const setup = await request("/auth/mfa/setup", { method: "POST", cookies, token, body: { currentPassword: password } });
+  assert.equal(setup.response.status, 200);
+  assert.ok(Boolean(setup.data.secret));
+});
+
 test("normal Google login without MFA still creates a session and refresh remains functional", async () => {
   const cookies = cookieJar();
   currentSub = "m35-normal-sub";
@@ -182,8 +273,7 @@ test("Google login with MFA issues only a bound challenge: no session, refresh c
   assert.equal(after.count, before.count, "the Google callback must not create an application session before MFA");
   assert.equal((await request("/auth/refresh", { method: "POST", body: {}, cookies: challenge.flow.cookies })).response.status, 403, "refresh has no CSRF/session proof before MFA completion");
   const admin = await request("/admin/users", { token: account.signupToken });
-  assert.equal(admin.response.status, 403);
-  assert.equal(admin.data.error, "MFA verification required", "account-level mfa_enabled is not sufficient for an incomplete session");
+  assert.equal(admin.response.status, 401, "an incomplete pre-enrollment session cannot access protected routes");
 });
 
 test("TOTP and recovery verification create MFA-completed sessions; replay and refresh cannot upgrade an incomplete session", async () => {
@@ -325,4 +415,232 @@ test("invalid, expired, replayed, cross-account, cross-browser, and concurrent c
     request("/auth/mfa/verify-login", { method: "POST", cookies: concurrentSource.flow.cookies, body: { challengeToken: concurrentSource.challengeToken, code: concurrentCode } }),
   ]);
   assert.deepEqual(concurrent.map(result => result.response.status).sort(), [200, 401], "exactly one concurrent request may consume the challenge");
+});
+
+
+function copyJar(jar) {
+  const copy = cookieJar();
+  copy.values = { ...jar.values };
+  return copy;
+}
+
+async function passwordAccount(label) {
+  const cookies = cookieJar(), password = "long-test-password-123456789";
+  const signup = await request("/auth/signup", { method: "POST", cookies,
+    body: { name: "Security Test", email: `${label}@example.test`, password } });
+  assert.equal(signup.response.status, 201);
+  return { cookies, password, token: signup.data.accessToken, id: signup.data.user.id };
+}
+
+test("enrollment revokes every existing session and races safely with refresh", async () => {
+  const account = await passwordAccount("enrollment-revocation");
+  const second = await request("/auth/login", { method: "POST", body: {
+    email: "enrollment-revocation@example.test", password: account.password } });
+  assert.equal(second.response.status, 200);
+  const oldCookies = copyJar(account.cookies), refreshCookies = copyJar(account.cookies);
+  const setup = await request("/auth/mfa/setup", { method: "POST", cookies: account.cookies,
+    token: account.token, body: { currentPassword: account.password } });
+  assert.equal(setup.response.status, 200);
+  const [enabled, refresh] = await Promise.all([
+    request("/auth/mfa/verify-enable", { method: "POST", cookies: account.cookies, token: account.token,
+      body: { code: MFA.totpCode(setup.data.secret) } }),
+    request("/auth/refresh", { method: "POST", cookies: refreshCookies, body: {} }),
+  ]);
+  assert.equal(enabled.response.status, 200);
+  assert.equal(enabled.data.signInRequired, true);
+  assert.equal(enabled.data.recoveryCodes.length, 10);
+  assert.equal((await request("/auth/me", { token: account.token })).response.status, 401);
+  assert.equal((await request("/auth/me", { token: second.data.accessToken })).response.status, 401);
+  if (refresh.response.status === 200)
+    assert.equal((await request("/auth/me", { token: refresh.data.accessToken })).response.status, 401);
+  assert.notEqual((await request("/auth/refresh", { method: "POST", cookies: oldCookies, body: {} })).response.status, 200);
+  const live = await get(db, "SELECT COUNT(*) AS n FROM sessions WHERE user_id=? AND revoked_at IS NULL", [account.id]);
+  assert.equal(live.n, 0);
+  const login = await request("/auth/login", { method: "POST", body: {
+    email: "enrollment-revocation@example.test", password: account.password } });
+  assert.equal(login.data.mfaRequired, true);
+  const freshCookies = cookieJar();
+  const completed = await request("/auth/mfa/verify-login", { method: "POST", cookies: freshCookies,
+    body: { challengeToken: login.data.challengeToken, recoveryCode: enabled.data.recoveryCodes[0] } });
+  assert.equal(completed.response.status, 200);
+  assert.equal((await request("/auth/me", { token: completed.data.accessToken })).response.status, 200);
+  const disabled = await request("/auth/mfa/disable", { method: "POST", cookies: freshCookies,
+    token: completed.data.accessToken, body: { currentPassword: account.password, recoveryCode: enabled.data.recoveryCodes[1] } });
+  assert.equal(disabled.response.status, 200);
+});
+
+test("recovery regeneration requires fresh proof, invalidates old codes, and permits retry after lost delivery", async () => {
+  const account = await passwordAccount("regenerate-recovery");
+  const setup = await request("/auth/mfa/setup", { method: "POST", cookies: account.cookies,
+    token: account.token, body: { currentPassword: account.password } });
+  const enabled = await request("/auth/mfa/verify-enable", { method: "POST", cookies: account.cookies,
+    token: account.token, body: { code: MFA.totpCode(setup.data.secret) } });
+  assert.equal(enabled.response.status, 200);
+  const login = await request("/auth/login", { method: "POST", body: {
+    email: "regenerate-recovery@example.test", password: account.password } });
+  const cookies = cookieJar();
+  const completed = await request("/auth/mfa/verify-login", { method: "POST", cookies,
+    body: { challengeToken: login.data.challengeToken, recoveryCode: enabled.data.recoveryCodes[0] } });
+  assert.equal(completed.response.status, 200);
+  const token = completed.data.accessToken;
+  const regenerate = body => request("/auth/mfa/recovery-codes/regenerate", { method: "POST", cookies, token, body });
+  assert.equal((await regenerate({ code: "invalid" })).response.status, 400);
+  assert.equal((await request("/auth/mfa/recovery-codes/regenerate", { method: "POST", token,
+    body: { recoveryCode: enabled.data.recoveryCodes[1] } })).response.status, 403);
+  await run(db, "CREATE TRIGGER test_regenerate_event_failure BEFORE INSERT ON security_events WHEN NEW.event_type='mfa_recovery_regenerated' BEGIN SELECT RAISE(ABORT,'test failure'); END");
+  try {
+    assert.equal((await regenerate({ recoveryCode: enabled.data.recoveryCodes[1] })).response.status, 500);
+  } finally { await run(db, "DROP TRIGGER test_regenerate_event_failure"); }
+  // Simulate losing the response after the first transaction commits.
+  assert.equal((await regenerate({ recoveryCode: enabled.data.recoveryCodes[1] })).response.status, 200);
+  assert.equal((await regenerate({ recoveryCode: enabled.data.recoveryCodes[2] })).response.status, 400);
+  const retry = await regenerate({ code: futureCode(setup.data.secret) });
+  assert.equal(retry.response.status, 200);
+  assert.equal(retry.data.recoveryCodes.length, 10);
+  assert.equal((await regenerate({ code: futureCode(setup.data.secret) })).response.status, 400);
+  const race = await Promise.all(retry.data.recoveryCodes.slice(0, 2).map(recoveryCode => regenerate({ recoveryCode })));
+  assert.deepEqual(race.map(result => result.response.status).sort(), [200, 400]);
+  assert.equal((await regenerate({ recoveryCode: retry.data.recoveryCodes[2] })).response.status, 400);
+  const laterLogin = await request("/auth/login", { method: "POST", body: {
+    email: "regenerate-recovery@example.test", password: account.password } });
+  const oldLogin = await request("/auth/mfa/verify-login", { method: "POST", cookies: cookieJar(),
+    body: { challengeToken: laterLogin.data.challengeToken, recoveryCode: enabled.data.recoveryCodes[2] } });
+  assert.equal(oldLogin.response.status, 401, "old recovery codes cannot restore a session");
+  const stored = await get(db, "SELECT mfa_recovery_codes_json FROM users WHERE id=?", [account.id]);
+  const winner = race.find(result => result.response.status === 200);
+  assert.ok(!stored.mfa_recovery_codes_json.includes(winner.data.recoveryCodes[0]), "only hashes are stored");
+});
+
+test("Google step-up serializes a signed authentication-time request with the real Google URL builder", async () => {
+  const cookies = cookieJar(), identity = { sub: "url-stepup-sub", email: "url-stepup@example.test" };
+  const flow = await begin(cookies);
+  await callback(flow, identity);
+  const session = await request("/auth/refresh", { method: "POST", cookies, body: {} });
+  const start = await request("/auth/google/reauth/start", { method: "POST", cookies,
+    token: session.data.accessToken, body: { operation: "mfa_setup" } });
+  assert.equal(start.response.status, 200);
+  const url = new URL(start.data.url);
+  assert.deepEqual(JSON.parse(url.searchParams.get("claims")), { id_token: { auth_time: { essential: true } } });
+  assert.equal(url.searchParams.get("state"), authOptions.state);
+  assert.equal(url.searchParams.get("nonce"), authOptions.nonce);
+  assert.equal(url.searchParams.get("code_challenge_method"), "S256");
+  assert.equal(url.searchParams.get("code_challenge"), "m35-challenge");
+  // Google does not document prompt=login or max_age for this web flow.
+  assert.equal(url.searchParams.has("prompt"), false);
+});
+
+test("Google step-up rejects other identities, stale authentication and replay; disable requires fresh proof and MFA", async () => {
+  const cookies = cookieJar(), identity = { sub: "stepup-google-sub", email: "stepup-google@example.test" };
+  const flow = await begin(cookies);
+  await callback(flow, identity);
+  const session = await request("/auth/refresh", { method: "POST", cookies, body: {} });
+  const token = session.data.accessToken;
+  await googleProof(cookies, token, identity, "mfa_setup", { sub: "another-sub", expectFailure: true });
+  await googleProof(cookies, token, identity, "mfa_setup", { payload: { auth_time: Math.floor(Date.now()/1000)-60 }, expectFailure: true });
+  await googleProof(cookies, token, identity, "mfa_setup", { payload: { auth_time: undefined }, expectFailure: true });
+  await googleProof(cookies, token, identity, "mfa_setup", { payload: { auth_time: "invalid" }, expectFailure: true });
+  await googleProof(cookies, token, identity, "mfa_setup", { payload: { auth_time: Math.floor(Date.now()/1000)+60 }, expectFailure: true });
+  await googleProof(cookies, token, identity, "mfa_setup", { payload: { nonce: "wrong-nonce" }, expectFailure: true });
+  const proof = await googleProof(cookies, token, identity, "mfa_setup");
+  const otherFlow = await begin();
+  await callback(otherFlow, identity);
+  const otherSession = await request("/auth/refresh", { method: "POST", cookies: otherFlow.cookies, body: {} });
+  const crossSession = await request("/auth/mfa/setup", { method: "POST", cookies: otherFlow.cookies,
+    token: otherSession.data.accessToken, body: { googleReauthProof: proof } });
+  assert.equal(crossSession.response.status, 403);
+  const setup = await request("/auth/mfa/setup", { method: "POST", cookies, token, body: { googleReauthProof: proof } });
+  assert.equal(setup.response.status, 200);
+  assert.equal((await request("/auth/mfa/setup", { method: "POST", cookies, token,
+    body: { googleReauthProof: proof } })).response.status, 403, "a consumed proof cannot be replayed");
+  const enabled = await request("/auth/mfa/verify-enable", { method: "POST", cookies, token, body: { code: MFA.totpCode(setup.data.secret) } });
+  assert.equal(enabled.response.status, 200);
+  const challenge = await googleMfaChallenge({ ...identity, id: "stepup" });
+  const fresh = copyJar(challenge.flow.cookies);
+  const completed = await request("/auth/mfa/verify-login", { method: "POST", cookies: fresh,
+    body: { challengeToken: challenge.challengeToken, recoveryCode: enabled.data.recoveryCodes[0] } });
+  assert.equal(completed.response.status, 200);
+  const nextToken = completed.data.accessToken;
+  const stored = await get(db, "SELECT mfa_recovery_codes_json FROM users WHERE google_sub=?", [identity.sub]);
+  assert.ok(!stored.mfa_recovery_codes_json.includes(enabled.data.recoveryCodes[0]), "recovery codes must be hashed");
+  const body = { recoveryCode: enabled.data.recoveryCodes[1] };
+  assert.equal((await request("/auth/mfa/disable", { method: "POST", cookies: fresh, token: nextToken, body })).response.status, 403);
+  assert.equal((await request("/auth/mfa/disable", { method: "POST", cookies: fresh, token: nextToken,
+    body: { ...body, googleReauthProof: proof } })).response.status, 403);
+  const disableProof = await googleProof(fresh, nextToken, identity, "mfa_disable");
+  assert.equal((await request("/auth/mfa/disable", { method: "POST", cookies: fresh, token: nextToken,
+    body: { ...body, googleReauthProof: disableProof } })).response.status, 200);
+  assert.equal(Boolean((await get(db, "SELECT mfa_enabled FROM users WHERE google_sub=?", [identity.sub])).mfa_enabled), false);
+});
+
+test("proxy Google reauthentication uses relay and consumes state once without creating a session", async () => {
+  const cookies = cookieJar(), identity = { sub: "relay-stepup-sub", email: "relay-stepup@example.test" };
+  const flow = await begin(cookies);
+  await callback(flow, identity);
+  const session = await request("/auth/refresh", { method: "POST", cookies, body: {} });
+  const before = await get(db, "SELECT COUNT(*) AS n FROM sessions WHERE user_id=?", [session.data.user.id]);
+  const start = await request("/auth/google/reauth/start", { method: "POST", cookies, token: session.data.accessToken,
+    body: { operation: "mfa_setup", oauth_proxy: true } });
+  assert.equal(start.response.status, 200);
+  const state = authOptions.state;
+  currentSub = identity.sub; currentEmail = identity.email;
+  const relay = await request(`/auth/google/callback?state=${encodeURIComponent(state)}&code=relay-stepup`, { redirect: "manual" });
+  assert.equal(new URL(relay.response.headers.get("location")).pathname, "/auth/google-relay");
+  const posted = await request("/auth/google/callback", { method: "POST", cookies, body: { state, code: "relay-stepup" } });
+  assert.ok(posted.data.redirect?.includes("#mfa-reauth="));
+  const replay = await request("/auth/google/callback", { method: "POST", cookies, body: { state, code: "relay-stepup" } });
+  assert.ok(replay.data.redirect?.includes("invalid_state") || replay.data.redirect?.includes("expired_flow"));
+  assert.equal((await get(db, "SELECT COUNT(*) AS n FROM sessions WHERE user_id=?", [session.data.user.id])).n, before.n);
+});
+
+test("concurrent setup cannot replace a pending secret and enrollment event failure rolls back", async () => {
+  const account = await passwordAccount("enrollment-rollback");
+  const options = { method: "POST", cookies: account.cookies, token: account.token, body: { currentPassword: account.password } };
+  const attempts = await Promise.all([request("/auth/mfa/setup", options), request("/auth/mfa/setup", options)]);
+  assert.deepEqual(attempts.map(r => r.response.status).sort(), [200, 409]);
+  const setup = attempts.find(r => r.response.status === 200);
+  await run(db, "CREATE TRIGGER test_mfa_recovery_failure BEFORE UPDATE OF mfa_recovery_codes_json ON users WHEN NEW.mfa_enabled=1 BEGIN SELECT RAISE(ABORT,'test failure'); END");
+  try {
+    const failed = await request("/auth/mfa/verify-enable", { method: "POST", cookies: account.cookies,
+      token: account.token, body: { code: MFA.totpCode(setup.data.secret) } });
+    assert.equal(failed.response.status, 500);
+    assert.ok(!(await get(db, "SELECT mfa_enabled FROM users WHERE id=?", [account.id])).mfa_enabled);
+  } finally { await run(db, "DROP TRIGGER test_mfa_recovery_failure"); }
+  await run(db, "CREATE TRIGGER test_mfa_event_failure BEFORE INSERT ON security_events WHEN NEW.event_type='mfa_enrolled' BEGIN SELECT RAISE(ABORT,'test failure'); END");
+  try {
+    const failed = await request("/auth/mfa/verify-enable", { method: "POST", cookies: account.cookies,
+      token: account.token, body: { code: MFA.totpCode(setup.data.secret) } });
+    assert.equal(failed.response.status, 500);
+    const row = await get(db, "SELECT mfa_enabled,mfa_recovery_codes_json FROM users WHERE id=?", [account.id]);
+    assert.ok(!row.mfa_enabled && !row.mfa_recovery_codes_json);
+    assert.equal((await request("/auth/me", { token: account.token })).response.status, 200);
+  } finally { await run(db, "DROP TRIGGER test_mfa_event_failure"); }
+  const success = await request("/auth/mfa/verify-enable", { method: "POST", cookies: account.cookies,
+    token: account.token, body: { code: MFA.totpCode(setup.data.secret) } });
+  assert.equal(success.response.status, 200);
+});
+
+test("persistent account limits reject repeated MFA setup, verification and Google step-up attempts", async () => {
+  const account = await passwordAccount("enrollment-rate-limit");
+  const priorEnabled = process.env.ENABLE_PERSISTENT_RATE_LIMITS, priorMax = process.env.AUTH_RL_ACCOUNT_MAX;
+  process.env.ENABLE_PERSISTENT_RATE_LIMITS = "true"; process.env.AUTH_RL_ACCOUNT_MAX = "2";
+  try {
+    const wrong = { method: "POST", cookies: account.cookies, token: account.token, body: { currentPassword: "wrong" } };
+    assert.equal((await request("/auth/mfa/setup", wrong)).response.status, 403);
+    assert.equal((await request("/auth/mfa/setup", wrong)).response.status, 403);
+    assert.equal((await request("/auth/mfa/setup", wrong)).response.status, 429);
+    const verify = { ...wrong, body: { code: "invalid" } };
+    assert.equal((await request("/auth/mfa/verify-enable", verify)).response.status, 400);
+    assert.equal((await request("/auth/mfa/verify-enable", verify)).response.status, 400);
+    assert.equal((await request("/auth/mfa/verify-enable", verify)).response.status, 429);
+    const cookies = cookieJar(), flow = await begin(cookies);
+    await callback(flow, { sub: "rate-google-sub", email: "rate-google@example.test" });
+    const session = await request("/auth/refresh", { method: "POST", cookies, body: {} });
+    const start = { method: "POST", cookies, token: session.data.accessToken, body: { operation: "mfa_setup" } };
+    assert.equal((await request("/auth/google/reauth/start", start)).response.status, 200);
+    assert.equal((await request("/auth/google/reauth/start", start)).response.status, 200);
+    assert.equal((await request("/auth/google/reauth/start", start)).response.status, 429);
+  } finally {
+    if (priorEnabled === undefined) delete process.env.ENABLE_PERSISTENT_RATE_LIMITS; else process.env.ENABLE_PERSISTENT_RATE_LIMITS = priorEnabled;
+    if (priorMax === undefined) delete process.env.AUTH_RL_ACCOUNT_MAX; else process.env.AUTH_RL_ACCOUNT_MAX = priorMax;
+  }
 });

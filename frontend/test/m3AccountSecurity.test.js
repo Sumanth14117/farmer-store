@@ -215,13 +215,15 @@ test("signup preserves required fields, password confirmation, API payload, and 
 test("Google-only password setup consumes the URL fragment and never persists its proof", async (t) => {
   const proof = "QwErTyUiOpAsDfGhJkLzXcVbNm1234567890abcd";
   const calls = [];
+  let hasPassword = false;
   const { root, vite, dom } = await harness(t, `http://localhost/account-security#google-reauth=${proof}`, async (url, options = {}) => {
     const pathname = new URL(String(url), "http://localhost").pathname;
     calls.push({ pathname, method: options.method || "GET", body: options.body ? JSON.parse(options.body) : null });
-    if (pathname.endsWith("/auth/verification-status")) return json({ emailVerified: true, canSetPasswordWithGoogle: true, mfaEnabled: false });
+    if (pathname.endsWith("/auth/verification-status")) return json({ emailVerified: true, canSetPasswordWithGoogle: !hasPassword, mfaEnabled: false });
     if (pathname.endsWith("/auth/sessions")) return json({ sessions: [{ id: "s1", isCurrent: true, device: "This device" }, { id: "s2", isCurrent: false, device: "Other device" }] });
     if (pathname.endsWith("/auth/security-events")) return json({ events: [{ event_type: "login_success", created_at: "2026-12-05T00:00:00.000Z" }] });
-    if (pathname.endsWith("/auth/password")) return json({ ok: true });
+    if (pathname.endsWith("/auth/password")) { hasPassword = true; return json({ ok: true }); }
+    if (pathname.endsWith("/auth/csrf")) return json({ csrfToken: "test-csrf" });
     if (pathname.endsWith("/auth/mfa/setup")) return json({ secret: "TEST-SECRET" });
     if (pathname.endsWith("/auth/mfa/verify-enable")) return json({ recoveryCodes: ["RECOVERY-CODE"] });
     return json({ ok: true });
@@ -282,6 +284,107 @@ test("Google-only password setup consumes the URL fragment and never persists it
   assert.ok(calls.some(call => call.pathname.endsWith("/auth/mfa/verify-enable") && call.method === "POST"));
 });
 
+test("recovery regeneration obtains CSRF and allows fresh verification after a lost response", async (t) => {
+  const calls = [];
+  let lost = true;
+  const { root, vite, dom } = await harness(t, "http://localhost/account-security", async (url, options = {}) => {
+    const pathname = new URL(String(url), "http://localhost").pathname;
+    if (pathname.endsWith("/auth/verification-status")) return json({ mfaEnabled: true });
+    if (pathname.endsWith("/auth/sessions")) return json({ sessions: [] });
+    if (pathname.endsWith("/auth/security-events")) return json({ events: [] });
+    if (pathname.endsWith("/auth/csrf")) return json({ csrfToken: "test-csrf" });
+    if (pathname.endsWith("/auth/mfa/recovery-codes/regenerate")) {
+      calls.push({ body: JSON.parse(options.body), headers: options.headers });
+      if (lost) throw new Error("Network unavailable");
+      return json({ recoveryCodes: ["NEW-TEST-CODE"] });
+    }
+    return json({});
+  });
+  const { default: AccountSecurity } = await vite.ssrLoadModule("/src/AccountSecurity.jsx");
+  await act(async () => root.render(React.createElement(AccountSecurity)));
+  const form = [...dom.window.document.querySelectorAll("form")].find(el => el.textContent.includes("Regenerate recovery codes"));
+  const input = form.querySelector("input");
+  await act(async () => setInput(input, "123456"));
+  await act(async () => form.dispatchEvent(new dom.window.Event("submit", { bubbles: true, cancelable: true })));
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].headers.get("X-CSRF-Token"), "test-csrf");
+  assert.deepEqual(calls[0].body, { code: "123456" });
+  assert.match(dom.window.document.body.textContent, /Delivery could not be confirmed/);
+  lost = false;
+  await act(async () => setInput(input, "654321"));
+  await act(async () => form.dispatchEvent(new dom.window.Event("submit", { bubbles: true, cancelable: true })));
+  assert.equal(calls.length, 2);
+  assert.match(form.textContent, /NEW-TEST-CODE/);
+});
+
+test("Google-only MFA setup requires a purpose-bound Google proof and CSRF", async (t) => {
+  const proof = "A".repeat(40), calls = [];
+  let csrfAvailable = false;
+  const { root, vite, dom } = await harness(t, `http://localhost/account-security#mfa-reauth=${proof}&purpose=mfa_setup`, async (url, options = {}) => {
+    const pathname = new URL(String(url), "http://localhost").pathname;
+    if (pathname.endsWith("/auth/verification-status")) return json({ canSetPasswordWithGoogle: true, mfaEnabled: false });
+    if (pathname.endsWith("/auth/sessions")) return json({ sessions: [] });
+    if (pathname.endsWith("/auth/security-events")) return json({ events: [] });
+    if (pathname.endsWith("/auth/csrf")) return json({ csrfToken: csrfAvailable ? "test-csrf" : null });
+    if (pathname.endsWith("/auth/mfa/setup")) {
+      assert.ok(new Headers(options.headers).get("X-CSRF-Token") === "test-csrf");
+      calls.push(JSON.parse(options.body));
+      return json({ secret: "TEST-SETUP-SECRET" });
+    }
+    return json({});
+  });
+  const { default: AccountSecurity } = await vite.ssrLoadModule("/src/AccountSecurity.jsx");
+  await act(async () => root.render(React.createElement(AccountSecurity)));
+  assert.equal(dom.window.location.hash, "");
+  assert.equal(dom.window.document.querySelector("#security-mfa-setup-password"), null);
+  const setup = [...dom.window.document.querySelectorAll("button")].find(button => button.textContent === "Setup MFA");
+  await act(async () => setup.click());
+  assert.ok([...dom.window.document.querySelectorAll('[role="status"]')].some(el => /session could not be verified/.test(el.textContent)));
+  assert.equal(calls.length, 0);
+  csrfAvailable = true;
+  await act(async () => setup.click());
+  assert.ok(calls.length === 1 && calls[0].googleReauthProof === proof);
+  assert.match(dom.window.document.body.textContent, /TEST-SETUP-SECRET/);
+});
+
+test("Google-only MFA requires fresh verification before setup or disable", async (t) => {
+  const { root, vite, dom } = await harness(t, "http://localhost/account-security", async (url) => {
+    const pathname = new URL(String(url), "http://localhost").pathname;
+    if (pathname.endsWith("/auth/verification-status")) return json({ canSetPasswordWithGoogle: true, mfaEnabled: true });
+    return json({ sessions: [], events: [] });
+  });
+  const { default: AccountSecurity } = await vite.ssrLoadModule("/src/AccountSecurity.jsx");
+  await act(async () => root.render(React.createElement(AccountSecurity)));
+  const buttons = [...dom.window.document.querySelectorAll("button")];
+  assert.ok(buttons.find(button => button.textContent === "Setup MFA").disabled);
+  assert.ok(buttons.find(button => button.textContent === "Disable MFA").disabled);
+  assert.match(dom.window.document.body.textContent, /Verify your Google identity recently/);
+  assert.ok(buttons.find(button => button.textContent === "Verify with Google for MFA"));
+});
+
+test("Google MFA disable submits a fresh purpose-bound proof and recovery code", async (t) => {
+  const proof = "B".repeat(40), calls = [];
+  const { root, vite, dom } = await harness(t, `http://localhost/account-security#mfa-reauth=${proof}&purpose=mfa_disable`, async (url, options = {}) => {
+    const pathname = new URL(String(url), "http://localhost").pathname;
+    if (pathname.endsWith("/auth/verification-status")) return json({ canSetPasswordWithGoogle: true, mfaEnabled: true });
+    if (pathname.endsWith("/auth/sessions")) return json({ sessions: [] });
+    if (pathname.endsWith("/auth/security-events")) return json({ events: [] });
+    if (pathname.endsWith("/auth/mfa/disable")) { calls.push(JSON.parse(options.body)); return json({ ok: true }); }
+    return json({});
+  });
+  const { default: AccountSecurity } = await vite.ssrLoadModule("/src/AccountSecurity.jsx");
+  await act(async () => root.render(React.createElement(AccountSecurity)));
+  const buttons = [...dom.window.document.querySelectorAll("button")];
+  const toggle = buttons.find(button => button.textContent === "Use recovery code");
+  await act(async () => toggle.click());
+  const form = [...dom.window.document.querySelectorAll("form")].find(el => el.textContent.includes("Disable MFA"));
+  await act(async () => setInput(form.querySelector("input"), "TEST-RECOVERY"));
+  await act(async () => form.dispatchEvent(new dom.window.Event("submit", { bubbles: true, cancelable: true })));
+  assert.ok(calls.length === 1 && calls[0].googleReauthProof === proof && calls[0].recoveryCode === "TEST-RECOVERY");
+  assert.equal(dom.window.location.hash, "");
+  assert.equal(dom.window.localStorage.length, 0);
+});
+
 test("MFA setup requires a password and does not submit an empty value", async (t) => {
   const calls = [];
   const { root, vite, dom } = await harness(t, "http://localhost/account-security", async (url, options = {}) => {
@@ -311,17 +414,21 @@ test("MFA setup displays the backend error for an incorrect password without ech
     if (pathname.endsWith("/auth/verification-status")) return json({ emailVerified: true, canSetPasswordWithGoogle: false, mfaEnabled: false });
     if (pathname.endsWith("/auth/sessions")) return json({ sessions: [] });
     if (pathname.endsWith("/auth/security-events")) return json({ events: [] });
-    if (pathname.endsWith("/auth/mfa/setup")) return json({ error: "Current password is incorrect" }, 401);
+    if (pathname.endsWith("/auth/csrf")) return json({ csrfToken: "test-csrf" });
+    if (pathname.endsWith("/auth/mfa/setup")) return json({ error: "Current password is incorrect" }, 403);
     return json({});
   });
   const { default: AccountSecurity } = await vite.ssrLoadModule("/src/AccountSecurity.jsx");
   await act(async () => root.render(React.createElement(AccountSecurity)));
+  let expired = false;
+  dom.window.addEventListener("auth:expired", () => { expired = true; });
   const input = dom.window.document.querySelector("#security-mfa-setup-password");
   await act(async () => setInput(input, wrongPassword));
   const setup = [...dom.window.document.querySelectorAll("button")].find(button => button.textContent === "Setup MFA");
   await act(async () => setup.dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true })));
   assert.equal(calls.find(call => call.pathname.endsWith("/auth/mfa/setup")).body.currentPassword, wrongPassword);
   assert.match(dom.window.document.querySelector('[role="status"]').textContent, /Current password is incorrect/);
+  assert.equal(expired, false, "a wrong setup password must not end the signed-in session");
   assert.equal(dom.window.document.body.textContent.includes(wrongPassword), false);
 });
 

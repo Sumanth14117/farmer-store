@@ -258,7 +258,7 @@ test("concurrent verification attempts cannot both succeed", async () => {
 });
 
 test("Google verification invalidates an outstanding OTP challenge", async () => {
-  const email = "google-otp@example.test";
+  const email = "google-otp@gmail.com";
   const userId = await createUser(email);
   const issued = await issue(email);
   const code = await latestOtp();

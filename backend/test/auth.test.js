@@ -326,10 +326,10 @@ test("Google OAuth flow validates state, nonce, verified email, linking, and fir
       force: true
     });
   });
-  async function begin(pathname = "/auth/google/start", token, cookies = jar()) {
+  async function begin(pathname = "/auth/google/start", token, cookies = jar(), body = {}) {
     const start = await request(pathname, {
         method: "POST",
-        body: {},
+        body,
         cookies,
         token
       });
@@ -431,9 +431,13 @@ test("Google OAuth flow validates state, nonce, verified email, linking, and fir
   });
   assert.equal(googleSession.response.status, 200);
   const staleReauth = await begin("/auth/google/reauth/start", googleSession.data.accessToken, flow.cookies);
-  assert.equal(options.max_age, 300);
-  assert.equal(options.prompt, "select_account");
-  assert.deepEqual(options.claims, { id_token: { auth_time: { essential: true } } });
+  assert.equal(options.max_age, undefined, "Google auth_time is verified without an undocumented max_age parameter");
+  assert.equal(options.prompt, undefined);
+  assert.deepEqual(JSON.parse(options.claims), { id_token: { auth_time: { essential: true } } });
+  assert.equal(options.state, staleReauth.state);
+  assert.equal(options.nonce, staleReauth.nonce);
+  assert.equal(options.code_challenge_method, "S256");
+  assert.ok(options.code_challenge);
   result = await callback(staleReauth, { identity: {
     nonce: staleReauth.nonce,
     email_verified: true,
@@ -461,19 +465,24 @@ test("Google OAuth flow validates state, nonce, verified email, linking, and fir
   assert.match(replay.response.headers.get("location"), /invalid_state|expired_flow/);
   assert.equal((await request("/auth/google/link", {
     method: "DELETE",
-    token: googleSession.data.accessToken
+    token: googleSession.data.accessToken,
+    cookies: flow.cookies
   })).response.status, 409);
-  assert.equal((await request("/auth/password", {
+  const passwordUpdate = await request("/auth/password", {
     method: "POST",
     token: googleSession.data.accessToken,
     cookies: flow.cookies,
     body: {
-      newPassword: "google-password"
+      newPassword: "google-password",
+      googleReauthProof: new URLSearchParams(new URL(result.response.headers.get("location")).hash.slice(1)).get("google-reauth")
     }
-  })).response.status, 200);
+  });
+  assert.equal(passwordUpdate.response.status, 200);
+  assert.equal((await request("/auth/me", { token: googleSession.data.accessToken })).response.status, 401);
   assert.equal((await request("/auth/google/link", {
     method: "DELETE",
-    token: googleSession.data.accessToken
+    token: passwordUpdate.data.accessToken,
+    cookies: flow.cookies
   })).response.status, 200);
   assert.equal((await request("/auth/login", {
     method: "POST",
@@ -482,15 +491,18 @@ test("Google OAuth flow validates state, nonce, verified email, linking, and fir
       password: "google-password"
     }
   })).response.status, 200);
+  const ownerCookies = jar();
   const owner = await request("/auth/signup", {
     method: "POST",
+    cookies: ownerCookies,
     body: {
       name: "Link Owner",
       email: "owner@example.test",
       password: "owner-password-12345"
     }
   });
-  const link = await begin("/auth/google/link/start", owner.data.accessToken);
+  await run(gdb, "UPDATE users SET email_verified=TRUE WHERE id=?", [owner.data.user.id]);
+  const link = await begin("/auth/google/link/start", owner.data.accessToken, ownerCookies, { currentPassword: "owner-password-12345" });
   result = await callback(link, {
     identity: {
       nonce: link.nonce,
@@ -502,15 +514,18 @@ test("Google OAuth flow validates state, nonce, verified email, linking, and fir
   });
   assert.match(result.response.headers.get("location"), /linked=1/);
   assert.equal((await get(gdb, "SELECT google_sub FROM users WHERE email='owner@example.test'")).google_sub, "google-sub-owner");
+  const otherCookies = jar();
   const other = await request("/auth/signup", {
     method: "POST",
+    cookies: otherCookies,
     body: {
       name: "Other Owner",
       email: "other-owner@example.test",
       password: "other-password-12345"
     }
   });
-  const collision = await begin("/auth/google/link/start", other.data.accessToken);
+  await run(gdb, "UPDATE users SET email_verified=TRUE WHERE id=?", [other.data.user.id]);
+  const collision = await begin("/auth/google/link/start", other.data.accessToken, otherCookies, { currentPassword: "other-password-12345" });
   result = await callback(collision, {
     identity: {
       nonce: collision.nonce,
@@ -530,6 +545,7 @@ test("Google OAuth flow validates state, nonce, verified email, linking, and fir
       }
     }),
     before = await get(gdb, "SELECT password_hash FROM users WHERE email='existing@example.test'");
+  await run(gdb, "UPDATE users SET email_verified=TRUE WHERE id=?", [existing.data.user.id]);
   const duplicateEmail = await begin();
   result = await callback(duplicateEmail, {
     identity: {

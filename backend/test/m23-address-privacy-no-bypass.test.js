@@ -48,8 +48,12 @@ async function userSession(db, { name, role, email, mfaEnabled = false, mfaCompl
   const user = await get(db, "SELECT * FROM users WHERE id=?", [inserted.lastID]);
   const req = { get: () => "M23 no-bypass integration test", ip: "127.0.0.1", socket: { remoteAddress: "127.0.0.1" } };
   let session;
-  await transaction(db, async () => {
-    session = await createSessionInTransaction(db, user, req, config.jwtSecret, { mfaCompleted });
+  await transaction(db, async tx => {
+    session = await createSessionInTransaction(tx || db, user, req, config.jwtSecret, { mfaCompleted: mfaEnabled || mfaCompleted });
+    // Model a legacy incomplete session only for the negative authorization case.
+    if (mfaEnabled && !mfaCompleted) await run(tx || db, "UPDATE sessions SET mfa_completed_at=NULL WHERE id=?", [
+      require("jsonwebtoken").decode(session.response.accessToken).sid
+    ]);
   });
   return {
     id: inserted.lastID,
@@ -277,7 +281,7 @@ test("M23 address endpoints enforce ownership, roles, MFA and authentication wit
   assert.equal(crossFarmerWrite.status, 404);
 
   assert.equal((await request(`/admin/order-oversight/orders/${orderId}`, { token: customer.token })).status, 403);
-  assert.equal((await request(`/admin/order-oversight/orders/${orderId}`, { token: adminNoMfa.token })).status, 403);
+  assert.equal((await request(`/admin/order-oversight/orders/${orderId}`, { token: adminNoMfa.token })).status, 401);
   const adminView = await request(`/admin/order-oversight/orders/${orderId}`, { token: admin.token });
   assert.equal(adminView.status, 200, JSON.stringify(adminView.data));
   assert.equal(adminView.data.order.address.pincode, privateAddress.pincode);
@@ -331,7 +335,7 @@ test("M23 address endpoints enforce ownership, roles, MFA and authentication wit
       farmerUserId: farmerB.id, expectedCurrentFarmerUserId: farmerA.id, reason: "Coverage changed for this delivery",
     },
   });
-  assert.equal(noMfaReassignment.status, 403);
+  assert.equal(noMfaReassignment.status, 401);
   const reassignmentPath = `/admin/order-requests/fulfillments/${farmerAFulfillment.id}/responsibility`;
   const targetFarmerAttempt = await request(reassignmentPath, {
     token: farmerA.token, csrfSession: farmerA, method: "PATCH", body: {

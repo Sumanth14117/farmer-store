@@ -34,8 +34,12 @@ async function userSession(db, { name, role, email, mfaEnabled = false, mfaCompl
   const user = await get(db, "SELECT * FROM users WHERE id=?", [inserted.lastID]);
   const req = { get: () => "M23.6.1 no-bypass integration test", ip: "127.0.0.1", socket: { remoteAddress: "127.0.0.1" } };
   let session;
-  await transaction(db, async () => {
-    session = await createSessionInTransaction(db, user, req, config.jwtSecret, { mfaCompleted });
+  await transaction(db, async tx => {
+    session = await createSessionInTransaction(tx || db, user, req, config.jwtSecret, { mfaCompleted: mfaEnabled || mfaCompleted });
+    // Model a legacy incomplete session only for the negative authorization case.
+    if (mfaEnabled && !mfaCompleted) await run(tx || db, "UPDATE sessions SET mfa_completed_at=NULL WHERE id=?", [
+      require("jsonwebtoken").decode(session.response.accessToken).sid
+    ]);
   });
   return { id: inserted.lastID, token: session.response.accessToken, refresh: session.refresh, csrf: session.csrf };
 }
@@ -106,7 +110,7 @@ test("exception routes enforce authentication, admin MFA, CSRF and side-effect i
   assert.equal((await request(queueUrl, { token: farmer.token })).status, 403, "farmers cannot read the admin queue");
   assert.equal((await request(detailUrl, { token: customer.token })).status, 403, "customers cannot read admin detail");
   assert.equal((await request(queueUrl, { token: adminUnverified.token })).status, 403, "an unverified admin email is rejected");
-  assert.equal((await request(queueUrl, { token: adminNoMfa.token })).status, 403, "an admin without completed MFA is rejected");
+  assert.equal((await request(queueUrl, { token: adminNoMfa.token })).status, 401, "an admin without completed MFA is rejected");
   assert.equal((await request(queueUrl, { token: admin.token })).status, 200, "a verified, MFA-completed admin can read the queue");
   assert.equal((await request(detailUrl, { token: admin.token })).status, 200);
 

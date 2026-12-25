@@ -36,10 +36,12 @@ let productId;
 async function mfaSession(database, userId, { completed = true } = {}) {
   const user = await get(database, "SELECT * FROM users WHERE id=?", [userId]);
   let session;
-  await transaction(database, async () => {
-    session = await createSessionInTransaction(database, user,
+  await transaction(database, async tx => {
+    const ops = tx || database;
+    session = await createSessionInTransaction(ops, user,
       { get: () => "M23.10 api integration test", ip: "127.0.0.1", socket: { remoteAddress: "127.0.0.1" } },
-      secret, { mfaCompleted: completed });
+      secret, { mfaCompleted: Boolean(user.mfa_enabled) });
+    if (!completed) await run(ops, "UPDATE sessions SET mfa_completed_at=NULL WHERE id=?", [jwt.decode(session.response.accessToken).sid]);
   });
   return session.response.accessToken;
 }
@@ -100,8 +102,8 @@ test("auth, authorization, product, checkout, ownership, and review API integrat
   const pendingMfaInsert = await run(db, "INSERT INTO users(name,email,password,password_hash,is_admin,role,status,email_verified,mfa_enabled) VALUES(?,?,?,?,1,'admin','active',1,1)", ["Pending MFA Admin", "pending-mfa-admin@example.test", adminHash, adminHash]);
   const pendingMfaToken = await mfaSession(db, pendingMfaInsert.lastID, { completed: false });
   const pendingMfa = await request("/admin/stats", { token: pendingMfaToken });
-  assert.equal(pendingMfa.response.status, 403, "an admin session without completed MFA is rejected");
-  assert.equal(pendingMfa.data.error, "MFA verification required");
+  assert.equal(pendingMfa.response.status, 401, "an admin session without completed MFA is rejected");
+  assert.equal(pendingMfa.data.error, "Invalid or expired session");
   const retired = await request("/products", { method: "POST", token: adminToken, body: { name: "Retired Product", price: 10 } });
   assert.equal(retired.response.status, 410);
   assert.equal((await get(db, "SELECT COUNT(*) AS n FROM products WHERE name = 'Retired Product'")).n, 0);
