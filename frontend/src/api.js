@@ -3,7 +3,7 @@ import { clearAuthSignal, writeAuthSignal } from "./authSignal.js";
 
 // Production never falls back to a development URL: a missing VITE_API_BASE_URL means
 // same-origin "/api", and an invalid value throws while the bundle is evaluated.
-const configuredBase = resolveApiBase(import.meta.env?.VITE_API_BASE_URL, Boolean(import.meta.env?.PROD));
+const configuredBase = resolveApiBase(import.meta.env?.VITE_API_BASE_URL, Boolean(import.meta.env?.PROD), import.meta.env?.VITE_E2E_ALLOW_ABSOLUTE_API_BASE === "true");
 export const API_BASE = configuredBase;
 export class ApiError extends Error {
   constructor(message, status, data) {

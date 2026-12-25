@@ -27,6 +27,22 @@ test("development accepts absolute API URLs and trims trailing slashes", () => {
   assert.equal(resolveApiBase("http://127.0.0.1:4000/api/", false), "http://127.0.0.1:4000/api");
 });
 
+test("production keeps the same-origin path by default and when the E2E opt-in is false", () => {
+  assert.equal(resolveApiBase("http://127.0.0.1:4310/api", true), "/api");
+  assert.equal(resolveApiBase("http://127.0.0.1:4310/api", true, false), "/api");
+});
+
+test("E2E opt-in allows an absolute API URL in production builds", () => {
+  assert.equal(resolveApiBase("http://127.0.0.1:4310/api/", true, true), "http://127.0.0.1:4310/api");
+  assert.equal(resolveApiBase("https://e2e-api.example.test/api", true, true), "https://e2e-api.example.test/api");
+});
+
+test("invalid configuration still fails when the E2E opt-in is enabled", () => {
+  assert.throws(() => resolveApiBase("localhost:4000/api", true, true), /must include a scheme/);
+  assert.throws(() => resolveApiBase("api", true, true), /must be an absolute http\(s\) URL or an absolute path/);
+  assert.throws(() => resolveApiBase("ftp://api.example.test", true, true), /must use http or https/);
+});
+
 test("same-origin paths are accepted", () => {
   assert.equal(resolveApiBase("/api", true), "/api");
   assert.equal(resolveApiBase("/api/", true), "/api");

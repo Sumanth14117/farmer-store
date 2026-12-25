@@ -305,7 +305,7 @@ async function main() {
     "--emptyOutDir"
   ], {
     cwd: FRONTEND,
-    env: { ...process.env, VITE_API_BASE_URL: `${API}/api` },
+    env: { ...process.env, VITE_API_BASE_URL: `${API}/api`, VITE_E2E_ALLOW_ABSOLUTE_API_BASE: "true" },
     encoding: "utf8"
   });
   if (build.status !== 0) throw new Error(`frontend build failed:\n${build.stdout}\n${build.stderr}`);

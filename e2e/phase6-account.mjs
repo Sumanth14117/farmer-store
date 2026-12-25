@@ -54,7 +54,7 @@ export async function runPhase6AccountJourneys(ctx) {
       "build", "--outDir", authDist, "--emptyOutDir"
     ], {
       cwd: FRONTEND,
-      env: { ...process.env, VITE_API_BASE_URL: `${AUTH_API}/api` },
+      env: { ...process.env, VITE_API_BASE_URL: `${AUTH_API}/api`, VITE_E2E_ALLOW_ABSOLUTE_API_BASE: "true" },
       encoding: "utf8"
     });
     if (authBuild.status !== 0) throw new Error(`Phase 6 auth frontend build failed:\n${authBuild.stdout}\n${authBuild.stderr}`);
