@@ -7,8 +7,11 @@ const path = require("node:path");
 const root = fs.mkdtempSync(path.join(os.tmpdir(), "demo-import-"));
 const dbPath = path.join(root, "target.sqlite");
 const uploadsPath = path.join(root, "uploads");
-const sourceDatabase = path.resolve(__dirname, "..", "..", "..", "farmer-store-m14-backups", "farmer-store-demo-verified-20261213T231016.sqlite");
-const sourceUploads = path.resolve(__dirname, "..", "data", "m13-demo", "uploads");
+const sourceDatabase = path.join(root, "source-catalogue.sqlite");
+const sourceUploads = path.join(root, "source-uploads");
+const SOURCE_ROW_COUNT = 120;
+const SOURCE_CATEGORIES = ["Vegetables", "Fruits", "Grains", "Spices"];
+const SOURCE_IMAGE_PNG = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=", "base64");
 
 Object.assign(process.env, {
   NODE_ENV: "test",
@@ -27,6 +30,7 @@ const database = require("../db");
 const imageStorage = require("../productImageStorage");
 const sharedDatabase = require("../sharedDatabase");
 const importer = require("../scripts/import-demo-catalogue-to-postgres.cjs");
+const { normalizeCategoryName } = require("../catalogueSchema");
 
 imageStorage.setStorageProvider(null);
 
@@ -39,6 +43,149 @@ function sqliteAll(databaseHandle, sql, params = []) {
       else resolve(rows || []);
     });
   });
+}
+
+function sqliteRun(databaseHandle, sql, params = []) {
+  return new Promise((resolve, reject) => {
+    databaseHandle.run(sql, params, function onResult(error) {
+      if (error) reject(error);
+      else resolve({ lastID: this.lastID, changes: this.changes });
+    });
+  });
+}
+
+function openSqlite(filename, mode) {
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    const handle = new sqlite3.Database(filename, mode, (error) => {
+      if (settled) return;
+      settled = true;
+      if (error) reject(error);
+      else resolve(handle);
+    });
+    handle.on("error", (error) => {
+      if (!settled) {
+        settled = true;
+        reject(error);
+      }
+    });
+  });
+}
+
+function closeSqlite(databaseHandle) {
+  return new Promise((resolve, reject) => {
+    databaseHandle.close((error) => error ? reject(error) : resolve());
+  });
+}
+
+async function buildSourceFixture() {
+  fs.mkdirSync(sourceUploads, { recursive: true });
+  const sourceDb = await openSqlite(sourceDatabase, sqlite3.OPEN_READWRITE | sqlite3.OPEN_CREATE);
+  try {
+    await sqliteRun(sourceDb, `CREATE TABLE product_categories (
+      id INTEGER PRIMARY KEY,
+      name TEXT NOT NULL,
+      normalized_name TEXT NOT NULL,
+      active INTEGER NOT NULL
+    )`);
+    await sqliteRun(sourceDb, `CREATE TABLE products (
+      id INTEGER PRIMARY KEY,
+      name TEXT NOT NULL,
+      description TEXT,
+      price REAL NOT NULL,
+      price_minor INTEGER NOT NULL,
+      unit TEXT,
+      quantity INTEGER NOT NULL,
+      available INTEGER NOT NULL,
+      approval_status TEXT NOT NULL,
+      location TEXT,
+      attributes_json TEXT,
+      normalized_name TEXT,
+      normalized_unit TEXT,
+      catalogue_product_id INTEGER,
+      offer_seed_key TEXT NOT NULL UNIQUE,
+      created_at TEXT,
+      updated_at TEXT,
+      category_id INTEGER NOT NULL
+    )`);
+    await sqliteRun(sourceDb, `CREATE TABLE product_images (
+      id INTEGER PRIMARY KEY,
+      product_id INTEGER NOT NULL,
+      storage_key TEXT NOT NULL,
+      original_name TEXT NOT NULL,
+      mime_type TEXT NOT NULL,
+      file_size INTEGER NOT NULL,
+      sort_order INTEGER NOT NULL,
+      source_type TEXT,
+      rights_status TEXT
+    )`);
+    await sqliteRun(sourceDb, `CREATE TABLE demo_image_attributions (
+      id INTEGER PRIMARY KEY,
+      product_id INTEGER NOT NULL,
+      product_image_id INTEGER NOT NULL,
+      provider TEXT,
+      provider_asset_id TEXT,
+      original_image_url TEXT,
+      source_url TEXT,
+      title TEXT,
+      creator TEXT,
+      creator_url TEXT,
+      license TEXT,
+      license_version TEXT,
+      license_url TEXT,
+      attribution_text TEXT,
+      verified_source_license_url TEXT,
+      original_metadata_json TEXT,
+      imported_at TEXT
+    )`);
+    await sqliteRun(sourceDb, "BEGIN IMMEDIATE");
+    try {
+      for (const [index, category] of SOURCE_CATEGORIES.entries()) {
+        await sqliteRun(sourceDb,
+          "INSERT INTO product_categories(id,name,normalized_name,active) VALUES(?,?,?,1)",
+          [index + 1, category, normalizeCategoryName(category)]);
+      }
+      const fileSize = SOURCE_IMAGE_PNG.length;
+      const timestamp = "2026-01-01T00:00:00.000Z";
+      for (let index = 1; index <= SOURCE_ROW_COUNT; index += 1) {
+        const code = String(index).padStart(3, "0");
+        const name = `Demo Product ${code}`;
+        const storageKey = `demo-product-${code}.png`;
+        const categoryId = ((index - 1) % SOURCE_CATEGORIES.length) + 1;
+        const priceMinor = 1000 + index * 25;
+        await sqliteRun(sourceDb, `INSERT INTO products(
+          id,name,description,price,price_minor,unit,quantity,available,approval_status,location,
+          attributes_json,normalized_name,normalized_unit,catalogue_product_id,offer_seed_key,
+          created_at,updated_at,category_id
+        ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, [
+          index, name, `Demo catalogue item ${code}`, priceMinor / 100, priceMinor, "kg", 5 + (index % 10), 1,
+          "approved", "Demo Farm", "{}", name.toLowerCase(), "kg", null, `demo-offer-${code}`, timestamp, timestamp, categoryId,
+        ]);
+        await sqliteRun(sourceDb, `INSERT INTO product_images(
+          id,product_id,storage_key,original_name,mime_type,file_size,sort_order,source_type,rights_status
+        ) VALUES(?,?,?,?,?,?,?,?,?)`, [
+          index, index, storageKey, `${name}.png`, "image/png", fileSize, 0, "demo", "verified",
+        ]);
+        await sqliteRun(sourceDb, `INSERT INTO demo_image_attributions(
+          id,product_id,product_image_id,provider,provider_asset_id,original_image_url,source_url,title,creator,
+          creator_url,license,license_version,license_url,attribution_text,verified_source_license_url,
+          original_metadata_json,imported_at
+        ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, [
+          index, index, index, "demo-provider", `asset-${code}`, `https://example.test/original/${code}`,
+          `https://example.test/source/${code}`, name, "Demo Creator", "https://example.test/creator", "cc0",
+          "1.0", "https://creativecommons.org/publicdomain/zero/1.0/", `Demo attribution ${code}`,
+          "https://example.test/license", "{}", timestamp,
+        ]);
+        fs.writeFileSync(path.join(sourceUploads, storageKey), SOURCE_IMAGE_PNG);
+      }
+      await sqliteRun(sourceDb, "COMMIT");
+    } catch (error) {
+      await sqliteRun(sourceDb, "ROLLBACK").catch(() => {});
+      throw error;
+    }
+  } finally {
+    await closeSqlite(sourceDb);
+  }
 }
 
 function clone(value) {
@@ -244,9 +391,13 @@ let sourceCategories = [];
 
 test.before(async () => {
   await db.ready;
-  const sourceDb = new sqlite3.Database(sourceDatabase);
-  sourceCategories = await sqliteAll(sourceDb, "SELECT id, normalized_name, active, name FROM product_categories");
-  sourceDb.close();
+  await buildSourceFixture();
+  const sourceDb = await openSqlite(sourceDatabase, sqlite3.OPEN_READONLY);
+  try {
+    sourceCategories = await sqliteAll(sourceDb, "SELECT id, normalized_name, active, name FROM product_categories ORDER BY id");
+  } finally {
+    await closeSqlite(sourceDb);
+  }
   // Normalize to PostgreSQL-style booleans for the fake client.
   sourceCategories = sourceCategories.map((row) => ({ ...row, active: Number(row.active) === 1 }));
 });

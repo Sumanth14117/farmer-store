@@ -22,6 +22,16 @@ const windowsSignalsAreAbrupt = process.platform === "win32";
 
 function sleep(ms) { return new Promise((resolve) => setTimeout(resolve, ms)); }
 
+async function waitForLog(child, predicate, description, timeoutMs = 12000) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (predicate(child.logs())) return;
+    if (child.exitCode !== null) throw new Error(`server exited before ${description}: ${child.logs()}`);
+    await sleep(25);
+  }
+  throw new Error(`server did not reach ${description} within ${timeoutMs} ms: ${child.logs()}`);
+}
+
 async function freePort() {
   const net = require("node:net");
   const server = net.createServer();
@@ -128,6 +138,11 @@ test("a second instance starts HTTP while another owns the lease", async () => {
     await sleep(100);
   }
   assert.equal(acquired, true, "the second instance must acquire the lease after the first releases it");
+  await waitForLog(
+    second.child,
+    (logs) => logs.includes("Singleton workers started"),
+    "singleton worker startup after acquisition"
+  );
   assert.ok(second.child.logs().includes("Singleton workers started"), "singleton workers must start after acquisition");
   assert.equal(second.child.logs().split("Singleton workers started").length - 1, 1, "singleton workers must start exactly once");
 
@@ -176,10 +191,14 @@ test("shutdown during pending acquisition exits cleanly", async () => {
   second.logs = () => logs;
   second.exitPromise = new Promise((resolve) => second.once("exit", (code, signal) => resolve({ code, signal })));
   second.exitPromise.then(() => children.delete(second));
-  await sleep(150);
+  await waitForLog(
+    second,
+    (logs) => logs.includes("API listening on port") && logs.includes("Instance lock is held by another process; keeping API online and retrying."),
+    "pending lock acquisition"
+  );
   second.kill("SIGTERM");
   const exit = await waitForExit(second, 6000);
-  if (!windowsSignalsAreAbrupt) assert.equal(exit.code, 0, `pending acquisition shutdown must exit cleanly: ${second.logs()}`);
+  if (!windowsSignalsAreAbrupt) assert.equal(exit.code, 0, `pending acquisition shutdown must exit cleanly (code=${exit.code}, signal=${exit.signal}): ${second.logs()}`);
   first.child.kill("SIGTERM");
   await waitForExit(first.child, 6000);
 });

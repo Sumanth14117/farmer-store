@@ -88,7 +88,7 @@ async function freshDatabase(name) {
 test("migration 41 adds the durable push queue, is repeatable and rolls back atomically", async () => {
   const db = await freshDatabase("migration");
   try {
-    assert.equal((await get(db, "SELECT MAX(version) AS version FROM schema_migrations")).version, 46);
+    assert.equal((await get(db, "SELECT MAX(version) AS version FROM schema_migrations")).version, 47);
     assert.equal((await get(db, "SELECT COUNT(*) AS n FROM schema_migrations WHERE version=41")).n, 1);
     const columns = (await all(db, "PRAGMA table_info(notification_delivery_jobs)")).map((column) => column.name);
     for (const column of ["status", "attempts", "next_attempt_at", "expires_at", "processing_lease_until", "error_class"]) {
@@ -103,7 +103,7 @@ test("migration 41 adds the durable push queue, is repeatable and rolls back ato
     await run(db, "DROP TABLE notification_delivery_jobs");
     await run(db, "DELETE FROM schema_migrations WHERE version=41");
     await database.migrateDatabase(db);
-    assert.equal((await get(db, "SELECT MAX(version) AS version FROM schema_migrations")).version, 46);
+    assert.equal((await get(db, "SELECT MAX(version) AS version FROM schema_migrations")).version, 47);
     assert.equal((await get(db, "SELECT COUNT(*) AS n FROM users WHERE email='kept-m22@example.test'")).n, 1, "an upgrade preserves existing rows");
 
     await run(db, "DROP TABLE notification_delivery_jobs");

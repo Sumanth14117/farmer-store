@@ -470,7 +470,7 @@ test("migration 45 adds lifecycle cycles to existing exceptions and is repeatabl
     await db.closeAsync().catch(() => {});
     fs.rmSync(directory, { recursive: true, force: true });
   });
-  assert.equal((await get(db, "SELECT MAX(version) AS version FROM schema_migrations")).version, 46);
+  assert.equal((await get(db, "SELECT MAX(version) AS version FROM schema_migrations")).version, 47);
   const exceptionColumns = new Map((await all(db, "PRAGMA table_info(order_delivery_exceptions)")).map((row) => [row.name, row]));
   assert.equal(exceptionColumns.get("lifecycle_cycle").notnull, 1);
   assert.equal(exceptionColumns.get("lifecycle_cycle").dflt_value, "1");
@@ -502,7 +502,7 @@ test("migration 45 adds lifecycle cycles to existing exceptions and is repeatabl
   await run(db, "ALTER TABLE order_delivery_exceptions DROP COLUMN lifecycle_cycle");
   await run(db, "DELETE FROM schema_migrations WHERE version=45");
   await database.migrateDatabase(db);
-  assert.equal((await get(db, "SELECT MAX(version) AS version FROM schema_migrations")).version, 46);
+  assert.equal((await get(db, "SELECT MAX(version) AS version FROM schema_migrations")).version, 47);
   assert.equal((await get(db, "SELECT lifecycle_cycle FROM order_delivery_exceptions WHERE id=?", [exceptionId])).lifecycle_cycle, 1);
   assert.equal((await get(db, "SELECT lifecycle_cycle FROM order_delivery_exception_events WHERE exception_id=?", [exceptionId])).lifecycle_cycle, 1);
 
