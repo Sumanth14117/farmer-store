@@ -167,7 +167,8 @@ test("M13 demo database creation requires explicit apply and refuses to overwrit
 
   const applied = spawnSync(process.execPath, [script, "--database", database, "--apply"], { cwd: repoRoot, encoding: "utf8", timeout: 120000 });
   assert.equal(applied.status, 0, applied.stderr);
-  assert.match(applied.stdout, /"migrationVersion": 47/);
+  const metadata = JSON.parse(applied.stdout);
+  assert.ok(Number.isSafeInteger(metadata.migrationVersion) && metadata.migrationVersion >= 48);
   const overwrite = spawnSync(process.execPath, [script, "--database", database, "--apply"], { cwd: repoRoot, encoding: "utf8", timeout: 120000 });
   assert.notEqual(overwrite.status, 0);
   assert.match(overwrite.stderr, /Refusing to overwrite an existing M13 database/);
