@@ -245,10 +245,18 @@ async function admitComposite(db, scopes, now = Date.now()) {
   const identities = new Set(prepared.map(p => `${p.scope}:${p.keyHash}:${p.windowStart}`));
   if (identities.size !== prepared.length) throw new Error("Duplicate rate-limit scope in admission request");
   let decision;
-  await transaction(db, async () => {
+  await transaction(db, async tx => {
+    const ops = tx || db;
+    // Serialize admissions per scope across PostgreSQL workers, including
+    // capacity checks and first inserts. Sort locks to prevent deadlocks.
+    if (ops.client === "postgres") {
+      for (const scope of [...new Set(prepared.map(item => item.scope))].sort()) {
+        await get(ops, "SELECT pg_advisory_xact_lock(hashtext(?))", [`farmer-store-auth-rate-limit:${scope}`]);
+      }
+    }
     const current = [];
     for (const item of prepared) {
-      const row = await get(db, "SELECT id,count,expires_at FROM auth_rate_limits WHERE scope=? AND key_hash=? AND window_start=?", [item.scope, item.keyHash, item.windowStart]);
+      const row = await get(ops, "SELECT id,count,expires_at FROM auth_rate_limits WHERE scope=? AND key_hash=? AND window_start=?", [item.scope, item.keyHash, item.windowStart]);
       const count = row?.count || 0;
       const retryAfter = Math.max(1, Math.ceil((item.expiresAt - now) / 1000));
       current.push({ ...item, row, count, retryAfter });
@@ -263,7 +271,7 @@ async function admitComposite(db, scopes, now = Date.now()) {
       if (!item.row) newRowsByScope.set(item.scope, (newRowsByScope.get(item.scope) || 0) + 1);
     }
     for (const [scope, needed] of newRowsByScope) {
-      const capacity = await ensureScopeCapacity(db, scope, needed, now);
+      const capacity = await ensureScopeCapacity(ops, scope, needed, now);
       if (!capacity.ok) {
         decision = { allowed: false, reason: "capacity", scope, count: capacity.count, max: capacity.max, retryAfter: 60 };
         return;
@@ -271,10 +279,10 @@ async function admitComposite(db, scopes, now = Date.now()) {
     }
     for (const item of current) {
       if (item.row) {
-        const updated = await run(db, "UPDATE auth_rate_limits SET count=count+1 WHERE id=? AND count=?", [item.row.id, item.count]);
+        const updated = await run(ops, "UPDATE auth_rate_limits SET count=count+1 WHERE id=? AND count=?", [item.row.id, item.count]);
         if (updated.changes !== 1) throw new Error("Rate-limit admission lost its serialized counter update");
       } else {
-        await run(db, "INSERT INTO auth_rate_limits(scope,key_hash,window_start,window_ms,count,expires_at) VALUES(?,?,?,?,1,?)", [item.scope, item.keyHash, item.windowStart, item.windowMs, item.expiresAt]);
+        await run(ops, "INSERT INTO auth_rate_limits(scope,key_hash,window_start,window_ms,count,expires_at) VALUES(?,?,?,?,1,?)", [item.scope, item.keyHash, item.windowStart, item.windowMs, item.expiresAt]);
       }
     }
     decision = { allowed: true, scopes: current.map(item => ({ scope: item.scope, count: item.count + 1, max: item.max })) };

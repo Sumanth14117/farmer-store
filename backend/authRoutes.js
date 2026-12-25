@@ -62,6 +62,21 @@ function createAuthRouter({ db, secret, auth, rateLimit, googleClient, enumerati
   function mfaBindingCookieOptions() {
     return { httpOnly: true, secure: config.cookieSecure, sameSite: config.cookieSameSite, path: "/api/auth", maxAge: MFA_CHALLENGE_TTL_MS };
   }
+  const mfaAttemptLimit = operation => SRL.createAuthRateLimitMiddleware(db, {
+    scopesFn: req => [{ scope: "account", key: `${operation}:${req.user.id}` }],
+    message: "Too many attempts. Try again later.",
+  });
+  function consumeGoogleProof(ops, req, operation) {
+    const proof = req.body?.googleReauthProof;
+    if (typeof proof !== "string" || proof.length < 32 || proof.length > 200) {
+      const error = new Error("Google verification required"); error.code = "INVALID_REAUTH_PROOF"; throw error;
+    }
+    const now = new Date().toISOString();
+    return run(ops, "UPDATE google_reauth_proofs SET consumed_at=? WHERE token_hash=? AND user_id=? AND session_id=? AND operation=? AND consumed_at IS NULL AND expires_at>?",
+      [now, S.hash(proof), req.user.id, req.user.session_id, operation, now]).then(result => {
+      if (result.changes !== 1) { const error = new Error("Google verification required"); error.code = "INVALID_REAUTH_PROOF"; throw error; }
+    });
+  }
   function clearMfaBinding(res) {
     res.clearCookie(MFA_BINDING_COOKIE, { path: "/api/auth", sameSite: config.cookieSameSite, secure: config.cookieSecure });
   }
@@ -91,26 +106,33 @@ function createAuthRouter({ db, secret, auth, rateLimit, googleClient, enumerati
     // recent reauth for sensitive action: require current password (done above)
     try {
       const hashed = await PS.hashPassword(v.normalized);
-      await transaction(db, async () => {
+      const session = await transaction(db, async tx => {
+        const ops = tx || db;
+        const account = await get(ops, "SELECT * FROM users WHERE id=?" + (ops.client === "postgres" ? " FOR UPDATE" : ""), [req.user.id]);
+        const active = await get(ops, "SELECT id,mfa_completed_at FROM sessions WHERE id=? AND user_id=? AND revoked_at IS NULL AND expires_at>?", [req.user.session_id, req.user.id, new Date().toISOString()]);
+        if (!account || account.status !== "active" || !active || account.password_hash !== req.user.password_hash || account.google_sub !== req.user.google_sub) {
+          const error = new Error("Authentication state changed"); error.code = "AUTH_STATE_CHANGED"; throw error;
+        }
         if (googleProofHash) {
-          const consumed = await run(db, "UPDATE google_reauth_proofs SET consumed_at=? WHERE token_hash=? AND user_id=? AND session_id=? AND operation='set_password' AND consumed_at IS NULL AND expires_at>?", [new Date().toISOString(), googleProofHash, req.user.id, req.user.session_id, new Date().toISOString()]);
+          const consumed = await run(ops, "UPDATE google_reauth_proofs SET consumed_at=? WHERE token_hash=? AND user_id=? AND session_id=? AND operation='set_password' AND consumed_at IS NULL AND expires_at>?", [new Date().toISOString(), googleProofHash, req.user.id, req.user.session_id, new Date().toISOString()]);
           if (consumed.changes !== 1) {
             const error = new Error("Google reauthentication proof is expired, invalid, or already used");
             error.code = "INVALID_REAUTH_PROOF";
             throw error;
           }
         }
-        await run(db, "UPDATE users SET password=?, password_hash=?, password_changed_at=CURRENT_TIMESTAMP WHERE id=?", [hashed, hashed, req.user.id]);
-        // revoke all other sessions
-        await S.revokeOtherSessions(db, req.user.id, req.user.session_id);
+        await run(ops, "UPDATE users SET password=?, password_hash=?, password_changed_at=CURRENT_TIMESTAMP WHERE id=?", [hashed, hashed, req.user.id]);
+        await S.revokeAllSessions(ops, req.user.id);
+        await SE.recordSecurityEvent(ops, { userId: req.user.id, eventType: "password_changed", ipHash: ipHashReq(req) });
+        const updated = await get(ops, "SELECT * FROM users WHERE id=?", [req.user.id]);
+        return S.createSessionInTransaction(ops, updated, req, secret, { mfaCompleted: Boolean(updated.mfa_enabled && active.mfa_completed_at) });
       });
-      await SE.recordSecurityEvent(db, { userId: req.user.id, eventType: "password_changed", ipHash: ipHashReq(req), userAgent: req.get("user-agent") });
+      S.setSessionCookies(res, session);
       // notify
-      const u = await get(db, "SELECT email FROM users WHERE id=?", [req.user.id]);
-      if (u) await EO.enqueue(db, { to: u.email, category: "password_change", subject: "Password changed", body: "Your password was changed. If this was not you, reset it immediately." }).catch(()=>{});
-      return res.json({ ok: true });
+      await EO.enqueue(db, { to: req.user.email, category: "password_change", subject: "Password changed", body: "Your password was changed. If this was not you, reset it immediately." }).catch(()=>{});
+      return res.json({ ok: true, ...session.response });
     } catch (error) {
-      if (error.code === "INVALID_REAUTH_PROOF") return res.status(401).json({ error: "Google reauthentication proof is expired or already used" });
+      if (error.code === "INVALID_REAUTH_PROOF" || error.code === "AUTH_STATE_CHANGED") return res.status(401).json({ error: "Authentication verification expired or already used" });
       return res.status(500).json({ error: "Unable to update password" });
     }
   });
@@ -249,7 +271,8 @@ function createAuthRouter({ db, secret, auth, rateLimit, googleClient, enumerati
       if (ver.needsRehash || ver.legacy) {
         try {
           const newHash = await PS.hashPassword(PS.normalizePassword(password));
-          await run(db, "UPDATE users SET password=?, password_hash=? WHERE id=?", [newHash, newHash, u.id]);
+          const rehashed = await run(db, "UPDATE users SET password=?, password_hash=? WHERE id=? AND password_hash=?", [newHash, newHash, u.id, hash]);
+          if (rehashed.changes === 1) u.password_hash = newHash;
         } catch {}
       }
       // reset failed login count
@@ -300,7 +323,7 @@ function createAuthRouter({ db, secret, auth, rateLimit, googleClient, enumerati
       }
 
       await SE.recordSecurityEvent(db, { userId: u.id, eventType: "login_success", metadata: { method: "password" }, ipHash: ipHashReq(req) });
-      return res.json(await S.makeSession(db, u, req, res, secret));
+      return res.json(await S.makeSession(db, u, req, res, secret, { expectedPasswordHash: u.password_hash }));
     } catch {
       return res.status(500).json({ error: "Unable to sign in" });
     }
@@ -325,9 +348,11 @@ function createAuthRouter({ db, secret, auth, rateLimit, googleClient, enumerati
     const expectedHash = crypto.createHash("sha256").update(claims.csecret).digest("hex");
     let outcome;
     try {
-      outcome = await transaction(db, async () => {
-        const challenge = await get(db, "SELECT * FROM mfa_challenges WHERE id=? AND user_id=?", [claims.cid, u.id]);
-        if (!challenge || challenge.used_at || new Date(challenge.expires_at) <= new Date() || challenge.challenge_hash !== expectedHash) return { ok: false, invalidChallenge: true };
+      outcome = await transaction(db, async tx => {
+        const ops = tx || db;
+        const challenge = await get(ops, "SELECT * FROM mfa_challenges WHERE id=? AND user_id=?", [claims.cid, u.id]);
+        const challengeExpiry = challenge ? S.timestampMs(challenge.expires_at) : NaN;
+        if (!challenge || challenge.used_at || !Number.isFinite(challengeExpiry) || challengeExpiry <= Date.now() || challenge.challenge_hash !== expectedHash) return { ok: false, invalidChallenge: true };
         const challengePurpose = challenge.purpose || "password";
         const tokenPurpose = claims.purpose || "password";
         if (challengePurpose !== tokenPurpose) return { ok: false, invalidChallenge: true };
@@ -338,30 +363,32 @@ function createAuthRouter({ db, secret, auth, rateLimit, googleClient, enumerati
             return { ok: false, invalidChallenge: true };
           }
         }
-        const current = await get(db, "SELECT * FROM users WHERE id=? AND status='active' AND mfa_enabled=TRUE", [u.id]);
+        // Lock the account while verifying and consuming the factor, so a
+        // concurrent disable or enrollment cannot replace it mid-challenge.
+        const current = await get(ops, "SELECT * FROM users WHERE id=? AND status='active' AND mfa_enabled=TRUE" + (ops.client === "postgres" ? " FOR UPDATE" : ""), [u.id]);
         if (!current) return { ok: false, invalidChallenge: true };
         if (recoveryCode) {
-          const codes = current.mfa_recovery_codes_json ? JSON.parse(current.mfa_recovery_codes_json) : [];
+          const codes = current.mfa_recovery_codes_json ? (Array.isArray(current.mfa_recovery_codes_json) ? current.mfa_recovery_codes_json : JSON.parse(current.mfa_recovery_codes_json)) : [];
           const hash = MFA.hashRecoveryCode(recoveryCode);
           const index = codes.indexOf(hash);
           if (index < 0) return { ok: false };
-          const used = await run(db, "UPDATE mfa_challenges SET used_at=CURRENT_TIMESTAMP WHERE id=? AND user_id=? AND used_at IS NULL AND expires_at>?", [claims.cid, u.id, new Date().toISOString()]);
+          const used = await run(ops, "UPDATE mfa_challenges SET used_at=CURRENT_TIMESTAMP WHERE id=? AND user_id=? AND used_at IS NULL AND expires_at>?", [claims.cid, u.id, new Date().toISOString()]);
           if (used.changes !== 1) return { ok: false, invalidChallenge: true };
           const remaining = codes.filter((_, i) => i !== index);
-          const consumed = await run(db, "UPDATE users SET mfa_recovery_codes_json=? WHERE id=? AND mfa_recovery_codes_json=?", [JSON.stringify(remaining), u.id, current.mfa_recovery_codes_json]);
+          const consumed = await run(ops, "UPDATE users SET mfa_recovery_codes_json=? WHERE id=? AND mfa_recovery_codes_json=?", [JSON.stringify(remaining), u.id, Array.isArray(current.mfa_recovery_codes_json) ? JSON.stringify(current.mfa_recovery_codes_json) : current.mfa_recovery_codes_json]);
           if (consumed.changes !== 1) return { ok: false };
-          const session = await S.createSessionInTransaction(db, current, req, secret, { mfaCompleted: true });
+          const session = await S.createSessionInTransaction(ops, current, req, secret, { mfaCompleted: true });
           return { ok: true, user: current, session };
         }
         if (!code || !current.mfa_secret_ciphertext) return { ok: false };
         const secretPlain = MFA.decryptSecret(current.mfa_secret_ciphertext);
         const verified = MFA.verifyTotp(secretPlain, code, current.mfa_last_used_step);
         if (!verified.ok) return { ok: false };
-        const used = await run(db, "UPDATE mfa_challenges SET used_at=CURRENT_TIMESTAMP WHERE id=? AND user_id=? AND used_at IS NULL AND expires_at>?", [claims.cid, u.id, new Date().toISOString()]);
+        const used = await run(ops, "UPDATE mfa_challenges SET used_at=CURRENT_TIMESTAMP WHERE id=? AND user_id=? AND used_at IS NULL AND expires_at>?", [claims.cid, u.id, new Date().toISOString()]);
         if (used.changes !== 1) return { ok: false, invalidChallenge: true };
-        const consumed = await run(db, "UPDATE users SET mfa_last_used_step=? WHERE id=? AND (mfa_last_used_step IS NULL OR mfa_last_used_step<?)", [verified.step, u.id, verified.step]);
+        const consumed = await run(ops, "UPDATE users SET mfa_last_used_step=? WHERE id=? AND (mfa_last_used_step IS NULL OR mfa_last_used_step<?)", [verified.step, u.id, verified.step]);
         if (consumed.changes !== 1) return { ok: false };
-        const session = await S.createSessionInTransaction(db, current, req, secret, { mfaCompleted: true });
+        const session = await S.createSessionInTransaction(ops, current, req, secret, { mfaCompleted: true });
         return { ok: true, user: current, session };
       });
     } catch {
@@ -462,10 +489,14 @@ function createAuthRouter({ db, secret, auth, rateLimit, googleClient, enumerati
     catch { return res.status(500).send("Unable to start Google sign-in"); }
   });
 
-  router.post("/google/link/start", auth, rateLimit, async (req, res) => {
+  router.post("/google/link/start", auth, rateLimit, mfaAttemptLimit("google-link"), async (req, res) => {
+    if (!(await S.ensureCsrf(req, res, db))) return res.status(403).json({ error: "CSRF validation failed" });
     if (!google) return res.status(503).json({ error: "Google sign-in is not configured" });
     try {
-      const state = S.random(), nonce = S.random(), { codeVerifier, codeChallenge } = await google.generateCodeVerifierAsync();
+      if (!req.user.email_verified || !req.user.password_hash ||
+          !(await PS.verifyPassword(req.body?.currentPassword || "", req.user.password_hash)).ok)
+        return res.status(403).json({ error: "Current password verification required" });
+      const state = req.body?.oauth_proxy === true ? `p.${S.random()}` : S.random(), nonce = S.random(), { codeVerifier, codeChallenge } = await google.generateCodeVerifierAsync();
       await run(db, "DELETE FROM oauth_flows WHERE expires_at<=?", [new Date().toISOString()]);
       await run(db, "INSERT INTO oauth_flows(state_hash,nonce_hash,code_verifier_ciphertext,intent,user_id,session_id,created_at,expires_at) VALUES(?,?,?,'link',?,?,?,?)", [S.hash(state), S.hash(nonce), _enc(codeVerifier), req.user.id, req.user.session_id, new Date().toISOString(), new Date(Date.now() + 10 * 60 * 1000).toISOString()]);
       res.cookie(oauthStateCookieName(state), state, { httpOnly: true, secure: config.cookieSecure, sameSite: "lax", path: "/api/auth/google", maxAge: 600000 });
@@ -479,12 +510,26 @@ function createAuthRouter({ db, secret, auth, rateLimit, googleClient, enumerati
     try {
       const account = await get(db, "SELECT id,password_hash,google_sub,status FROM users WHERE id=?", [req.user.id]);
       if (!account || account.status !== "active" || account.password_hash || !account.google_sub) return res.status(409).json({ error: "Google reauthentication is unavailable for this account" });
-      const state = S.random(), nonce = S.random(), { codeVerifier, codeChallenge } = await google.generateCodeVerifierAsync();
+      const purpose = req.body?.operation || "set_password";
+      if (!["set_password", "mfa_setup", "mfa_disable"].includes(purpose)) return res.status(400).json({ error: "Invalid verification purpose" });
+      const eligibility = await get(db, "SELECT mfa_enabled FROM users WHERE id=?", [req.user.id]);
+      if ((purpose === "mfa_setup" && eligibility.mfa_enabled) || (purpose === "mfa_disable" && !eligibility.mfa_enabled)) return res.status(409).json({ error: "MFA state changed" });
+      const admission = await SRL.admit(db, { scope: "account", key: `google-reauth:${req.user.id}` });
+      if (!admission.allowed) {
+        if (admission.reason === "capacity") return res.status(503).json({ error: "Service temporarily unavailable" });
+        res.set("Retry-After", String(admission.retryAfter));
+        return res.status(429).json({ error: "Too many attempts" });
+      }
+      const state = req.body?.oauth_proxy === true ? `p.${S.random()}` : S.random(), nonce = S.random(), { codeVerifier, codeChallenge } = await google.generateCodeVerifierAsync();
       const now = new Date(), expires = new Date(now.getTime() + 10 * 60 * 1000);
       await run(db, "DELETE FROM google_reauth_flows WHERE expires_at<=?", [now.toISOString()]);
-      await run(db, "INSERT INTO google_reauth_flows(state_hash,nonce_hash,code_verifier_ciphertext,user_id,session_id,operation,created_at,expires_at) VALUES(?,?,?,?,?,'set_password',?,?)", [S.hash(state), S.hash(nonce), _enc(codeVerifier), req.user.id, req.user.session_id, now.toISOString(), expires.toISOString()]);
+      await run(db, "INSERT INTO google_reauth_flows(state_hash,nonce_hash,code_verifier_ciphertext,user_id,session_id,operation,created_at,expires_at) VALUES(?,?,?,?,?,?,?,?)", [S.hash(state), S.hash(nonce), _enc(codeVerifier), req.user.id, req.user.session_id, purpose, now.toISOString(), expires.toISOString()]);
       res.cookie(oauthStateCookieName(state), state, { httpOnly: true, secure: config.cookieSecure, sameSite: "lax", path: "/api/auth/google", maxAge: 600000 });
-      return res.json({ url: google.generateAuthUrl({ access_type: "online", scope: ["openid","email","profile"], state, nonce, code_challenge: codeChallenge, code_challenge_method: "S256", prompt: "select_account", max_age: GOOGLE_REAUTH_MAX_AGE_SECONDS, claims: { id_token: { auth_time: { essential: true } } } }) });
+      // Google's client serializes query values as strings. Google documents
+      // requesting auth_time through the JSON claims parameter. Its web OAuth
+      // endpoint does not document prompt=login or max_age, so enforce freshness
+      // from the signed claim on return instead of relying on a prompt.
+      return res.json({ url: google.generateAuthUrl({ access_type: "online", scope: ["openid","email","profile"], state, nonce, code_challenge: codeChallenge, code_challenge_method: "S256", claims: JSON.stringify({ id_token: { auth_time: { essential: true } } }) }) });
     } catch { return res.status(500).json({ error: "Unable to start Google reauthentication" }); }
   });
 
@@ -523,8 +568,9 @@ function createAuthRouter({ db, secret, auth, rateLimit, googleClient, enumerati
     // same-origin /api proxy, which sends the frontend state cookie.
     if (google && !proxyJson && state.startsWith("p.") && (code || oauthError)) {
       try {
-        const pending = await get(db, "SELECT state_hash FROM oauth_flows WHERE state_hash=? AND intent='login' AND expires_at>?", [S.hash(state), new Date().toISOString()]);
-        if (pending) {
+        const pending = await get(db, "SELECT state_hash FROM oauth_flows WHERE state_hash=? AND intent IN ('login','link') AND expires_at>?", [S.hash(state), new Date().toISOString()]);
+        const pendingReauth = await get(db, "SELECT state_hash FROM google_reauth_flows WHERE state_hash=? AND expires_at>?", [S.hash(state), new Date().toISOString()]);
+        if (pending || pendingReauth) {
           // Keep code and state out of the relay URL query so CDN/proxy logs,
           // Referer headers and caches never see them. The relay page reads the
           // fragment, clears it from history, and POSTs the values as JSON.
@@ -566,16 +612,17 @@ function createAuthRouter({ db, secret, auth, rateLimit, googleClient, enumerati
     try {
       callbackStage = "consume_flow";
       operation = "oauth_flow.consume";
-      const flow = await transaction(db, async () => {
+      const flow = await transaction(db, async tx => {
+        const ops = tx || db;
         const now = new Date().toISOString(), stateHash = S.hash(state);
-        const ordinary = await get(db, "SELECT * FROM oauth_flows WHERE state_hash=? AND expires_at>?", [stateHash, now]);
+        const ordinary = await get(ops, "SELECT * FROM oauth_flows WHERE state_hash=? AND expires_at>?", [stateHash, now]);
         if (ordinary) {
-          const removed = await run(db, "DELETE FROM oauth_flows WHERE state_hash=? AND expires_at>?", [stateHash, now]);
+          const removed = await run(ops, "DELETE FROM oauth_flows WHERE state_hash=? AND expires_at>?", [stateHash, now]);
           return removed.changes === 1 ? { ...ordinary, flow_kind: "oauth" } : null;
         }
-        const reauth = await get(db, "SELECT * FROM google_reauth_flows WHERE state_hash=? AND expires_at>?", [stateHash, now]);
+        const reauth = await get(ops, "SELECT * FROM google_reauth_flows WHERE state_hash=? AND expires_at>?", [stateHash, now]);
         if (!reauth) return null;
-        const removed = await run(db, "DELETE FROM google_reauth_flows WHERE state_hash=? AND expires_at>?", [stateHash, now]);
+        const removed = await run(ops, "DELETE FROM google_reauth_flows WHERE state_hash=? AND expires_at>?", [stateHash, now]);
         return removed.changes === 1 ? { ...reauth, intent: "reauth_password", flow_kind: "reauth" } : null;
       });
       if (!flow) return redirectTo(`/auth/callback?error=expired_flow`);
@@ -584,10 +631,17 @@ function createAuthRouter({ db, secret, auth, rateLimit, googleClient, enumerati
       const { tokens } = await google.getToken({ code, codeVerifier: _dec(flow.code_verifier_ciphertext), redirect_uri: config.googleCallbackUrl });
       const ticket = await google.verifyIdToken({ idToken: tokens.id_token, audience: config.googleClientId });
       const p = ticket.getPayload();
-      if (!p || p.nonce === undefined || S.hash(p.nonce) !== flow.nonce_hash || !p.email_verified || !p.sub || !p.email || String(p.email).length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(p.email))) return redirectTo(`/auth/callback?error=identity_verification_failed`);
+      if (!p || typeof p.nonce !== "string" || S.hash(p.nonce) !== flow.nonce_hash || p.email_verified !== true ||
+          typeof p.sub !== "string" || !p.sub || typeof p.email !== "string" || p.email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(p.email))
+        return redirectTo(flow.flow_kind === "reauth" ? `/account-security?error=reauth_identity` : `/auth/callback?error=identity_verification_failed`);
       googleIdentityValidated = true;
       if (flow.flow_kind === "reauth") {
-        if (!hasFreshGoogleAuthTime(p.auth_time) || !Number.isSafeInteger(p.exp)) return redirectTo(`/account-security?error=reauth_stale`);
+        const startedMs = S.timestampMs(flow.created_at);
+        // Google verifies the signed auth_time claim. Account selection alone
+        // is not reauthentication. Allow a small clock skew at flow start.
+        if (!hasFreshGoogleAuthTime(p.auth_time) || !Number.isSafeInteger(p.exp) ||
+            !Number.isFinite(startedMs) || p.auth_time * 1000 < startedMs - 30000 ||
+            !["set_password", "mfa_setup", "mfa_disable"].includes(flow.operation)) return redirectTo(`/account-security?error=reauth_stale`);
         const account = await get(db, "SELECT id,password_hash,google_sub,status FROM users WHERE id=?", [flow.user_id]);
         const session = await get(db, "SELECT id FROM sessions WHERE id=? AND user_id=? AND revoked_at IS NULL AND expires_at>?", [flow.session_id, flow.user_id, new Date().toISOString()]);
         if (!account || account.status !== "active" || account.password_hash || account.google_sub !== p.sub || !session) return redirectTo(`/account-security?error=reauth_identity`);
@@ -595,43 +649,65 @@ function createAuthRouter({ db, secret, auth, rateLimit, googleClient, enumerati
         const proof = crypto.randomBytes(32).toString("base64url"), now = Date.now();
         const expires = new Date(Math.min(now + 5 * 60 * 1000, p.exp * 1000)).toISOString();
         try {
-          await run(db, "INSERT INTO google_reauth_proofs(id,user_id,session_id,operation,token_hash,id_token_hash,expires_at,created_at) VALUES(?,?,?,'set_password',?,?,?,?)", [crypto.randomBytes(16).toString("base64url"), account.id, session.id, crypto.createHash("sha256").update(proof).digest("hex"), idTokenHash, expires, new Date(now).toISOString()]);
+          await run(db, "INSERT INTO google_reauth_proofs(id,user_id,session_id,operation,token_hash,id_token_hash,expires_at,created_at) VALUES(?,?,?,?,?,?,?,?)", [crypto.randomBytes(16).toString("base64url"), account.id, session.id, flow.operation, crypto.createHash("sha256").update(proof).digest("hex"), idTokenHash, expires, new Date(now).toISOString()]);
         } catch { return redirectTo(`/account-security?error=reauth_replayed`); }
-        return redirectTo(`/account-security#google-reauth=${encodeURIComponent(proof)}`);
+        return redirectTo(flow.operation === "set_password" ? `/account-security#google-reauth=${encodeURIComponent(proof)}`
+          : `/account-security#mfa-reauth=${encodeURIComponent(proof)}&purpose=${flow.operation}`);
       }
       if (flow.intent === "link") {
-        const session = await get(db, "SELECT id FROM sessions WHERE id=? AND user_id=? AND revoked_at IS NULL AND expires_at>?", [flow.session_id, flow.user_id, new Date().toISOString()]);
-        if (!session) return redirectTo(`/auth/callback?error=session_expired`);
-        const collision = await get(db, "SELECT id FROM users WHERE google_sub=? AND id<>?", [p.sub, flow.user_id]);
-        if (collision) return redirectTo(`/auth/callback?error=account_already_linked`);
-        await run(db, "UPDATE users SET google_sub=? WHERE id=?", [p.sub, flow.user_id]);
+        const linked = await transaction(db, async tx => {
+          const ops = tx || db;
+          const account = await get(ops, "SELECT id,status,email_verified,password_hash,google_sub FROM users WHERE id=?" + (ops.client === "postgres" ? " FOR UPDATE" : ""), [flow.user_id]);
+          const session = await get(ops, "SELECT id FROM sessions WHERE id=? AND user_id=? AND revoked_at IS NULL AND expires_at>?", [flow.session_id, flow.user_id, new Date().toISOString()]);
+          if (!account || account.status !== "active" || !account.email_verified || !account.password_hash || !session) return "session_expired";
+          const collision = await get(ops, "SELECT id FROM users WHERE google_sub=? AND id<>?", [p.sub, flow.user_id]);
+          if (collision || (account.google_sub && account.google_sub !== p.sub)) return "account_already_linked";
+          await run(ops, "UPDATE users SET google_sub=? WHERE id=?", [p.sub, flow.user_id]);
+          await S.revokeAllSessions(ops, flow.user_id);
+          await SE.recordSecurityEvent(ops, { userId: flow.user_id, eventType: "google_linked" });
+          return "linked";
+        });
+        if (linked !== "linked") return redirectTo(`/auth/callback?error=${linked}`);
         return redirectTo(`/auth/callback?linked=1`);
       }
       callbackStage = "create_or_link_account";
       operation = "user.lookup.google_sub";
-      const created = await transaction(db, async () => {
-        let account = await get(db, "SELECT * FROM users WHERE google_sub=?", [p.sub]);
+      const created = await transaction(db, async tx => {
+        const ops = tx || db;
+        let account = await get(ops, "SELECT * FROM users WHERE google_sub=?", [p.sub]);
         if (account) return { account };
         operation = "user.lookup.email";
-        const emailUser = await get(db, "SELECT id,email_verified,google_sub,status FROM users WHERE email=? COLLATE NOCASE", [String(p.email).toLowerCase()]);
+        const emailUser = await get(ops, "SELECT id,email_verified,google_sub,status,role,mfa_enabled FROM users WHERE email=? COLLATE NOCASE" + (ops.client === "postgres" ? " FOR UPDATE" : ""), [String(p.email).toLowerCase()]);
         if (emailUser) {
-          // A pending password registration whose email Google has just verified is
-          // safe to link automatically. A verified password account still requires
-          // the explicit link flow so a Google login can never seize it silently.
-          if (Number(emailUser.email_verified) === 0 && !emailUser.google_sub && emailUser.status === "active") {
+          // The registrant may be an attacker. Preserve the account's data but
+          // discard all credentials and pending proofs before accepting Google.
+          // Verified or privileged accounts must use explicit linking.
+          // Google is authoritative for Gmail and hosted-domain accounts.
+          // A verified third-party address may have changed owners since Google
+          // initially verified it, so it cannot authorize this automatic link.
+          const googleOwnsEmail = /@gmail\.com$/i.test(p.email) || (typeof p.hd === "string" && p.hd.length > 0);
+          if (googleOwnsEmail && Number(emailUser.email_verified) === 0 && !emailUser.google_sub && emailUser.status === "active" &&
+              emailUser.role === "customer" && !emailUser.mfa_enabled) {
             operation = "user.update.link_pending";
-            await run(db, "UPDATE users SET google_sub=?,email_verified=TRUE,email_verified_at=CURRENT_TIMESTAMP WHERE id=? AND email_verified=FALSE AND google_sub IS NULL", [p.sub, emailUser.id]);
-            await run(db, "UPDATE registration_otp_challenges SET invalidated_at=CURRENT_TIMESTAMP WHERE user_id=? AND used_at IS NULL", [emailUser.id]);
-            account = await get(db, "SELECT * FROM users WHERE id=?", [emailUser.id]);
+            const unusablePassword = crypto.randomBytes(48).toString("base64url");
+            const updated = await run(ops, "UPDATE users SET google_sub=?,password=?,password_hash=NULL,password_changed_at=CURRENT_TIMESTAMP,email_verified=TRUE,email_verified_at=CURRENT_TIMESTAMP WHERE id=? AND email_verified=FALSE AND google_sub IS NULL", [p.sub, unusablePassword, emailUser.id]);
+            if (updated.changes !== 1) return { emailConflict: true };
+            await S.revokeAllSessions(ops, emailUser.id);
+            await run(ops, "UPDATE registration_otp_challenges SET invalidated_at=CURRENT_TIMESTAMP WHERE user_id=? AND used_at IS NULL", [emailUser.id]);
+            await run(ops, "UPDATE email_verification_tokens SET used_at=CURRENT_TIMESTAMP WHERE user_id=? AND used_at IS NULL", [emailUser.id]);
+            await run(ops, "UPDATE password_reset_tokens SET used_at=CURRENT_TIMESTAMP WHERE user_id=? AND used_at IS NULL", [emailUser.id]);
+            await run(ops, "DELETE FROM mfa_challenges WHERE user_id=?", [emailUser.id]);
+            await SE.recordSecurityEvent(ops, { userId: emailUser.id, eventType: "google_linked" });
+            account = await get(ops, "SELECT * FROM users WHERE id=?", [emailUser.id]);
             return { account };
           }
           return { emailConflict: true };
         }
         const dummy = await bcrypt.hash(S.random(), 12);
         operation = "user.insert.google";
-        const insert = await run(db, "INSERT INTO users(name,email,password,password_hash,role,status,google_sub,email_verified,email_verified_at) VALUES(?,?,?,NULL,'customer','active',?,TRUE,CURRENT_TIMESTAMP) RETURNING id", [String(p.name || p.email).slice(0,100), String(p.email).toLowerCase(), dummy, p.sub]);
+        const insert = await run(ops, "INSERT INTO users(name,email,password,password_hash,role,status,google_sub,email_verified,email_verified_at) VALUES(?,?,?,NULL,'customer','active',?,TRUE,CURRENT_TIMESTAMP) RETURNING id", [String(p.name || p.email).slice(0,100), String(p.email).toLowerCase(), dummy, p.sub]);
         operation = "user.lookup.created";
-        account = await get(db, "SELECT * FROM users WHERE id=?", [insert.lastID]);
+        account = await get(ops, "SELECT * FROM users WHERE id=?", [insert.lastID]);
         return { account };
       });
       if (created.emailConflict) {
@@ -676,7 +752,7 @@ function createAuthRouter({ db, secret, auth, rateLimit, googleClient, enumerati
       }
       callbackStage = "session_create";
       operation = "session.create";
-      await S.makeSession(db, u, req, res, secret);
+      await S.makeSession(db, u, req, res, secret, { expectedGoogleSub: p.sub });
       sessionCreated = true;
       return redirectTo(`/auth/callback?google=success`);
    } catch (error) {
@@ -704,9 +780,21 @@ function createAuthRouter({ db, secret, auth, rateLimit, googleClient, enumerati
   });
 
   router.delete("/google/link", auth, async (req, res) => {
+    if (!(await S.ensureCsrf(req, res, db))) return res.status(403).json({ error: "CSRF validation failed" });
     if (!req.user.google_sub) return res.status(404).json({ error: "No Google account is linked" });
     if (!req.user.password_hash) return res.status(409).json({ error: "Add an email password before unlinking Google" });
-    try { await run(db, "UPDATE users SET google_sub=NULL WHERE id=?", [req.user.id]); return res.json({ ok: true }); }
+    try {
+      await transaction(db, async tx => {
+        const ops = tx || db;
+        const account = await get(ops, "SELECT password_hash,google_sub FROM users WHERE id=?" + (ops.client === "postgres" ? " FOR UPDATE" : ""), [req.user.id]);
+        if (!account?.password_hash || !account.google_sub) throw new Error("Account state changed");
+        await run(ops, "UPDATE users SET google_sub=NULL WHERE id=?", [req.user.id]);
+        await S.revokeAllSessions(ops, req.user.id);
+        await SE.recordSecurityEvent(ops, { userId: req.user.id, eventType: "google_unlinked" });
+      });
+      S.clearRefreshCookie(res); S.clearCsrfCookie(res);
+      return res.json({ ok: true });
+    }
     catch { return res.status(500).json({ error: "Unable to unlink Google account" }); }
   });
 
@@ -896,12 +984,15 @@ function createAuthRouter({ db, secret, auth, rateLimit, googleClient, enumerati
     const u = await get(db, "SELECT id,email FROM users WHERE email=? COLLATE NOCASE", [email]);
     if (u) {
       try {
-        await transaction(db, async () => {
-          const { token } = await PR.issueResetToken(db, { userId: u.id, ipHash: ipHashReq(req), inTransaction: true });
+        await transaction(db, async tx => {
+          const ops = tx || db;
+          const current = await get(ops, "SELECT id,email FROM users WHERE id=?" + (ops.client === "postgres" ? " FOR UPDATE" : ""), [u.id]);
+          if (!current || current.email !== u.email) return;
+          const { token } = await PR.issueResetToken(ops, { userId: u.id, ipHash: ipHashReq(req), inTransaction: true });
           // Fragment, not query string: the token is never sent to a server or proxy.
           const resetUrl = `${config.frontendBaseUrl}/reset-password#token=${encodeURIComponent(token)}`;
-          await EO.enqueue(db, { to: u.email, category: "password_reset", subject: "Reset your password", body: `Reset your password: ${resetUrl}\nExpires in 45 minutes.` });
-          await SE.recordSecurityEvent(db, { userId: u.id, eventType: "password_reset_requested", ipHash: ipHashReq(req) });
+          await EO.enqueue(ops, { to: u.email, category: "password_reset", subject: "Reset your password", body: `Reset your password: ${resetUrl}\nExpires in 45 minutes.` });
+          await SE.recordSecurityEvent(ops, { userId: u.id, eventType: "password_reset_requested", ipHash: ipHashReq(req) });
         });
       } catch {}
     }
@@ -981,81 +1072,139 @@ function createAuthRouter({ db, secret, auth, rateLimit, googleClient, enumerati
   });
 
   // ---------- MFA ----------
-  router.post("/mfa/setup", auth, async (req, res) => {
+  router.post("/mfa/setup", auth, rateLimit, mfaAttemptLimit("mfa-setup"), async (req, res) => {
     if (!(await S.ensureCsrf(req, res, db))) return res.status(403).json({ error: "CSRF validation failed" });
-    // reauth via current password
-    const current = req.body?.currentPassword;
+    if (req.user.mfa_enabled) return res.status(409).json({ error: "MFA is already enabled" });
     if (req.user.password_hash) {
-      const ver = await PS.verifyPassword(current || "", req.user.password_hash);
-      if (!ver.ok) return res.status(401).json({ error: "Current password is incorrect" });
+      const ver = await PS.verifyPassword(req.body?.currentPassword || "", req.user.password_hash);
+      if (!ver.ok) return res.status(403).json({ error: "Current password is incorrect" });
+    } else if (!req.user.google_sub) return res.status(409).json({ error: "Account verification required" });
+    const secretPlain = MFA.generateSecret(), encrypted = MFA.encryptSecret(secretPlain);
+    try {
+      await transaction(db, async tx => {
+        const ops = tx || db, now = new Date().toISOString();
+        if (!req.user.password_hash) await consumeGoogleProof(ops, req, "mfa_setup");
+        const saved = await run(ops, "UPDATE users SET mfa_secret_ciphertext=?,mfa_setup_session_id=?,mfa_setup_expires_at=? WHERE id=? AND mfa_enabled=FALSE AND (mfa_setup_expires_at IS NULL OR mfa_setup_expires_at<=?)",
+          [encrypted, req.user.session_id, new Date(Date.now() + 10 * 60000).toISOString(), req.user.id, now]);
+        if (saved.changes !== 1) { const error = new Error("Setup already in progress"); error.code = "SETUP_CONFLICT"; throw error; }
+      });
+    } catch (error) {
+      if (error.code === "INVALID_REAUTH_PROOF") return res.status(403).json({ error: "Fresh Google verification required" });
+      if (error.code === "SETUP_CONFLICT") return res.status(409).json({ error: "MFA setup is already in progress. Cancel it or wait ten minutes." });
+      return res.status(500).json({ error: "Unable to start MFA setup" });
     }
-    const secretPlain = MFA.generateSecret();
-    const encrypted = MFA.encryptSecret(secretPlain);
-    await run(db, "UPDATE users SET mfa_secret_ciphertext=? WHERE id=?", [encrypted, req.user.id]);
     const otpauth = `otpauth://totp/FarmerStore:${encodeURIComponent(req.user.email)}?secret=${secretPlain}&issuer=FarmerStore&digits=6&period=30`;
     return res.json({ secret: secretPlain, otpauthUrl: otpauth });
   });
 
-  router.post("/mfa/verify-enable", auth, async (req, res) => {
+  router.post("/mfa/cancel-setup", auth, rateLimit, async (req, res) => {
     if (!(await S.ensureCsrf(req, res, db))) return res.status(403).json({ error: "CSRF validation failed" });
-    const code = req.body?.code;
-    const u = await get(db, "SELECT mfa_secret_ciphertext FROM users WHERE id=?", [req.user.id]);
-    if (!u?.mfa_secret_ciphertext) return res.status(400).json({ error: "MFA not set up" });
-    const secretPlain = MFA.decryptSecret(u.mfa_secret_ciphertext);
-    const r = MFA.verifyTotp(secretPlain, code, null, 1);
-    if (!r.ok) return res.status(400).json({ error: "Invalid code" });
-    const recoveryCodes = MFA.generateRecoveryCodes(10);
-    const hashedCodes = recoveryCodes.map(MFA.hashRecoveryCode);
-    await run(db, "UPDATE users SET mfa_enabled=TRUE, mfa_enrolled_at=CURRENT_TIMESTAMP, mfa_recovery_codes_json=?, mfa_last_used_step=? WHERE id=?", [JSON.stringify(hashedCodes), r.step, req.user.id]);
-    await SE.recordSecurityEvent(db, { userId: req.user.id, eventType: "mfa_enrolled", ipHash: ipHashReq(req) });
-    return res.json({ ok: true, recoveryCodes });
+    await run(db, "UPDATE users SET mfa_secret_ciphertext=NULL,mfa_setup_session_id=NULL,mfa_setup_expires_at=NULL WHERE id=? AND mfa_enabled=FALSE AND mfa_setup_session_id=?", [req.user.id, req.user.session_id]);
+    return res.json({ ok: true });
   });
 
-  router.post("/mfa/disable", auth, async (req, res) => {
+  router.post("/mfa/verify-enable", auth, rateLimit, mfaAttemptLimit("mfa-enable"), async (req, res) => {
     if (!(await S.ensureCsrf(req, res, db))) return res.status(403).json({ error: "CSRF validation failed" });
-    const current = req.body?.currentPassword;
-    const code = req.body?.code;
-    const recoveryCode = req.body?.recoveryCode;
-    if (req.user.password_hash) {
-      const ver = await PS.verifyPassword(current || "", req.user.password_hash);
-      if (!ver.ok) return res.status(401).json({ error: "Current password is incorrect" });
-    } else {
-      return res.status(409).json({ error: "Password required to disable MFA" });
-    }
-    const u = await get(db, "SELECT mfa_enabled,mfa_secret_ciphertext,mfa_recovery_codes_json,mfa_last_used_step FROM users WHERE id=?", [req.user.id]);
-    if (!u?.mfa_enabled) return res.json({ ok: true });
+    let result;
     try {
-      await transaction(db, async () => {
-        const currentRow = await get(db, "SELECT mfa_enabled,mfa_secret_ciphertext,mfa_recovery_codes_json,mfa_last_used_step FROM users WHERE id=?", [req.user.id]);
-        if (!currentRow?.mfa_enabled) return;
-        if (recoveryCode) {
-          const codes = currentRow.mfa_recovery_codes_json ? JSON.parse(currentRow.mfa_recovery_codes_json) : [];
-          const hash = MFA.hashRecoveryCode(recoveryCode);
-          const index = codes.indexOf(hash);
-          if (index < 0) throw new Error("invalid recovery code");
-          const remaining = codes.filter((_, i) => i !== index);
-          const consumed = await run(db, "UPDATE users SET mfa_recovery_codes_json=? WHERE id=? AND mfa_recovery_codes_json=?", [JSON.stringify(remaining), req.user.id, currentRow.mfa_recovery_codes_json]);
-          if (consumed.changes !== 1) throw new Error("concurrent MFA disable");
-        } else {
-          if (!code || !currentRow.mfa_secret_ciphertext) throw new Error("MFA verification required");
-          let secretPlain;
-          try { secretPlain = MFA.decryptSecret(currentRow.mfa_secret_ciphertext); }
-          catch { throw new Error("MFA verification required"); }
-          const r = MFA.verifyTotp(secretPlain, code, currentRow.mfa_last_used_step, 1);
-          if (!r.ok) throw new Error("Invalid code");
-        }
-        const disabled = await run(db, "UPDATE users SET mfa_enabled=FALSE, mfa_secret_ciphertext=NULL, mfa_recovery_codes_json=NULL, mfa_last_used_step=NULL WHERE id=? AND mfa_enabled=TRUE", [req.user.id]);
-        if (disabled.changes !== 1) throw new Error("concurrent MFA disable");
-        await S.revokeOtherSessions(db, req.user.id, req.user.session_id);
+      result = await transaction(db, async tx => {
+        const ops = tx || db;
+        const u = await get(ops, "SELECT mfa_secret_ciphertext,mfa_enabled,mfa_setup_session_id,mfa_setup_expires_at FROM users WHERE id=?", [req.user.id]);
+        if (u?.mfa_enabled) return { status: 409, error: "MFA is already enabled" };
+        if (!u?.mfa_secret_ciphertext || u.mfa_setup_session_id !== req.user.session_id ||
+            !Number.isFinite(S.timestampMs(u.mfa_setup_expires_at)) || S.timestampMs(u.mfa_setup_expires_at) <= Date.now())
+          return { status: 400, error: "MFA setup is missing or expired" };
+        const verified = MFA.verifyTotp(MFA.decryptSecret(u.mfa_secret_ciphertext), req.body?.code, null, 1);
+        if (!verified.ok) return { status: 400, error: "Invalid code" };
+        const recoveryCodes = MFA.generateRecoveryCodes(10);
+        const enabled = await run(ops, "UPDATE users SET mfa_enabled=TRUE,mfa_enrolled_at=CURRENT_TIMESTAMP,mfa_recovery_codes_json=?,mfa_last_used_step=?,mfa_setup_session_id=NULL,mfa_setup_expires_at=NULL WHERE id=? AND mfa_enabled=FALSE AND mfa_secret_ciphertext=? AND mfa_setup_session_id=? AND mfa_setup_expires_at>?",
+          [JSON.stringify(recoveryCodes.map(MFA.hashRecoveryCode)), verified.step, req.user.id, u.mfa_secret_ciphertext, req.user.session_id, new Date().toISOString()]);
+        if (enabled.changes !== 1) return { status: 409, error: "MFA setup changed; please try again" };
+        await S.revokeAllSessions(ops, req.user.id);
+        await SE.recordSecurityEvent(ops, { userId: req.user.id, eventType: "mfa_enrolled", ipHash: ipHashReq(req) });
+        return { recoveryCodes };
       });
+    } catch { return res.status(500).json({ error: "Unable to enable MFA" }); }
+    if (result.status) return res.status(result.status).json({ error: result.error });
+    S.clearRefreshCookie(res); S.clearCsrfCookie(res);
+    return res.json({ ok: true, recoveryCodes: result.recoveryCodes, signInRequired: true });
+  });
+
+  // A new set is delivered once. If delivery fails, the user can verify again
+  // with their authenticator or a code from the new set. Old codes never work
+  // after the transaction commits.
+  router.post("/mfa/recovery-codes/regenerate", auth, rateLimit, mfaAttemptLimit("mfa-recovery-regenerate"), async (req, res) => {
+    res.set("Cache-Control", "no-store");
+    if (!(await S.ensureCsrf(req, res, db))) return res.status(403).json({ error: "CSRF validation failed" });
+    const { code, recoveryCode } = req.body || {};
+    const hasCode = typeof code === "string" && /^\d{6}$/.test(code.trim());
+    const hasRecovery = typeof recoveryCode === "string" && recoveryCode.length > 0 && recoveryCode.length <= 128;
+    if (hasCode === hasRecovery) return res.status(400).json({ error: "Enter one authenticator or recovery code" });
+    try {
+      const result = await transaction(db, async tx => {
+        const ops = tx || db, lock = ops.client === "postgres" ? " FOR UPDATE" : "";
+        const user = await get(ops, "SELECT mfa_enabled,mfa_secret_ciphertext,mfa_recovery_codes_json,mfa_last_used_step FROM users WHERE id=?" + lock, [req.user.id]);
+        if (!user?.mfa_enabled || !user.mfa_secret_ciphertext) return { status: 409, error: "MFA is not enabled" };
+        const session = await get(ops, "SELECT id FROM sessions WHERE id=? AND user_id=? AND revoked_at IS NULL AND expires_at>?" + lock,
+          [req.user.session_id, req.user.id, new Date().toISOString()]);
+        if (!session) return { status: 401, error: "Sign in again" };
+        let step = user.mfa_last_used_step;
+        if (hasCode) {
+          const verified = MFA.verifyTotp(MFA.decryptSecret(user.mfa_secret_ciphertext), code, step);
+          if (!verified.ok) return { status: 400, error: "Invalid or previously used code" };
+          step = verified.step;
+        } else {
+          const codes = Array.isArray(user.mfa_recovery_codes_json) ? user.mfa_recovery_codes_json
+            : JSON.parse(user.mfa_recovery_codes_json || "[]");
+          if (!codes.includes(MFA.hashRecoveryCode(recoveryCode))) return { status: 400, error: "Invalid or previously used code" };
+        }
+        const codes = MFA.generateRecoveryCodes(10);
+        const updated = await run(ops, "UPDATE users SET mfa_recovery_codes_json=?,mfa_last_used_step=? WHERE id=? AND mfa_enabled=TRUE",
+          [JSON.stringify(codes.map(MFA.hashRecoveryCode)), step, req.user.id]);
+        if (updated.changes !== 1) throw new Error("MFA state changed");
+        await SE.recordSecurityEvent(ops, { userId: req.user.id, eventType: "mfa_recovery_regenerated", ipHash: ipHashReq(req) });
+        return { codes };
+      });
+      if (result.status) return res.status(result.status).json({ error: result.error });
+      return res.json({ recoveryCodes: result.codes });
+    } catch { return res.status(500).json({ error: "Unable to regenerate recovery codes" }); }
+  });
+
+  router.post("/mfa/disable", auth, rateLimit, mfaAttemptLimit("mfa-disable"), async (req, res) => {
+    if (!(await S.ensureCsrf(req, res, db))) return res.status(403).json({ error: "CSRF validation failed" });
+    if (req.user.password_hash) {
+      const ver = await PS.verifyPassword(req.body?.currentPassword || "", req.user.password_hash);
+      if (!ver.ok) return res.status(403).json({ error: "Current password is incorrect" });
+    } else if (!req.user.google_sub) return res.status(409).json({ error: "Account verification required" });
+    try {
+      const result = await transaction(db, async tx => {
+        const ops = tx || db;
+        const current = await get(ops, "SELECT mfa_enabled,mfa_secret_ciphertext,mfa_recovery_codes_json,mfa_last_used_step FROM users WHERE id=?" + (ops.client === "postgres" ? " FOR UPDATE" : ""), [req.user.id]);
+        if (!current?.mfa_enabled) return { ok: true };
+        const recoveryCode = req.body?.recoveryCode;
+        let remaining = null;
+        if (typeof recoveryCode === "string" && recoveryCode) {
+          const codes = current.mfa_recovery_codes_json ? (Array.isArray(current.mfa_recovery_codes_json) ? current.mfa_recovery_codes_json : JSON.parse(current.mfa_recovery_codes_json)) : [];
+          const index = codes.indexOf(MFA.hashRecoveryCode(recoveryCode));
+          if (index < 0) return { status: 400, error: "Invalid code" };
+          remaining = codes.filter((_, i) => i !== index);
+        } else {
+          if (!current.mfa_secret_ciphertext || !MFA.verifyTotp(MFA.decryptSecret(current.mfa_secret_ciphertext), req.body?.code, current.mfa_last_used_step, 1).ok)
+            return { status: 400, error: "Invalid code" };
+        }
+        if (!req.user.password_hash) await consumeGoogleProof(ops, req, "mfa_disable");
+        const disabled = await run(ops, "UPDATE users SET mfa_enabled=FALSE,mfa_secret_ciphertext=NULL,mfa_recovery_codes_json=NULL,mfa_last_used_step=NULL,mfa_setup_session_id=NULL,mfa_setup_expires_at=NULL WHERE id=? AND mfa_enabled=TRUE AND mfa_secret_ciphertext=?", [req.user.id, current.mfa_secret_ciphertext]);
+        if (disabled.changes !== 1) throw new Error("MFA state changed");
+        await S.revokeOtherSessions(ops, req.user.id, req.user.session_id);
+        await SE.recordSecurityEvent(ops, { userId: req.user.id, eventType: "mfa_disabled", ipHash: ipHashReq(req) });
+        return { ok: true };
+      });
+      if (result.status) return res.status(result.status).json({ error: result.error });
+      return res.json({ ok: true });
     } catch (error) {
-      if (String(error.message).includes("recovery code") || String(error.message).includes("MFA verification") || String(error.message).includes("Invalid code")) {
-        return res.status(400).json({ error: "Invalid code" });
-      }
-      return res.status(409).json({ error: "MFA could not be disabled" });
+      if (error.code === "INVALID_REAUTH_PROOF") return res.status(403).json({ error: "Fresh Google verification required" });
+      return res.status(500).json({ error: "Unable to disable MFA" });
     }
-    await SE.recordSecurityEvent(db, { userId: req.user.id, eventType: "mfa_disabled", ipHash: ipHashReq(req) });
-    return res.json({ ok: true });
   });
 
   // Security events list
@@ -1066,8 +1215,8 @@ function createAuthRouter({ db, secret, auth, rateLimit, googleClient, enumerati
 
   // Verification status
   router.get("/verification-status", auth, async (req, res) => {
-    const u = await get(db, "SELECT email_verified, email_verified_at, pending_email,password_hash,google_sub FROM users WHERE id=?", [req.user.id]);
-    return res.json({ emailVerified: Boolean(u.email_verified), verifiedAt: u.email_verified_at, pendingEmail: u.pending_email, canSetPasswordWithGoogle: !u.password_hash && Boolean(u.google_sub) });
+    const u = await get(db, "SELECT email_verified, email_verified_at, pending_email,password_hash,google_sub,mfa_enabled FROM users WHERE id=?", [req.user.id]);
+    return res.json({ emailVerified: Boolean(u.email_verified), verifiedAt: u.email_verified_at, pendingEmail: u.pending_email, canSetPasswordWithGoogle: !u.password_hash && Boolean(u.google_sub), mfaEnabled: Boolean(u.mfa_enabled) });
   });
 
   return router;

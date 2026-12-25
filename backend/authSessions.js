@@ -103,6 +103,13 @@ async function enforceConcurrentLimit(db, userId) {
 }
 
 async function createSessionInTransaction(db, user, req, secret, options = {}) {
+  // Serialize session creation with MFA enrollment on PostgreSQL. SQLite
+  // callers already own a BEGIN IMMEDIATE transaction.
+  const current = await get(db, "SELECT id,mfa_enabled,status,password_hash,google_sub FROM users WHERE id=?" + (db.client === "postgres" ? " FOR UPDATE" : ""), [user.id]);
+  if (!current || current.status !== "active" || (current.mfa_enabled && !options.mfaCompleted) ||
+      (options.mfaCompleted && !current.mfa_enabled) ||
+      (Object.hasOwn(options, "expectedPasswordHash") && current.password_hash !== options.expectedPasswordHash) ||
+      (Object.hasOwn(options, "expectedGoogleSub") && current.google_sub !== options.expectedGoogleSub)) throw new Error("Session authentication state changed");
   const now = new Date();
   // This marker is written only by the server after a successful second factor. It is
   // never accepted from a request body or access token, and refresh rotation never
@@ -130,7 +137,7 @@ function setSessionCookies(res, session) {
 
 async function makeSession(db, user, req, res, secret, options = {}) {
   let session;
-  await transaction(db, async () => { session = await createSessionInTransaction(db, user, req, secret, options); });
+  await transaction(db, async tx => { session = await createSessionInTransaction(tx || db, user, req, secret, options); });
   setSessionCookies(res, session);
   return session.response;
 }
@@ -228,9 +235,9 @@ async function rotate(db, req, res, secret) {
     // Use the transaction handle when the database provides one so token
     // consumption and session rotation commit atomically on PostgreSQL too.
     const ops = tx || db;
-    const old = await get(ops, "SELECT rt.session_id,rt.used_at,s.user_id,s.csrf_token,s.created_at,s.expires_at,s.revoked_at,s.idle_expires_at,s.absolute_expires_at,u.id,u.name,u.email,u.role,u.status,u.phone,u.profile_image_url,u.google_sub,u.password_hash,u.email_verified,u.mfa_enabled FROM session_refresh_tokens rt JOIN sessions s ON s.id=rt.session_id JOIN users u ON u.id=s.user_id WHERE rt.token_hash=?", [digest]);
+    const old = await get(ops, "SELECT rt.session_id,rt.used_at,s.user_id,s.csrf_token,s.created_at,s.expires_at,s.revoked_at,s.idle_expires_at,s.absolute_expires_at,u.id,u.name,u.email,u.role,u.status,u.phone,u.profile_image_url,u.google_sub,u.password_hash,u.email_verified,u.mfa_enabled,s.mfa_completed_at FROM session_refresh_tokens rt JOIN sessions s ON s.id=rt.session_id JOIN users u ON u.id=s.user_id WHERE rt.token_hash=?", [digest]);
     if (!old) return null;
-    if (old.used_at || old.revoked_at || old.status !== "active") {
+    if (old.used_at || old.revoked_at || old.status !== "active" || (old.mfa_enabled && !old.mfa_completed_at)) {
       await run(ops, "UPDATE sessions SET revoked_at=COALESCE(revoked_at,?) WHERE id=?", [nowIso, old.session_id]);
       return { reuse: true };
     }
@@ -270,11 +277,15 @@ async function rotate(db, req, res, secret) {
     const refreshLimitMs = now.getTime() + config.refreshTokenLifetimeMs;
     const refreshExpiresMs = Number.isFinite(absExpiresMs) ? Math.min(absExpiresMs, refreshLimitMs) : refreshLimitMs;
     const refreshExpires = new Date(refreshExpiresMs).toISOString();
-    await run(ops, "UPDATE sessions SET refresh_token_hash=?,last_used_at=?,expires_at=?,idle_expires_at=? WHERE id=?", [hash(next), nowIso, refreshExpires, idleExpires, old.session_id]);
+    const rotated = await run(ops, "UPDATE sessions SET refresh_token_hash=?,last_used_at=?,expires_at=?,idle_expires_at=? WHERE id=? AND revoked_at IS NULL", [hash(next), nowIso, refreshExpires, idleExpires, old.session_id]);
+    if (rotated.changes !== 1) return null;
     await run(ops, "INSERT INTO session_refresh_tokens(session_id,token_hash,created_at,expires_at) VALUES(?,?,?,?)", [old.session_id, hash(next), nowIso, refreshExpires]);
-    setRefreshCookie(res, next);
-    setCsrfCookie(res, old.csrf_token);
-    return { accessToken: issueAccess(old, old.session_id, secret), user: safeUser(old), csrfToken: old.csrf_token };
+    return { response: { accessToken: issueAccess(old, old.session_id, secret), user: safeUser(old), csrfToken: old.csrf_token }, refresh: next, csrf: old.csrf_token };
+  }).then(result => {
+    if (!result || result.reuse) return result;
+    setRefreshCookie(res, result.refresh);
+    setCsrfCookie(res, result.csrf);
+    return result.response;
   });
 }
 

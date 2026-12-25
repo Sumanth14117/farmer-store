@@ -37,7 +37,7 @@ function createAuthMiddleware(db, secret) {
       // Reject corrupt metadata without permanently revoking the session.
       if (deadlines.some(value => !Number.isFinite(value))) return res.status(401).json({error:"Invalid or expired session"});
       if(user && deadlines.some(value => value <= Date.now())) { await run(db,"UPDATE sessions SET revoked_at=COALESCE(revoked_at,?) WHERE id=?",[now,claims.sid]); return res.status(401).json({error:"Session expired"}); }
-      if(!user||user.status!=="active") return res.status(401).json({error:"Invalid or expired session"});
+      if(!user||user.status!=="active"||(user.mfa_enabled && !user.mfa_completed_at)) return res.status(401).json({error:"Invalid or expired session"});
       req.user={...user,is_admin:user.role==="admin"};return next();
     } catch { return res.status(401).json({error:"Invalid or expired session"}); }
   };

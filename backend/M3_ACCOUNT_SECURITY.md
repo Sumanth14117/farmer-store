@@ -240,3 +240,25 @@ M3.7 closes the remaining M3.6.2 audit findings in one coherent pass. It does no
 - Perform rotations during low traffic and verify startup configuration validation succeeds.
 - Do not log, print, commit, or expose any secret value.
 - This final pass intentionally does not implement versioned or multi-key support; rotation remains an operational procedure.
+
+## Recovery-code regeneration
+
+On Account security, an authenticated user with MFA enabled can generate a new
+set using an unused authenticator code or recovery code. The previous set becomes
+invalid immediately. Save the new codes offline when shown. They cannot be
+retrieved. If delivery is lost, verify again with the authenticator or a code
+from the new set. An already used TOTP time step cannot be reused.
+
+If both the authenticator and recovery codes are lost, use the reviewed account
+recovery process. For administrator recovery, follow the verified-backup and
+review guidance in `docs/FIRST_ADMIN_BOOTSTRAP.md`. Do not edit MFA fields by
+hand. No self-service bypass is provided.
+
+## Google identity freshness
+
+Google does not support requesting Google Account reauthentication. Enable
+Session age claims in the verified Google Auth Platform project to receive
+`auth_time`. The application requires a recently signed-in Google identity,
+bound to the current account and session. If Google reuses an older session,
+sign in to Google again and immediately retry. Missing or stale claims are
+rejected. See Google's Security bundle documentation for configuration.

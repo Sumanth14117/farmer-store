@@ -93,16 +93,17 @@ async function verifyRegistrationOtp(db, { email, otp, now = new Date() } = {}) 
   const nowIso = now.toISOString();
   let result;
   try {
-    result = await transaction(db, async () => {
-      const user = await get(db, "SELECT * FROM users WHERE email=? COLLATE NOCASE", [normalizedEmail]);
+    result = await transaction(db, async tx => {
+      const ops = tx || db;
+      const user = await get(ops, "SELECT * FROM users WHERE email=? COLLATE NOCASE" + (ops.client === "postgres" ? " FOR UPDATE" : ""), [normalizedEmail]);
       if (!user) return { ok: false, reason: "invalid", message: INVALID_MESSAGE };
       // Verification success always requires an active challenge and a matching
       // code. The response depends only on challenge state, never on whether the
       // account is already verified, so an arbitrary code cannot reveal account
       // status. A verified account still receives no session from this endpoint.
-      const challenge = await latestActiveChallenge(db, user.id, nowIso);
+      const challenge = await latestActiveChallenge(ops, user.id, nowIso);
       if (!challenge) {
-        const expired = await get(db, `SELECT id FROM registration_otp_challenges
+        const expired = await get(ops, `SELECT id FROM registration_otp_challenges
           WHERE user_id=? AND used_at IS NULL AND invalidated_at IS NULL AND expires_at<=?
           ORDER BY id DESC LIMIT 1`, [user.id, nowIso]);
         return expired
@@ -110,32 +111,32 @@ async function verifyRegistrationOtp(db, { email, otp, now = new Date() } = {}) 
           : { ok: false, reason: "invalid", message: INVALID_MESSAGE };
       }
       if (Number(challenge.attempts_remaining) <= 0) {
-        await run(db, "UPDATE registration_otp_challenges SET invalidated_at=? WHERE id=? AND used_at IS NULL", [nowIso, challenge.id]);
+        await run(ops, "UPDATE registration_otp_challenges SET invalidated_at=? WHERE id=? AND used_at IS NULL", [nowIso, challenge.id]);
         return { ok: false, reason: "attempts", message: ATTEMPTS_MESSAGE };
       }
       if (!safeEqual(hashOtp(user.id, otp), challenge.otp_hash)) {
         const remaining = Math.max(0, Number(challenge.attempts_remaining) - 1);
-        await run(db, "UPDATE registration_otp_challenges SET attempts_remaining=? WHERE id=? AND used_at IS NULL AND invalidated_at IS NULL", [remaining, challenge.id]);
+        await run(ops, "UPDATE registration_otp_challenges SET attempts_remaining=? WHERE id=? AND used_at IS NULL AND invalidated_at IS NULL", [remaining, challenge.id]);
         if (remaining === 0) {
-          await run(db, "UPDATE registration_otp_challenges SET invalidated_at=? WHERE id=? AND used_at IS NULL", [nowIso, challenge.id]);
+          await run(ops, "UPDATE registration_otp_challenges SET invalidated_at=? WHERE id=? AND used_at IS NULL", [nowIso, challenge.id]);
           return { ok: false, reason: "attempts", message: ATTEMPTS_MESSAGE, attemptsRemaining: 0 };
         }
         return { ok: false, reason: "invalid", message: INVALID_MESSAGE, attemptsRemaining: remaining };
       }
       // Mark the challenge used and activate the account in one transaction.
       // The guarded update makes simultaneous submissions single-use.
-      const consumed = await run(db, `UPDATE registration_otp_challenges
+      const consumed = await run(ops, `UPDATE registration_otp_challenges
         SET used_at=?, attempts_remaining=0
         WHERE id=? AND used_at IS NULL AND invalidated_at IS NULL AND expires_at>?`, [nowIso, challenge.id, nowIso]);
       if (consumed.changes !== 1) return { ok: false, reason: "invalid", message: INVALID_MESSAGE };
-      const activated = await run(db, `UPDATE users SET email_verified=TRUE, email_verified_at=?
+      const activated = await run(ops, `UPDATE users SET email_verified=TRUE, email_verified_at=?
         WHERE id=? AND email_verified=FALSE`, [nowIso, user.id]);
       if (activated.changes !== 1) {
-        const current = await get(db, "SELECT * FROM users WHERE id=?", [user.id]);
+        const current = await get(ops, "SELECT * FROM users WHERE id=?", [user.id]);
         if (current && Number(current.email_verified) === 1) return { ok: true, alreadyVerified: true, user: current };
         throw new Error("registration activation failed");
       }
-      const activatedUser = await get(db, "SELECT * FROM users WHERE id=?", [user.id]);
+      const activatedUser = await get(ops, "SELECT * FROM users WHERE id=?", [user.id]);
       return { ok: true, user: activatedUser };
     });
   } catch {

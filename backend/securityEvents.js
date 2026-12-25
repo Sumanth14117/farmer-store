@@ -2,11 +2,11 @@
 const { run, get } = require("./sqlite");
 
 const VALID_EVENTS = new Set([
-  "login_success", "login_failure", "password_changed", "password_reset_requested",
+  "login_success", "login_failure", "password_changed", "password_reset_requested", "google_linked", "google_unlinked",
   "email_change_rate_limited",
   "password_reset_completed", "email_verification_sent", "email_verified",
   "email_change_requested", "email_change_completed", "session_revoked",
-  "session_revoked_others", "mfa_enrolled", "mfa_disabled", "mfa_recovery_used",
+  "session_revoked_others", "mfa_enrolled", "mfa_disabled", "mfa_recovery_used", "mfa_recovery_regenerated",
   "role_changed", "account_suspended", "account_unsuspended", "admin_bootstrapped",
 ]);
 
