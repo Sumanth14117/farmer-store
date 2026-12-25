@@ -51,7 +51,7 @@ export async function runPhase7FulfilmentJourneys(ctx) {
   const unserviceableAddressId = unserviceableRes.data.address.id;
 
   // Cart coverage panel.
-  await customerPage.goto(`${WEB}/store`);
+  await customerPage.goto(`${WEB}/marketplace`);
   await customerPage.getByRole("link", { name: "View E2E Tomatoes" }).first().click();
   await customerPage.waitForURL(`${WEB}/products/${tomatoes.data.product.id}`);
   await customerPage.getByRole("button", { name: "Add to cart" }).first().click();
@@ -103,7 +103,7 @@ export async function runPhase7FulfilmentJourneys(ctx) {
   await captureShot(customerPage, "phase7-pickup-collected-light");
 
   // Place a delivery order.
-  await customerPage.goto(`${WEB}/store`);
+  await customerPage.goto(`${WEB}/marketplace`);
   await customerPage.getByRole("link", { name: "View E2E Tomatoes" }).first().click();
   await customerPage.waitForURL(`${WEB}/products/${tomatoes.data.product.id}`);
   await customerPage.getByRole("button", { name: "Add to cart" }).first().click();

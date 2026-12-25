@@ -464,7 +464,7 @@ async function main() {
     log("M8 customer uses search suggestions, wishlist, account isolation and recently viewed");
     const customerPage = customerSession.page;
     await customerPage.setViewportSize({ width: 1280, height: 900 });
-    await customerPage.goto(`${WEB}/store`);
+    await customerPage.goto(`${WEB}/marketplace`);
     await customerPage.getByRole("heading", { name: "Featured from local farms" }).waitFor();
     await customerPage.locator("#market-search").fill("E2E Tom");
     await customerPage.getByRole("option", { name: /E2E Tomatoes product/ }).waitFor();
@@ -493,7 +493,7 @@ async function main() {
     await customerTwoSession.page.getByText(/You have not viewed any eligible products yet/).waitFor();
     await customerPage.getByRole("button", { name: "Clear history" }).click();
     await customerPage.getByText(/You have not viewed any eligible products yet/).waitFor();
-    await customerPage.goto(`${WEB}/store`);
+    await customerPage.goto(`${WEB}/marketplace`);
     await customerPage.setViewportSize({ width: 390, height: 844 });
     assert.equal(await customerPage.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth), true, "marketplace highlights and search must fit mobile width");
     await customerPage.setViewportSize({ width: 1280, height: 900 });
@@ -586,7 +586,7 @@ async function main() {
     assert.ok(approvedProduct, "approved product must appear in the public marketplace API");
 
     log("4/15 customer sees the approved product");
-    await customerPage.goto(`${WEB}/store`);
+    await customerPage.goto(`${WEB}/marketplace`);
     await customerPage.getByRole("link", { name: "View E2E Cucumbers Fresh" }).waitFor();
     await adminPage.goto(`${WEB}/admin/products`);
     await adminPage.getByLabel("Search products or farmers").fill("E2E Cucumbers Fresh");
@@ -663,7 +663,7 @@ async function main() {
     if (!(await farmerPage.getByLabel(/Available for purchase/).isChecked())) await farmerPage.getByLabel(/Available for purchase/).check();
     await farmerPage.getByRole("button", { name: "Save changes" }).click();
     await farmerPage.getByRole("alert").filter({ hasText: /positive quantity/i }).waitFor();
-    await customerPage.goto(`${WEB}/store`);
+    await customerPage.goto(`${WEB}/marketplace`);
     await customerPage.getByPlaceholder("Tomatoes, grains…").fill("E2E Zero Stock");
     await customerPage.getByRole("button", { name: "Apply filters" }).click();
     await customerPage.getByText(/No products match/).waitFor();
