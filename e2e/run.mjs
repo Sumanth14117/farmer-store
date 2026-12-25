@@ -124,22 +124,22 @@ async function signup(name, email) {
   return result.data;
 }
 
-async function login(page, email) {
+async function login(page, email, destination) {
   await page.goto(`${WEB}/login`);
   await page.getByLabel("Email").fill(email);
   await page.locator("#login-password").fill(PASSWORD);
   await page.getByRole("button", { name: "Sign in" }).click();
-  await page.waitForURL(/\/store$/, { timeout: 20000 });
+  await page.waitForURL((url) => url.pathname === destination, { timeout: 20000 });
 }
 
-async function openRoleContext(email) {
+async function openRoleContext(email, destination) {
   const context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
   const page = await context.newPage();
   page.setDefaultTimeout(20000);
   page.on("pageerror", (error) => console.error(`[e2e] page error: ${error.message}`));
   // The application confirms moderation, resubmission and destructive actions.
   page.on("dialog", (dialog) => dialog.accept());
-  await login(page, email);
+  await login(page, email, destination);
   return { context, page };
 }
 
@@ -429,10 +429,10 @@ async function main() {
     browser = await chromium.launch({ channel: "msedge", headless: true });
   }
 
-  const customerSession = await openRoleContext("e2e-customer@example.test");
-  const customerTwoSession = await openRoleContext("e2e-customer-two@example.test");
-  const farmerSession = await openRoleContext("e2e-farmer@example.test");
-  const adminSession = await openRoleContext("e2e-admin@example.test");
+  const customerSession = await openRoleContext("e2e-customer@example.test", "/marketplace");
+  const customerTwoSession = await openRoleContext("e2e-customer-two@example.test", "/marketplace");
+  const farmerSession = await openRoleContext("e2e-farmer@example.test", "/farmer");
+  const adminSession = await openRoleContext("e2e-admin@example.test", "/dashboard");
 
   try {
     await verifyThemeBehavior({
@@ -672,7 +672,7 @@ async function main() {
     const otherContext = await browser.newContext({ viewport: { width: 1280, height: 900 } });
     const otherPage = await otherContext.newPage();
     otherPage.setDefaultTimeout(20000);
-    await login(otherPage, "e2e-farmer2@example.test");
+    await login(otherPage, "e2e-farmer2@example.test", "/farmer");
     await otherPage.goto(`${WEB}/farmer/products`);
     assert.equal(await otherPage.getByText("E2E Tomatoes").count(), 0);
     assert.equal(await otherPage.getByText("E2E Cucumbers").count(), 0);
@@ -873,7 +873,7 @@ async function main() {
     const otherAnalyticsContext = await browser.newContext({ viewport: { width: 1280, height: 900 } });
     const otherAnalyticsPage = await otherAnalyticsContext.newPage();
     otherAnalyticsPage.setDefaultTimeout(20000);
-    await login(otherAnalyticsPage, "e2e-farmer2@example.test");
+    await login(otherAnalyticsPage, "e2e-farmer2@example.test", "/farmer");
     await otherAnalyticsPage.goto(`${WEB}/farmer/analytics`);
     await otherAnalyticsPage.getByRole("heading", { name: "Analytics and insights" }).waitFor();
     await otherAnalyticsPage.getByText(/No orders included your products/).waitFor();
@@ -1126,7 +1126,7 @@ async function main() {
     try {
       const emptyOrdersPage = await emptyOrdersContext.newPage();
       emptyOrdersPage.setDefaultTimeout(20000);
-      await login(emptyOrdersPage, "e2e-orders-empty@example.test");
+      await login(emptyOrdersPage, "e2e-orders-empty@example.test", "/marketplace");
       await emptyOrdersPage.goto(`${WEB}/orders`);
       await emptyOrdersPage.getByRole("heading", { name: "My orders" }).waitFor();
       await emptyOrdersPage.getByText(/You have not placed an order yet/).waitFor();

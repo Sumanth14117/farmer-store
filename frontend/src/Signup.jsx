@@ -7,7 +7,7 @@ import ThemeSelector from "./ThemeSelector";
 import OtpForm from "./components/OtpForm";
 import AuthExperience, { GoogleMark } from "./AuthExperience";
 import AuthPasswordField from "./AuthPasswordField";
-import { forgetReturnTo, rememberReturnTo, safeReturnTo } from "./returnTo";
+import { explicitReturnTo, forgetReturnTo, rememberReturnTo, resolvePostLoginDestination } from "./returnTo";
 import "./Signup.css";
 
 export default function Signup() {
@@ -22,7 +22,7 @@ export default function Signup() {
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
   const { login } = useAuth();
-  const returnTo = safeReturnTo(searchParams.get("returnTo"));
+  const returnTo = explicitReturnTo(searchParams.get("returnTo"));
 
   useEffect(() => {
     let active = true;
@@ -58,7 +58,7 @@ export default function Signup() {
       if (result?.accessToken && result?.user) {
         forgetReturnTo();
         login(result.accessToken, result.user);
-        navigate(returnTo, { replace: true });
+        navigate(resolvePostLoginDestination(result.user, returnTo), { replace: true });
       } else if (result?.otpRequired) {
         setOtp({
           email: result.email || trimmedEmail,
@@ -93,11 +93,11 @@ export default function Signup() {
     if (result?.accessToken && result?.user) {
       forgetReturnTo();
       login(result.accessToken, result.user);
-      navigate(returnTo, { replace: true });
+      navigate(resolvePostLoginDestination(result.user, returnTo), { replace: true });
       return;
     }
     forgetReturnTo();
-    const loginPath = returnTo !== "/store" ? `/login?returnTo=${encodeURIComponent(returnTo)}` : "/login";
+    const loginPath = returnTo ? `/login?returnTo=${encodeURIComponent(returnTo)}` : "/login";
     navigate(loginPath, { replace: true, state: { message: "Email verified. Sign in to continue." } });
   }
 
@@ -117,7 +117,7 @@ export default function Signup() {
           <p className="auth-kicker">A seat at the table</p>
           <h1>Create your account</h1>
           <p className="subtitle">A better connection to the farms and growers around you.</p>
-          {returnTo !== "/store" && <p className="auth-google-help" role="status">Create an account to continue to {returnTo}.</p>}
+          {returnTo && <p className="auth-google-help" role="status">Create an account to continue to {returnTo}.</p>}
           <div className="auth-form-fields">
             <label htmlFor="signup-name">Full name
               <input id="signup-name" value={name} autoComplete="name" onChange={(event) => setName(event.target.value)} required minLength={2} maxLength={100} />
@@ -137,7 +137,7 @@ export default function Signup() {
             <GoogleMark />{googleStatusLabel(googleStatus)}
           </button>
           {googleStatusHelp(googleStatus) && <p className="auth-google-help" role="status">{googleStatusHelp(googleStatus)}</p>}
-          <p className="switch">Already registered? <Link to={returnTo !== "/store" ? `/login?returnTo=${encodeURIComponent(returnTo)}` : "/login"}>Sign in</Link></p>
+          <p className="switch">Already registered? <Link to={returnTo ? `/login?returnTo=${encodeURIComponent(returnTo)}` : "/login"}>Sign in</Link></p>
         </form>
       )}
     </AuthExperience>

@@ -3,15 +3,15 @@ import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { clearAccessToken, initializeSession } from "./api";
 import { useAuth } from "./useAuth";
 import { authCallbackErrorMessage, safeCallbackReturnTo } from "./oauthCallbackModel";
-import { forgetReturnTo } from "./returnTo";
+import { forgetReturnTo, readRememberedReturnTo, resolvePostLoginDestination } from "./returnTo";
 
 export default function AuthCallback() {
   const [params] = useSearchParams();
   const error = params.get("error");
   const linked = params.get("linked");
   const rawReturnTo = params.get("returnTo");
-  const storedReturnTo = (() => { try { return window.sessionStorage.getItem("fs:returnTo"); } catch { return null; } })();
-  const returnTo = safeCallbackReturnTo(rawReturnTo || storedReturnTo);
+  const storedReturnTo = readRememberedReturnTo();
+  const returnTo = safeCallbackReturnTo(rawReturnTo || storedReturnTo, "");
   const initial = error ? authCallbackErrorMessage(error) : linked ? "Google account linked. Sign in again to continue." : "Completing your Google sign-in...";
   const [message, setMessage] = useState(initial);
   const [failed, setFailed] = useState(Boolean(error));
@@ -31,6 +31,7 @@ export default function AuthCallback() {
     // Clear any stale post-login destination so it cannot affect a later sign-in.
     if (error) { forgetReturnTo(); clearAuthState(); return; }
     if (linked) {
+      forgetReturnTo();
       clearAccessToken();
       clearAuthState();
       const timer = setTimeout(() => navigate("/login", { replace: true }), 1000);
@@ -43,7 +44,7 @@ export default function AuthCallback() {
       if (data && !data.unavailable && data.accessToken && data.user) {
         forgetReturnTo();
         login(data.accessToken, data.user);
-        navigate(returnTo, { replace: true });
+        navigate(resolvePostLoginDestination(data.user, returnTo), { replace: true });
       } else {
         forgetReturnTo();
         clearAuthState();

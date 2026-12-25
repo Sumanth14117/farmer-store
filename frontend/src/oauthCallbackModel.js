@@ -1,3 +1,5 @@
+import { DEFAULT_CUSTOMER_HOME, explicitReturnTo } from "./returnTo.js";
+
 const ERROR_MESSAGES = {
   invalid_state: "Google sign-in could not be completed because the sign-in request was not valid. Please try again.",
   expired_flow: "Google sign-in took too long or was already used. Please try again.",
@@ -17,8 +19,6 @@ export function authCallbackErrorMessage(error) {
 
 // Only internal destinations are allowed, and never the callback route itself,
 // so a failed or repeated callback cannot start a redirect loop.
-export function safeCallbackReturnTo(value) {
-  if (typeof value !== "string" || !value.startsWith("/") || value.startsWith("//") || value.includes("\\")) return "/store";
-  if (value === "/auth/callback" || value.startsWith("/auth/callback?") || value.startsWith("/auth/callback/") || value.startsWith("/auth/callback#")) return "/store";
-  return value;
+export function safeCallbackReturnTo(value, fallback = DEFAULT_CUSTOMER_HOME) {
+  return explicitReturnTo(value) || fallback;
 }

@@ -140,7 +140,7 @@ test("focus moves to the first link on open and back to the toggle after Escape"
 
   await view.click(toggle);
   const firstLink = view.container.querySelector("#main-navigation .nav-links a");
-  assert.equal(firstLink.getAttribute("href"), "/store");
+  assert.equal(firstLink.getAttribute("href"), "/marketplace");
   assert.equal(view.dom.window.document.activeElement, firstLink, "opening the menu moves focus to the first link");
 
   await act(async () => {

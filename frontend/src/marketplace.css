@@ -2169,14 +2169,16 @@ label.checkbox-row {
 
 /* Narrower desktop widths hide the account name and tighten gaps before any link is squeezed. */
 @media (min-width: 821px) and (max-width: 1180px) {
-  .navbar { gap: 8px; padding: 8px 8px 8px 14px; }
+  .navbar { gap: 8px; padding: 8px 8px 8px 12px; }
   .navbar > .brand { margin-right: 0; }
-  .navbar .nav-collapse .nav-links { gap: 2px; }
-  .navbar .nav-links a { padding: 8px 10px; font-size: .82rem; }
-  .nav-more-toggle { padding: 8px 10px; font-size: .82rem; }
+  .navbar .nav-collapse .nav-links { gap: 0; }
+  .navbar .nav-links a { padding: 8px 7px; font-size: .79rem; }
+  .nav-more-toggle { padding: 8px 7px; font-size: .79rem; }
   .navbar .nav-account-name { display: none; }
   .navbar .nav-account-toggle { padding: 4px; }
   .navbar .nav-actions { gap: 4px; }
+  .navbar .nav-guest-actions .nav-logout,
+  .navbar .nav-guest-actions .nav-signup { padding-inline: 10px; font-size: .8rem; }
   .navbar .theme-control {
     width: 70px;
     height: 36px;

@@ -158,10 +158,10 @@ export default function Navbar({ cart }) {
   function openSearch() {
     menuDispatch({ type: "close" });
     setMoreOpen(false);
-    if (location.pathname === "/store") {
+    if (location.pathname === "/marketplace") {
       window.setTimeout(() => document.getElementById("market-search")?.focus(), 30);
     } else {
-      navigate("/store", { state: { focusSearch: true } });
+      navigate("/marketplace", { state: { focusSearch: true } });
     }
   }
 
@@ -205,7 +205,8 @@ export default function Navbar({ cart }) {
           <nav className="nav-links" aria-label="Main navigation">
             <div className="nav-group nav-group--primary">
               <span className="nav-group-label">Browse</span>
-              <NavLink to="/store" onClick={closeOnNavigate} className={navigationLinkClass}>Store</NavLink>
+              <NavLink to="/marketplace" onClick={closeOnNavigate} className={navigationLinkClass}>Store</NavLink>
+              <NavLink to="/catalogue" onClick={closeOnNavigate} className={navigationLinkClass}>Crop Guides</NavLink>
               <NavLink to="/nearby" onClick={closeOnNavigate} className={navigationLinkClass}>Nearby farmers</NavLink>
               <NavLink to="/compare" onClick={closeOnNavigate} className={navigationLinkClass}>Compare prices</NavLink>
               <NavLink to="/cart" onClick={closeOnNavigate} className={navigationLinkClass} data-cart-target>

@@ -44,19 +44,20 @@ test("Phase 5.1 guest Add to Cart requests authentication", () => {
 test("Phase 5.1 Login validates internal return destinations", () => {
   const src = source("Login.jsx");
   const helper = source("returnTo.js");
-  assert.match(src, /safeReturnTo/);
+  assert.match(src, /explicitReturnTo/);
   assert.match(helper, /startsWith\("\/"\)/);
   assert.match(helper, /startsWith\("\/\/"\)/);
   assert.match(src, /returnTo/);
-  // Default destination remains the marketplace.
-  assert.match(helper, /fallback = "\/store"/);
+  // The customer default destination is the marketplace.
+  assert.match(helper, /DEFAULT_CUSTOMER_HOME = "\/marketplace"/);
 });
 
 test("Phase 5.1 AuthCallback honours a safe returnTo", () => {
   const src = source("AuthCallback.jsx");
   assert.match(src, /returnTo/);
-  assert.match(src, /sessionStorage/);
-  assert.match(src, /navigate\(returnTo/);
+  assert.match(src, /readRememberedReturnTo/);
+  assert.match(source("returnTo.js"), /sessionStorage/);
+  assert.match(src, /navigate\(resolvePostLoginDestination\(data\.user, returnTo\)/);
 });
 
 test("Phase 5.1 no external open redirect in return handling", () => {

@@ -273,7 +273,7 @@ test("login rejects external returnTo destinations after a verified signup", asy
         React.createElement(AuthContext.Provider, { value: { login() {}, user: null, setUser() {}, logout() {}, unverified: false, loading: false } },
           React.createElement(Routes, null,
             React.createElement(Route, { path: "/login", element: React.createElement(Login) }),
-            React.createElement(Route, { path: "/store", element: React.createElement("div", null, "Store destination") })
+            React.createElement(Route, { path: "/marketplace", element: React.createElement("div", null, "Marketplace destination") })
           )
         )
       )
@@ -285,7 +285,7 @@ test("login rejects external returnTo destinations after a verified signup", asy
     setNativeValue(dom, container.querySelector("#login-password"), "correct password value");
   });
   await act(async () => { container.querySelector("form").dispatchEvent(new dom.window.Event("submit", { bubbles: true, cancelable: true })); });
-  await waitFor(act, () => container.textContent.includes("Store destination"), "safe store fallback");
+  await waitFor(act, () => container.textContent.includes("Marketplace destination"), "safe marketplace fallback");
 });
 
 test("signup validates matching passwords, exposes visibility controls and preserves returnTo", async (t) => {

@@ -8,7 +8,7 @@ import OtpForm from "./components/OtpForm";
 import MfaCodeInput from "./components/MfaCodeInput";
 import AuthExperience, { GoogleMark } from "./AuthExperience";
 import AuthPasswordField from "./AuthPasswordField";
-import { forgetReturnTo, rememberReturnTo, safeReturnTo } from "./returnTo";
+import { explicitReturnTo, forgetReturnTo, readRememberedReturnTo, rememberReturnTo, resolvePostLoginDestination } from "./returnTo";
 import "./Login.css";
 
 export default function Login() {
@@ -21,12 +21,13 @@ export default function Login() {
   const [mfaCode, setMfaCode] = useState("");
   const [useRecovery, setUseRecovery] = useState(false);
   const [unverified, setUnverified] = useState(null);
+  const [mfaReturnTo, setMfaReturnTo] = useState("");
   const navigate = useNavigate();
   const location = useLocation();
   const [searchParams] = useSearchParams();
   const { login } = useAuth();
   const [notice, setNotice] = useState(() => (typeof location.state?.message === "string" ? location.state.message : ""));
-  const returnTo = safeReturnTo(searchParams.get("returnTo"));
+  const returnTo = explicitReturnTo(searchParams.get("returnTo"));
 
   useEffect(() => {
     let active = true;
@@ -48,6 +49,7 @@ export default function Login() {
   useEffect(() => {
     const match = window.location.hash.match(/(?:^#|&)mfa_challenge=([^&]+)/);
     if (!match) return;
+    setMfaReturnTo(readRememberedReturnTo());
     setMfaChallenge(decodeURIComponent(match[1]));
     window.history.replaceState(null, "", window.location.pathname + window.location.search);
   }, []);
@@ -69,7 +71,7 @@ export default function Login() {
       }
       forgetReturnTo();
       login(result.accessToken, result.user);
-      navigate(returnTo, { replace: true });
+      navigate(resolvePostLoginDestination(result.user, returnTo), { replace: true });
     } catch (error) {
       if (error.status === 403 && error.data?.otpRequired) {
         setUnverified({ email: error.data.email || email, expiresAt: error.data.expiresAt, resendAfterSeconds: error.data.resendAfterSeconds });
@@ -94,7 +96,7 @@ export default function Login() {
       const result = await verifyMfaLogin(body);
       forgetReturnTo();
       login(result.accessToken, result.user);
-      navigate(returnTo, { replace: true });
+      navigate(resolvePostLoginDestination(result.user, returnTo || mfaReturnTo), { replace: true });
     } catch (error) {
       setMessage(error.message || "Invalid code");
     } finally {
@@ -160,7 +162,7 @@ export default function Login() {
             if (result?.accessToken && result?.user) {
               forgetReturnTo();
               login(result.accessToken, result.user);
-              navigate(returnTo, { replace: true });
+              navigate(resolvePostLoginDestination(result.user, returnTo), { replace: true });
             } else {
               setUnverified(null);
               setMessage("");
@@ -181,7 +183,7 @@ export default function Login() {
         <h1>Sign in</h1>
         <p className="subtitle">Your favorite local harvest is just around the corner.</p>
         {notice && <p className="auth-status" role="status">{notice}</p>}
-        {returnTo !== "/store" && <p className="auth-google-help" role="status">Sign in to continue to {returnTo}.</p>}
+        {returnTo && <p className="auth-google-help" role="status">Sign in to continue to {returnTo}.</p>}
         <div className="auth-form-fields">
           <label htmlFor="login-email">Email address
             <input id="login-email" type="email" autoComplete="email" value={email} onChange={(event) => setEmail(event.target.value)} required maxLength={254} />
@@ -198,7 +200,7 @@ export default function Login() {
           <GoogleMark />{googleStatusLabel(googleStatus)}
         </button>
         {googleStatusHelp(googleStatus) && <p className="auth-google-help" role="status">{googleStatusHelp(googleStatus)}</p>}
-        <p className="switch">New to Farmer Store? <Link to={returnTo !== "/store" ? `/signup?returnTo=${encodeURIComponent(returnTo)}` : "/signup"}>Create an account</Link></p>
+        <p className="switch">New to Farmer Store? <Link to={returnTo ? `/signup?returnTo=${encodeURIComponent(returnTo)}` : "/signup"}>Create an account</Link></p>
       </form>
     </AuthExperience>
   );

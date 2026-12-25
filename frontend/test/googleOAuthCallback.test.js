@@ -166,9 +166,9 @@ test("an unreachable sign-in service renders an error with a retry link", async 
 test("a callback returnTo cannot point back at the callback route or another origin", async (t) => {
   const h = await harness(t, "http://127.0.0.1:5173/auth/callback", () => Promise.resolve(json({})));
   const { safeCallbackReturnTo, authCallbackErrorMessage } = await h.vite.ssrLoadModule("/src/oauthCallbackModel.js");
-  assert.equal(safeCallbackReturnTo("/auth/callback?google=success"), "/store");
-  assert.equal(safeCallbackReturnTo("/auth/callback"), "/store");
-  assert.equal(safeCallbackReturnTo("//evil.test/store"), "/store");
+  assert.equal(safeCallbackReturnTo("/auth/callback?google=success"), "/marketplace");
+  assert.equal(safeCallbackReturnTo("/auth/callback"), "/marketplace");
+  assert.equal(safeCallbackReturnTo("//evil.test/store"), "/marketplace");
   assert.equal(safeCallbackReturnTo("/orders"), "/orders");
   assert.match(authCallbackErrorMessage("invalid_state"), /not valid/);
   assert.match(authCallbackErrorMessage("unknown_error"), /could not be completed/);
@@ -214,7 +214,7 @@ test("google=success restores the session and renders the authenticated navbar",
             React.createElement(Navbar, { cart: [] }),
             React.createElement(Routes, null,
               React.createElement(Route, { path: "/auth/callback", element: React.createElement(AuthCallback) }),
-              React.createElement(Route, { path: "/store", element: React.createElement("div", null, "Store destination") })
+              React.createElement(Route, { path: "/marketplace", element: React.createElement("div", null, "Marketplace destination") })
             )
           )
         )
@@ -228,7 +228,7 @@ test("google=success restores the session and renders the authenticated navbar",
   assert.equal(container.querySelector(".nav-account-name")?.textContent, "Google Customer", "the navbar shows the backend-confirmed user");
   assert.equal(container.querySelector(".nav-guest-actions"), null, "Sign in and Sign up are replaced by the account menu");
   assert.doesNotMatch(container.textContent, /Sign in|Sign up/);
-  assert.match(container.textContent, /Store destination/);
+  assert.match(container.textContent, /Marketplace destination/);
   assert.ok(requests.some((item) => item.pathname.endsWith("/auth/csrf") && item.credentials === "include"), "session initialization requests CSRF with credentials");
   const refreshCalls = requests.filter((item) => item.pathname.endsWith("/auth/refresh"));
   assert.equal(refreshCalls.length, 1, "the callback and app restore share one refresh request");

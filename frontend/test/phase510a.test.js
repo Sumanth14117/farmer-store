@@ -194,7 +194,7 @@ test("navbar groups secondary destinations in a More menu with active state, Esc
   assert.equal(toggle.getAttribute("aria-expanded"), "false");
   assert.match(toggle.className, /is-active/, "an active secondary route marks the More control");
   const links = [...container.querySelectorAll(".nav-links a")].map(link => link.getAttribute("href"));
-  for (const destination of ["/store", "/nearby", "/compare", "/cart", "/orders", "/notifications", "/profile", "/wishlist", "/recently-viewed", "/farmer-application"]) {
+  for (const destination of ["/marketplace", "/catalogue", "/nearby", "/compare", "/cart", "/orders", "/notifications", "/profile", "/wishlist", "/recently-viewed", "/farmer-application"]) {
     assert.ok(links.includes(destination), `navigation keeps ${destination}`);
   }
   assert.match(container.querySelector(".nav-more-panel .nav-group-label").textContent, /My account/);
@@ -232,7 +232,7 @@ test("guest navigation has no empty More menu and keeps the primary destinations
   });
   assert.equal(container.querySelector(".nav-more"), null);
   const links = [...container.querySelectorAll(".nav-links a")].map(link => link.getAttribute("href"));
-  assert.deepEqual(links, ["/store", "/nearby", "/compare", "/cart"]);
+  assert.deepEqual(links, ["/marketplace", "/catalogue", "/nearby", "/compare", "/cart"]);
 });
 
 test("Phase 5.10A styles define premium cart motion, responsive grouping, reduced motion and dark theme surfaces", () => {
