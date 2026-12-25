@@ -357,10 +357,14 @@ export async function runPhase6AccountJourneys(ctx) {
     await accountPage.goto(`${WEB}/products/${productId}`);
     await accountPage.getByRole("heading", { name: "E2E Compare Spinach" }).waitFor();
     await accountPage.getByRole("button", { name: "Add to cart" }).first().click();
+    await accountPage.getByRole("link", { name: "Cart 1" }).waitFor({ timeout: 20000 });
+    assert.equal(await accountPage.getByRole("link", { name: "Cart 1" }).count(), 1, "the navbar cart count must show the added item");
     await accountPage.goto(`${WEB}/cart`);
     await accountPage.getByRole("heading", { name: "Your cart" }).waitFor().catch(async () => {
       await accountPage.getByRole("heading", { name: /cart/i }).first().waitFor();
     });
+    await accountPage.getByText("E2E Compare Spinach").waitFor();
+    await accountPage.getByRole("button", { name: "Continue to checkout" }).waitFor();
     await accountPage.getByRole("button", { name: "Continue to checkout" }).click();
     await accountPage.getByRole("heading", { name: "Checkout" }).waitFor();
     const addressSelect = accountPage.getByLabel("Saved delivery address");
