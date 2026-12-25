@@ -28,7 +28,7 @@ test("migration 46 adds the discovery listing indexes, rolls back and reapplies 
   const db = database.createDatabase(path.join(directory, "upgrade.sqlite"));
   try {
     await db.ready;
-    assert.equal((await get(db, "SELECT MAX(version) AS version FROM schema_migrations")).version, 47);
+    assert.equal((await get(db, "SELECT MAX(version) AS version FROM schema_migrations")).version, 48);
     assert.deepEqual(await indexNames(db), [...INDEXES].sort());
 
     // Seed a row to prove the upgrade/rollback cycle preserves data.
@@ -37,10 +37,10 @@ test("migration 46 adds the discovery listing indexes, rolls back and reapplies 
     for (const statement of DISCOVERY_INDEX_ROLLBACK) await run(db, statement);
     await run(db, "DELETE FROM schema_migrations WHERE version=46");
     assert.deepEqual(await indexNames(db), []);
-    assert.equal((await get(db, "SELECT MAX(version) AS version FROM schema_migrations")).version, 47);
+    assert.equal((await get(db, "SELECT MAX(version) AS version FROM schema_migrations")).version, 48);
 
     await database.migrateDatabase(db);
-    assert.equal((await get(db, "SELECT MAX(version) AS version FROM schema_migrations")).version, 47);
+    assert.equal((await get(db, "SELECT MAX(version) AS version FROM schema_migrations")).version, 48);
     assert.deepEqual(await indexNames(db), [...INDEXES].sort());
     assert.equal((await get(db, "SELECT COUNT(*) AS n FROM products WHERE name='Kept Product'")).n, 1);
 
