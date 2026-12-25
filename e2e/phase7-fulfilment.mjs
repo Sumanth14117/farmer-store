@@ -71,9 +71,10 @@ export async function runPhase7FulfilmentJourneys(ctx) {
   // Place a pickup order through checkout.
   await customerPage.getByRole("combobox").selectOption(String(serviceableAddressId));
   await customerPage.getByRole("button", { name: "Continue to checkout" }).click();
+  await customerPage.getByRole("heading", { name: "Checkout" }).waitFor();
   await customerPage.getByLabel("Full name").fill("E2E Buyer");
   await customerPage.getByLabel("Phone number").fill("+91 90000 00000");
-  await customerPage.getByRole("button", { name: "Check delivery and pickup options" }).click();
+  await customerPage.getByRole("button", { name: /Check delivery and pickup options|Checking delivery…/ }).click();
   await customerPage.getByRole("radio", { name: "Pickup", exact: true }).check();
   await customerPage.getByRole("button", { name: "Place order" }).click();
   await customerPage.waitForURL(/\/success\?id=\d+/, { timeout: 20000 });
@@ -112,7 +113,7 @@ export async function runPhase7FulfilmentJourneys(ctx) {
   await customerPage.getByRole("button", { name: "Continue to checkout" }).click();
   await customerPage.getByLabel("Full name").fill("E2E Buyer");
   await customerPage.getByLabel("Phone number").fill("+91 90000 00000");
-  await customerPage.getByRole("button", { name: "Check delivery and pickup options" }).click();
+  await customerPage.getByRole("button", { name: /Check delivery and pickup options|Checking delivery…/ }).click();
   await customerPage.getByRole("radio", { name: "Delivery", exact: true }).check();
   await customerPage.getByRole("button", { name: "Place order" }).click();
   await customerPage.waitForURL(/\/success\?id=\d+/, { timeout: 20000 });
@@ -127,8 +128,8 @@ export async function runPhase7FulfilmentJourneys(ctx) {
   await deliveryFarmerCard.waitFor();
   for (const label of ["Mark processing", "Mark packed", "Mark dispatched", "Mark in transit", "Mark out for delivery"]) {
     await deliveryFarmerCard.getByRole("button", { name: label }).click();
-    await farmerPage.waitForTimeout(300);
   }
+  await deliveryFarmerCard.getByRole("button", { name: "Mark delivered" }).waitFor({ timeout: 15000 });
   await deliveryFarmerCard.locator("textarea").fill("Address access is blocked by road work");
   await deliveryFarmerCard.getByRole("button", { name: "Report delivery issue" }).click();
   await farmerPage.getByText(/exception/i).waitFor({ timeout: 15000 });
