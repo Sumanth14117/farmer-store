@@ -2646,6 +2646,24 @@ async function migrateDatabase(db) {
       await run(db, "INSERT INTO schema_migrations(version,name) VALUES(47,'product-demo-listing-flag')");
     }
 
+    if (!versions.has(48)) {
+      // Preserve existing password proofs while adding purpose-bound MFA proofs.
+      for (const table of ["google_reauth_flows", "google_reauth_proofs"]) {
+        const definition = await get(db, "SELECT sql FROM sqlite_master WHERE type='table' AND name=?", [table]);
+        const sql = definition.sql.replace("CHECK(operation='set_password')", "CHECK(operation IN ('set_password','mfa_setup','mfa_disable'))");
+        if (sql === definition.sql) throw new Error("Unexpected Google reauthentication schema");
+        await run(db, `ALTER TABLE ${table} RENAME TO ${table}_old`);
+        await run(db, sql);
+        await run(db, `INSERT INTO ${table} SELECT * FROM ${table}_old`);
+        await run(db, `DROP TABLE ${table}_old`);
+      }
+      await run(db, "CREATE INDEX IF NOT EXISTS idx_google_reauth_flows_expiry ON google_reauth_flows(expires_at)");
+      await run(db, "CREATE INDEX IF NOT EXISTS idx_google_reauth_proofs_cleanup ON google_reauth_proofs(expires_at,consumed_at,id)");
+      await run(db, "ALTER TABLE users ADD COLUMN mfa_setup_session_id TEXT");
+      await run(db, "ALTER TABLE users ADD COLUMN mfa_setup_expires_at TEXT");
+      await run(db, "INSERT INTO schema_migrations(version,name) VALUES(48,'google-mfa-step-up-purposes')");
+    }
+
     await run(db, "COMMIT");
   } catch (error) {
     await run(db, "ROLLBACK").catch(() => {});
