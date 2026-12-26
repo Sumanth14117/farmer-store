@@ -162,7 +162,7 @@ COPY --chown=node:node index.js config.js db.js sqlite.js middleware.js \
     pushTransport.js reauthCleanup.js securityEvents.js securityMode.js securityRateLimit.js units.js \
     databaseConfig.js databaseHandle.js databaseSerialization.js deliveryExceptionService.js etaTransparency.js \
     orderAddressCrypto.js postgres.js postgresSsl.js productContentVersion.js productDiscoveryQuery.js sharedDatabase.js \
-    sqliteToPostgres.js storageAdapter.js logger.js catalogueRepository.js catalogueRoutes.js ./
+    sqliteToPostgres.js storageAdapter.js logger.js catalogueAssociation.js catalogueRepository.js catalogueRoutes.js paginationCursor.js ./
 
 COPY --chown=node:node repositories/adminAuditRepository.js repositories/adminCategoryRepository.js \
     repositories/adminOrderOversightRepository.js repositories/adminProductRepository.js \
