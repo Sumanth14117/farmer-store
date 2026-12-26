@@ -18,6 +18,8 @@ let MemoryRouter;
 let AuthContext;
 let WishlistContext;
 let previous;
+let productStock = 3;
+let productPrice = 2;
 
 before(async () => {
   dom = new JSDOM("<!doctype html><html><body></body></html>", { url: "http://localhost/cart" });
@@ -25,12 +27,37 @@ before(async () => {
     window: globalThis.window,
     document: globalThis.document,
     BroadcastChannel: globalThis.BroadcastChannel,
+    fetch: globalThis.fetch,
     IS_REACT_ACT_ENVIRONMENT: globalThis.IS_REACT_ACT_ENVIRONMENT
   };
   globalThis.window = dom.window;
   globalThis.document = dom.window.document;
   globalThis.BroadcastChannel = undefined;
   globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+  globalThis.fetch = async (url) => {
+    const id = Number(/\/products\/(\d+)$/.exec(String(url))?.[1]);
+    if (id === 9) {
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          product: {
+            id: 9,
+            name: "Milk",
+            price: productPrice,
+            unit: "litre",
+            quantity: productStock,
+            available: true,
+            approved: true,
+            is_demo: 0,
+            farmer_name: "Test Farm",
+            farmer_public_id: "test-farm",
+          },
+        }),
+      };
+    }
+    throw new Error(`unexpected fetch ${url}`);
+  };
   vite = await createServer({
     root: frontendRoot,
     configFile: false,
@@ -63,22 +90,34 @@ function click(target) {
   target.dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true, cancelable: true, button: 0 }));
 }
 
+async function clickAndSettle(target) {
+  await act(async () => {
+    click(target);
+    await new Promise((resolve) => setTimeout(resolve, 15));
+  });
+}
+
 async function renderCart(initialCart) {
   const container = dom.window.document.createElement("div");
   dom.window.document.body.appendChild(container);
-  function Harness() {
+  let updateCartExternally;
+  function HarnessWithSetter() {
     const [cart, setCart] = React.useState(initialCart);
+    React.useEffect(() => { updateCartExternally = setCart; }, [setCart]);
     return React.createElement("div", null,
       React.createElement(Cart, { cart, setCart }),
       React.createElement("output", { "data-cart-json": "" }, JSON.stringify(cart)));
   }
   const root = createRoot(container);
   await act(async () => {
-    root.render(React.createElement(MemoryRouter, { initialEntries: ["/cart"] }, React.createElement(Harness)));
+    root.render(React.createElement(MemoryRouter, { initialEntries: ["/cart"] }, React.createElement(HarnessWithSetter)));
   });
   return {
     container,
     cart: () => JSON.parse(container.querySelector("[data-cart-json]").textContent),
+    setCart: async (updater) => {
+      await act(async () => { updateCartExternally(updater); });
+    },
     async cleanup() {
       await act(async () => root.unmount());
       container.remove();
@@ -109,19 +148,171 @@ test("cart quantity control enforces a minimum of one and disables decrease at o
   }
 });
 
-test("cart quantity control enforces stock and rapid clicks cannot exceed available stock", async () => {
+test("cart quantity control enforces fresh stock and repeated clicks cannot exceed available stock", async () => {
+  productStock = 3;
+  productPrice = 2;
   const view = await renderCart([{ productId: 9, name: "Milk", price: 2, qty: 1, quantity: 3 }]);
   try {
-    const increase = control(view.container, "Increase quantity for Milk");
-    await act(async () => {
-      for (let index = 0; index < 8; index += 1) click(increase);
-    });
+    for (let index = 0; index < 8; index += 1) {
+      const increase = control(view.container, "Increase quantity for Milk");
+      if (increase.disabled) break;
+      await clickAndSettle(increase);
+    }
     assert.equal(view.container.querySelector(".quantity-value").textContent, "3");
-    assert.equal(view.cart()[0].qty, 3, "eight rapid clicks stop at the three available units");
+    assert.equal(view.cart()[0].qty, 3, "repeated clicks stop at the three fresh available units");
     assert.equal(control(view.container, "Increase quantity for Milk").disabled, true, "increase is disabled at maximum stock");
     assert.match(view.container.querySelector(".quantity-limit").textContent, /Max 3 available/);
     assert.match(view.container.querySelector(".cart-summary").textContent, /₹6\.00/);
   } finally {
+    await view.cleanup();
+  }
+});
+
+test("cart increase rechecks fresh server stock when stock drops after the page loaded", async () => {
+  productStock = 3;
+  productPrice = 2;
+  const view = await renderCart([{ productId: 9, name: "Milk", price: 2, unit: "litre", qty: 1, quantity: 5 }]);
+  try {
+    productStock = 1;
+    const increase = control(view.container, "Increase quantity for Milk");
+    assert.equal(increase.disabled, false, "the saved stock ceiling alone is not used as the decision");
+    await clickAndSettle(increase);
+    assert.equal(view.cart()[0].qty, 1, "cart quantity stays at one when fresh stock is only one");
+    const alert = view.container.querySelector(".quantity-control-wrap [role=\"alert\"]");
+    assert.ok(alert, "a clear stock message is shown");
+    assert.match(alert.textContent, /Only 1 litre of Milk available\. Your cart already has 1\./);
+    assert.equal(control(view.container, "Increase quantity for Milk").disabled, true);
+  } finally {
+    await view.cleanup();
+  }
+});
+
+test("cart increase stays safe and explains when fresh stock cannot be fetched", async () => {
+  productStock = 3;
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async () => { throw new Error("offline"); };
+  const view = await renderCart([{ productId: 9, name: "Milk", price: 2, unit: "litre", qty: 1, quantity: 5 }]);
+  try {
+    await clickAndSettle(control(view.container, "Increase quantity for Milk"));
+    assert.equal(view.cart()[0].qty, 1, "quantity is not increased when fresh stock is unknown");
+    assert.equal(view.cart()[0].price, 2, "price is not changed when fresh stock cannot be fetched");
+    assert.match(view.container.querySelector(".quantity-control-wrap [role=\"alert\"]").textContent, /Could not check current stock\. Try again\./);
+    assert.equal(control(view.container, "Increase quantity for Milk").disabled, false, "the customer can retry");
+  } finally {
+    globalThis.fetch = originalFetch;
+    await view.cleanup();
+  }
+});
+
+test("cart increase refreshes the displayed price and totals when the fresh price rises", async () => {
+  productStock = 5;
+  productPrice = 2;
+  const view = await renderCart([{ productId: 9, name: "Milk", price: 2, unit: "litre", qty: 1, quantity: 5 }]);
+  try {
+    productPrice = 3.5;
+    await clickAndSettle(control(view.container, "Increase quantity for Milk"));
+    assert.equal(view.cart()[0].qty, 2);
+    assert.equal(view.cart()[0].price, 3.5, "the fresh server price replaces the cached price");
+    assert.match(view.container.querySelector(".cart-unit-price").textContent, /₹3\.50 \/ litre/);
+    assert.match(view.container.querySelector(".cart-row-controls strong").textContent, /₹7\.00/);
+    assert.match(view.container.querySelector(".cart-summary").textContent, /₹7\.00/);
+  } finally {
+    productPrice = 2;
+    await view.cleanup();
+  }
+});
+
+test("cart increase refreshes the displayed price and totals when the fresh price falls", async () => {
+  productStock = 5;
+  productPrice = 4;
+  const view = await renderCart([{ productId: 9, name: "Milk", price: 4, unit: "litre", qty: 1, quantity: 5 }]);
+  try {
+    productPrice = 1.25;
+    await clickAndSettle(control(view.container, "Increase quantity for Milk"));
+    assert.equal(view.cart()[0].qty, 2);
+    assert.equal(view.cart()[0].price, 1.25);
+    assert.match(view.container.querySelector(".cart-row-controls strong").textContent, /₹2\.50/);
+    assert.match(view.container.querySelector(".cart-summary").textContent, /₹2\.50/);
+  } finally {
+    productPrice = 2;
+    await view.cleanup();
+  }
+});
+
+test("cart increase refreshes price while a simultaneous stock drop caps the quantity", async () => {
+  productStock = 5;
+  productPrice = 2;
+  const view = await renderCart([{ productId: 9, name: "Milk", price: 2, unit: "litre", qty: 1, quantity: 5 }]);
+  try {
+    productStock = 2;
+    productPrice = 4.5;
+    await clickAndSettle(control(view.container, "Increase quantity for Milk"));
+    assert.equal(view.cart()[0].qty, 2, "quantity stops at the fresh stock ceiling");
+    assert.equal(view.cart()[0].price, 4.5, "the fresh price is still applied");
+    assert.match(view.container.querySelector(".cart-row-controls strong").textContent, /₹9\.00/);
+    assert.equal(control(view.container, "Increase quantity for Milk").disabled, true, "increase is disabled at the fresh ceiling");
+    assert.match(view.container.querySelector(".quantity-limit").textContent, /Max 2 available/);
+  } finally {
+    productPrice = 2;
+    await view.cleanup();
+  }
+});
+
+test("cart increase rejects a malformed or non-positive fresh price without increasing quantity", async () => {
+  for (const badPrice of [0, -5, "not-a-number", null]) {
+    productStock = 5;
+    productPrice = badPrice;
+    const view = await renderCart([{ productId: 9, name: "Milk", price: 2, unit: "litre", qty: 1, quantity: 5 }]);
+    try {
+      await clickAndSettle(control(view.container, "Increase quantity for Milk"));
+      assert.equal(view.cart()[0].qty, 1, `quantity stays unchanged for price ${String(badPrice)}`);
+      assert.equal(view.cart()[0].price, 2, "the cached price is not overwritten by an invalid price");
+      assert.match(view.container.querySelector(".quantity-control-wrap [role=\"alert\"]").textContent, /no valid price right now/);
+    } finally {
+      await view.cleanup();
+    }
+  }
+  productPrice = 2;
+});
+
+test("a stale stock response cannot overwrite a newer cart update", async () => {
+  productStock = 5;
+  productPrice = 2;
+  const originalFetch = globalThis.fetch;
+  let resolveFresh;
+  globalThis.fetch = async () => new Promise((resolve) => { resolveFresh = resolve; });
+  const view = await renderCart([{ productId: 9, name: "Milk", price: 2, unit: "litre", qty: 1, quantity: 5 }]);
+  try {
+    await clickAndSettle(control(view.container, "Increase quantity for Milk"));
+    await view.setCart((current) => current.map((entry) => ({ ...entry, price: 2.25, qty: Math.min(entry.quantity, 4) })));
+    assert.equal(view.cart()[0].qty, 4, "a newer cart update lands while the request is pending");
+    await act(async () => {
+      resolveFresh({
+        ok: true,
+        status: 200,
+        json: async () => ({
+          product: {
+            id: 9,
+            name: "Milk",
+            price: 3,
+            unit: "litre",
+            quantity: 5,
+            available: true,
+            approved: true,
+            is_demo: 0,
+            farmer_name: "Test Farm",
+            farmer_public_id: "test-farm",
+          },
+        }),
+      });
+      await new Promise((resolve) => setTimeout(resolve, 15));
+    });
+    assert.equal(view.cart()[0].qty, 5, "the functional update increments the latest quantity, not the stale render");
+    assert.equal(view.cart()[0].price, 3, "the fresh authoritative price is applied");
+    assert.match(view.container.querySelector(".cart-row-controls strong").textContent, /₹15\.00/);
+  } finally {
+    globalThis.fetch = originalFetch;
+    productPrice = 2;
     await view.cleanup();
   }
 });

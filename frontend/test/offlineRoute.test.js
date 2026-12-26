@@ -23,15 +23,26 @@ test("an unverified identity keeps the storefront route instead of redirecting t
   assert.deepEqual(protectedRouteDecision({ user: USER, loading: true, unverified: true }), { action: "loading" });
   assert.deepEqual(protectedRouteDecision({ user: null, loading: false }), { action: "redirect", to: "/login" });
   assert.deepEqual(protectedRouteDecision({ user: USER, unverified: true }), { action: "render" });
-  assert.deepEqual(protectedRouteDecision({ user: USER, unverified: true, adminOnly: true }), { action: "redirect", to: "/store" });
-  assert.deepEqual(protectedRouteDecision({ user: USER, unverified: true, allowedRoles: ["customer"] }), { action: "redirect", to: "/store" });
+  assert.deepEqual(protectedRouteDecision({ user: USER, unverified: true, adminOnly: true }), { action: "redirect", to: "/marketplace" });
+  assert.deepEqual(protectedRouteDecision({ user: USER, unverified: true, allowedRoles: ["customer"] }), { action: "redirect", to: "/marketplace" });
 });
 
 test("a verified identity keeps the existing role rules", () => {
   assert.deepEqual(protectedRouteDecision({ user: { ...USER, role: "admin" }, adminOnly: true }), { action: "render" });
-  assert.deepEqual(protectedRouteDecision({ user: USER, adminOnly: true }), { action: "redirect", to: "/store" });
-  assert.deepEqual(protectedRouteDecision({ user: USER, allowedRoles: ["farmer"] }), { action: "redirect", to: "/store" });
+  assert.deepEqual(protectedRouteDecision({ user: USER, adminOnly: true }), { action: "redirect", to: "/marketplace" });
+  assert.deepEqual(protectedRouteDecision({ user: USER, allowedRoles: ["farmer"] }), { action: "redirect", to: "/marketplace" });
   assert.deepEqual(protectedRouteDecision({ user: { ...USER, role: "farmer" }, allowedRoles: ["farmer"] }), { action: "render" });
+  assert.deepEqual(protectedRouteDecision({ user: { ...USER, role: "farmer" }, adminOnly: true }), { action: "redirect", to: "/farmer" });
+  assert.deepEqual(protectedRouteDecision({ user: { ...USER, role: "admin" }, allowedRoles: ["farmer"] }), { action: "redirect", to: "/dashboard" });
+});
+
+test("unknown routes use the role home while catalogue routes stay explicit", () => {
+  const app = read("../src/App.jsx");
+  assert.match(app, /function UnknownRouteRedirect/);
+  assert.match(app, /roleHome\(user\?\.role\)/);
+  assert.doesNotMatch(app, /path="\*" element=\{<Navigate to="\/store"/);
+  assert.match(app, /path="\/store" element=\{<Shell[^>]*><Catalogue \/>/);
+  assert.match(app, /path="\/catalogue\/:slug" element=\{<Shell[^>]*><CatalogueDetail \/>/);
 });
 
 test("the unverified offline notice is shown with a read-only message", () => {

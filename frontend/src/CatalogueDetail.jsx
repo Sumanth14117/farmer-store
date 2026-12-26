@@ -99,7 +99,10 @@ export default function CatalogueDetail() {
       </section>
 
       <section className="catalogue-section catalogue-offers" aria-labelledby="catalogue-offers">
-        <h2 id="catalogue-offers">Farmer offers for this product</h2>
+        <div className="section-heading">
+          <h2 id="catalogue-offers">Farmer offers for this product</h2>
+          <Link className="product-details-link" to={`/catalogue/${product.slug}/offers`}>View all offers <span aria-hidden="true">→</span></Link>
+        </div>
         {offers.length > 0
           ? <div className="catalogue-offer-list">
             {offers.map((offer) => <article className="catalogue-offer" key={offer.offer_id}>

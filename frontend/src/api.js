@@ -371,8 +371,12 @@ export const getProduct = id => apiRequest(`/products/${encodeURIComponent(id)}`
 export const getRelatedProducts = (id, limit = 4) => apiRequest(`/products/${encodeURIComponent(id)}/related?limit=${encodeURIComponent(limit)}`, { auth: false });
 export const getProductCategories = () => apiRequest("/products/categories", { auth: false });
 export const getCatalogue = (params = {}, options = {}) => { const query = new URLSearchParams(Object.entries(params).filter(([, value]) => value !== undefined && value !== "")); return apiRequest(`/catalogue${query.size ? `?${query}` : ""}`, { auth: false, ...options }); };
+export const getShoppingHome = (params = {}, options = {}) => { const query = new URLSearchParams(Object.entries(params).filter(([, value]) => value !== undefined && value !== "")); return apiRequest(`/catalogue/shopping-home${query.size ? `?${query}` : ""}`, { auth: false, ...options }); };
 export const getCatalogueCategories = () => apiRequest("/catalogue/categories", { auth: false });
 export const getCatalogueProduct = slug => apiRequest(`/catalogue/${encodeURIComponent(slug)}`, { auth: false });
+export const getCatalogueOffers = (slug, params = {}, options = {}) => { const query = new URLSearchParams(Object.entries(params).filter(([, value]) => value !== undefined && value !== "")); return apiRequest(`/catalogue/${encodeURIComponent(slug)}/offers${query.size ? `?${query}` : ""}`, { auth: false, ...options }); };
+export const getCatalogueAnchors = () => apiRequest("/catalogue/anchors", { auth: false });
+export const getUnmatchedOffers = (params = {}, options = {}) => { const query = new URLSearchParams(Object.entries(params).filter(([, value]) => value !== undefined && value !== "")); return apiRequest(`/catalogue/shopping-home/unmatched${query.size ? `?${query}` : ""}`, { auth: false, ...options }); };
 export const getSearchSuggestions = (q, options = {}) => apiRequest(`/marketplace/suggestions?q=${encodeURIComponent(q)}`, { auth: false, ...options });
 export const getFeaturedProducts = () => apiRequest("/marketplace/featured", { auth: false });
 export const getTrendingProducts = () => apiRequest("/marketplace/trending", { auth: false });

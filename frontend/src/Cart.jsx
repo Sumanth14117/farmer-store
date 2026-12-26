@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { pluralize } from "./pluralize.js";
-import { API_BASE } from "./api.js";
+import { API_BASE, getProduct } from "./api.js";
+import { validOfferPrice } from "./cartFeedback.js";
 import { FALLBACK_IMAGE, cartItemImage } from "./imageUrlModel.js";
 import { cartUnitLabel } from "./marketplaceModel";
 import { farmerProfilePath } from "./farmerProfileModel";
@@ -41,13 +42,18 @@ function groupItems(cart) {
 export default function Cart({ cart, setCart, notice = "", user = null, unverified = false }) {
   const navigate = useNavigate();
   const [removingKeys, setRemovingKeys] = useState(() => new Set());
+  const [stockBusyKeys, setStockBusyKeys] = useState(() => new Set());
+  const [stockErrors, setStockErrors] = useState({});
+  const stockBusyRef = useRef(new Set());
   const removalTimersRef = useRef(new Map());
   const setCartRef = useRef(setCart);
+  const cartRef = useRef(cart);
   const total = cart.reduce((sum, item) => sum + Number(item.price || 0) * Number(item.qty || 0), 0);
 
   useEffect(() => {
     setCartRef.current = setCart;
-  }, [setCart]);
+    cartRef.current = cart;
+  }, [setCart, cart]);
 
   // If the page unmounts mid-removal, commit pending removals instead of leaving
   // items that the user already confirmed as removed in the saved cart.
@@ -61,18 +67,75 @@ export default function Cart({ cart, setCart, notice = "", user = null, unverifi
     }
   }, []);
 
-  function change(productId, item, key, delta) {
+  async function change(productId, item, key, delta) {
     if (productId === null) return;
-    const max = stockLimit(item);
-    setCart((current) => current.map((entry) => {
-      if (Number(entry.productId ?? entry.id) !== productId) return entry;
-      const currentQty = Math.max(1, Number(entry.qty) || 1);
-      if (delta > 0 && max !== null && currentQty >= max) return entry;
-      const nextQty = delta > 0
-        ? Math.min(max ?? Number.POSITIVE_INFINITY, currentQty + delta)
-        : Math.max(1, currentQty + delta);
-      return nextQty === Number(entry.qty) ? entry : { ...entry, qty: nextQty };
-    }));
+    if (delta < 0) {
+      setCart((current) => current.map((entry) => {
+        if (Number(entry.productId ?? entry.id) !== productId) return entry;
+        const currentQty = Math.max(1, Number(entry.qty) || 1);
+        const nextQty = Math.max(1, currentQty + delta);
+        return nextQty === Number(entry.qty) ? entry : { ...entry, qty: nextQty };
+      }));
+      return;
+    }
+    if (stockBusyRef.current.has(key)) return;
+    stockBusyRef.current.add(key);
+    setStockBusyKeys((current) => new Set(current).add(key));
+    setStockErrors((current) => ({ ...current, [key]: "" }));
+    try {
+      const result = await getProduct(productId);
+      const fresh = result?.product;
+      const invalid = (message) => {
+        const validationError = new Error(message);
+        validationError.cartValidation = true;
+        return validationError;
+      };
+      if (!fresh || fresh.approved === false || fresh.available === false) {
+        throw invalid("This offer is no longer available.");
+      }
+      if (Number(fresh.id) !== productId) {
+        throw invalid("This offer is no longer available.");
+      }
+      const freshMax = stockLimit({ quantity: fresh.quantity, stock: fresh.stock });
+      if (freshMax === null) throw invalid("Current stock could not be checked. Try again.");
+      const freshPrice = validOfferPrice(fresh.price);
+      if (freshPrice === null) throw invalid(`${fresh.name || item.name || "This item"} has no valid price right now.`);
+      const name = fresh.name || item.name || "this item";
+      const unit = fresh.unit || item.unit || "unit";
+      if (freshMax <= 0) throw invalid(`${name} is out of stock.`);
+      const currentLine = cartRef.current.find((entry) => Number(entry.productId ?? entry.id) === productId);
+      const currentQty = Math.max(1, Number(currentLine?.qty ?? item.qty) || 1);
+      if (currentQty >= freshMax) {
+        setCart((current) => current.map((entry) => Number(entry.productId ?? entry.id) === productId
+          ? { ...entry, price: freshPrice, quantity: freshMax }
+          : entry));
+        setStockErrors((current) => ({
+          ...current,
+          [key]: `Only ${freshMax} ${unit} of ${name} available. Your cart already has ${currentQty}.`,
+        }));
+        return;
+      }
+      setCart((current) => current.map((entry) => {
+        if (Number(entry.productId ?? entry.id) !== productId) return entry;
+        const liveQty = Math.max(1, Number(entry.qty) || 1);
+        if (liveQty >= freshMax) return { ...entry, price: freshPrice, quantity: freshMax };
+        return { ...entry, price: freshPrice, quantity: freshMax, qty: Math.min(freshMax, liveQty + 1) };
+      }));
+    } catch (error) {
+      setStockErrors((current) => ({
+        ...current,
+        [key]: error?.cartValidation || error?.status
+          ? (error.message || "Unable to check current stock. Try again.")
+          : "Could not check current stock. Try again.",
+      }));
+    } finally {
+      stockBusyRef.current.delete(key);
+      setStockBusyKeys((current) => {
+        const next = new Set(current);
+        next.delete(key);
+        return next;
+      });
+    }
   }
 
   function remove(key) {
@@ -112,9 +175,11 @@ export default function Cart({ cart, setCart, notice = "", user = null, unverifi
               const max = stockLimit(item);
               const quantity = Number(item.qty) || 0;
               const atMax = max !== null && quantity >= max;
-              const decreaseDisabled = invalid || quantity <= 1;
-              const increaseDisabled = invalid || atMax;
-              return <article className={`cart-row${removingKeys.has(key) ? " is-removing" : ""}`} key={key}>
+              const stockBusy = stockBusyKeys.has(key);
+              const stockError = stockErrors[key] || "";
+              const decreaseDisabled = invalid || quantity <= 1 || stockBusy;
+              const increaseDisabled = invalid || atMax || stockBusy;
+              return <article className={`cart-row${removingKeys.has(key) ? " is-removing" : ""}`} key={key} data-product-id={productId ?? ""}>
                 <img className="cart-thumb" src={cartItemImage(item, API_BASE, origin)} alt="" width="64" height="64" loading="lazy" onError={(event) => { if (event.currentTarget.src !== FALLBACK_IMAGE) event.currentTarget.src = FALLBACK_IMAGE; }} />
                 <div className="cart-row-info">
                   <h2>{profileHref && item.farmer_name ? <Link to={profileHref}>{item.name}</Link> : item.name}</h2>
@@ -126,9 +191,10 @@ export default function Cart({ cart, setCart, notice = "", user = null, unverifi
                     <div className="quantity-control" role="group" aria-label={`Quantity for ${item.name}`}>
                       <button type="button" className="quantity-button quantity-button--decrease" aria-label={`Decrease quantity for ${item.name}`} onClick={() => change(productId, item, key, -1)} disabled={decreaseDisabled}>−</button>
                       <span className="quantity-value" key={`${key}-${quantity}`} aria-live="polite" aria-atomic="true">{quantity}</span>
-                      <button type="button" className="quantity-button quantity-button--increase" aria-label={`Increase quantity for ${item.name}`} onClick={() => change(productId, item, key, 1)} disabled={increaseDisabled}>+</button>
+                      <button type="button" className="quantity-button quantity-button--increase" aria-label={`Increase quantity for ${item.name}`} onClick={() => change(productId, item, key, 1)} disabled={increaseDisabled} aria-busy={stockBusy}>{stockBusy ? "…" : "+"}</button>
                     </div>
                     {max !== null && atMax && <span className="quantity-limit" role="status">{max === 0 ? "Out of stock" : `Max ${max} available`}</span>}
+                    {stockError && <span className="form-error" role="alert">{stockError}</span>}
                   </div>
                   <strong>₹{(Number(item.price || 0) * Number(item.qty || 0)).toFixed(2)}</strong>
                   <button type="button" className="cart-remove" aria-label={`Remove ${item.name} from cart`} onClick={() => remove(key)}>Remove</button>

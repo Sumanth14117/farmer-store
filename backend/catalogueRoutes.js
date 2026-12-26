@@ -1,9 +1,16 @@
 "use strict";
 
 const express = require("express");
-const { all, get } = require("./sqlite");
+const { all } = require("./sqlite");
 const { publicProductPredicate } = require("./productVisibility");
 const { getDefaultCatalogueRepository } = require("./catalogueRepository");
+const { loadAssignableAnchors, matchAnchor, seedKeySlug } = require("./catalogueAssociation");
+const { normalizeProductSearchText } = require("./productSearch");
+
+const MAX_OFFERS_PER_PRODUCT = 10;
+const DETAIL_OFFER_LIMIT = 25;
+const DEFAULT_OFFER_PAGE_SIZE = 24;
+const VALID_OFFER_PRICE_SQL = "((p.price_minor IS NOT NULL AND p.price_minor > 0) OR (p.price_minor IS NULL AND p.price > 0))";
 
 const CONTROL_CHARACTERS = /[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]/u;
 
@@ -19,56 +26,194 @@ function parseListQuery(query) {
   const limit = query.limit === undefined ? 24 : Number(query.limit);
   const offset = query.offset === undefined ? 0 : Number(query.offset);
   if (!Number.isInteger(limit) || limit < 1 || limit > 60) return { error: "limit must be an integer between 1 and 60" };
-  if (!Number.isInteger(offset) || offset < 0 || offset > 10000) return { error: "offset must be a non-negative integer" };
+  if (!Number.isSafeInteger(offset) || offset < 0) return { error: "offset must be a non-negative safe integer" };
   return { value: { q: rawQ, category: rawCategory.trim(), limit, offset } };
 }
 
-async function eligibleOffersForCatalogue(db, slug) {
-  const anchor = await get(db, "SELECT id FROM products WHERE catalogue_seed_key=? AND owner_user_id IS NULL", [`m14:${slug}`]);
-  if (!anchor) return [];
-  const predicate = publicProductPredicate(db);
-  const rows = await all(db, `SELECT p.id,p.name,p.price_minor,p.price,p.unit,p.quantity,p.available,
-    COALESCE(NULLIF(a.farm_name,''),u.name) AS farmer_name,
-    a.public_id AS farmer_public_id,a.city_village AS farmer_city,a.district AS farmer_district,a.state AS farmer_state
-    FROM products p
-    JOIN users u ON u.id=p.owner_user_id
-    JOIN farmer_applications a ON a.user_id=u.id
-    LEFT JOIN product_categories c ON c.id=p.category_id
-    WHERE p.catalogue_product_id=? AND p.owner_user_id IS NOT NULL
-      AND COALESCE(p.is_demo,FALSE)=FALSE AND COALESCE(u.is_demo,FALSE)=FALSE
-      AND ${predicate}
-    ORDER BY p.price_minor ASC,p.id ASC LIMIT 25`, [anchor.id]);
-  return rows.map((row) => ({
+function parseOfferQuery(query) {
+  const known = new Set(["limit", "offset"]);
+  if (Object.keys(query || {}).some((key) => !known.has(key))) return { error: "Unsupported offer parameter" };
+  const limit = query.limit === undefined ? DEFAULT_OFFER_PAGE_SIZE : Number(query.limit);
+  const offset = query.offset === undefined ? 0 : Number(query.offset);
+  if (!Number.isInteger(limit) || limit < 1 || limit > 60) return { error: "limit must be an integer between 1 and 60" };
+  if (!Number.isSafeInteger(offset) || offset < 0) return { error: "offset must be a non-negative safe integer" };
+  return { value: { limit, offset } };
+}
+
+function offerPrice(row) {
+  const price = Number(row.price_minor ?? Math.round(Number(row.price) * 100)) / 100;
+  return Number.isFinite(price) && price > 0 ? price : null;
+}
+
+function makeEligibleOffer(row) {
+  const price = offerPrice(row);
+  if (price === null) return null;
+  return {
     offer_id: row.id,
     product_id: row.id,
     name: row.name,
-    price: Number(row.price_minor ?? Math.round(Number(row.price) * 100)) / 100,
+    price,
     unit: row.unit || "kg",
     quantity: Number(row.quantity || 0),
     available: Boolean(row.available) && Number(row.quantity || 0) > 0,
     farmer_name: row.farmer_name || "Farmer",
     farmer_public_id: row.farmer_public_id || null,
     farmer_location: [row.farmer_city, row.farmer_district, row.farmer_state].filter(Boolean).join(", "),
-  }));
+  };
 }
 
-async function eligibleOfferCounts(db) {
+// Returns a map of slug -> { offers, total }. Every eligible linked offer and every
+// eligible unlinked legacy listing that exactly matches one anchor is collected,
+// deduplicated by listing ID, sorted deterministically and then paginated.
+async function eligibleOffersForSlugs(db, slugs, offerLimit = MAX_OFFERS_PER_PRODUCT, offerOffset = 0) {
+  const uniqueSlugs = [...new Set((Array.isArray(slugs) ? slugs : []).map(String).filter(Boolean))];
+  const offersBySlug = new Map(uniqueSlugs.map((slug) => [slug, { rows: [], offers: [], total: 0 }]));
+  if (!uniqueSlugs.length) return offersBySlug;
+
+  const anchors = await loadAssignableAnchors(db);
+
+  const seedKeys = uniqueSlugs.map((slug) => `m14:${slug}`);
   const predicate = publicProductPredicate(db);
-  const rows = await all(db, `SELECT anchor.catalogue_seed_key, COUNT(p.id) AS offer_count
+  const linkedRows = await all(db, `SELECT anchor.catalogue_seed_key,p.id,p.name,p.price_minor,p.price,p.unit,p.quantity,p.available,
+      COALESCE(NULLIF(a.farm_name,''),u.name) AS farmer_name,
+      a.public_id AS farmer_public_id,a.city_village AS farmer_city,a.district AS farmer_district,a.state AS farmer_state,
+      p.owner_user_id
     FROM products p
     JOIN products anchor ON anchor.id=p.catalogue_product_id
     JOIN users u ON u.id=p.owner_user_id
     JOIN farmer_applications a ON a.user_id=u.id
     LEFT JOIN product_categories c ON c.id=p.category_id
-    WHERE anchor.catalogue_seed_key LIKE 'm14:%'
+    WHERE anchor.catalogue_seed_key IN (${seedKeys.map(() => "?").join(",")})
+      AND anchor.owner_user_id IS NULL
+      AND p.owner_user_id IS NOT NULL
+      AND ${VALID_OFFER_PRICE_SQL}
       AND ${predicate}
-    GROUP BY anchor.catalogue_seed_key`);
-  const counts = new Map();
-  for (const row of rows) {
-    const slug = String(row.catalogue_seed_key || "").replace(/^m14:/, "");
-    if (slug) counts.set(slug, Number(row.offer_count || 0));
+    ORDER BY anchor.catalogue_seed_key ASC,p.price_minor ASC,p.id ASC`, seedKeys);
+
+  for (const row of linkedRows) {
+    const slug = seedKeySlug(row.catalogue_seed_key);
+    const entry = offersBySlug.get(slug);
+    const price = offerPrice(row);
+    if (!entry || price === null) continue;
+    entry.rows.push({ row, price, id: Number(row.id) });
   }
+
+  // Candidate names come from every anchor in the requested slugs. The exact
+  // matchAnchor rule then resolves duplicates by category, so a legacy listing
+  // is included only under the anchor that matchAnchor actually selects.
+  const candidateNames = new Set();
+  for (const slug of uniqueSlugs) {
+    for (const anchor of anchors) {
+      if (seedKeySlug(anchor.catalogue_seed_key) === slug) candidateNames.add(anchor.normalized_name);
+    }
+  }
+  if (candidateNames.size) {
+    const names = [...candidateNames];
+    const legacyRows = await all(db, `SELECT p.id,p.name,p.normalized_name,p.unit,p.normalized_unit,p.category_id,p.owner_user_id,
+        p.price_minor,p.price,p.quantity,p.available,
+        COALESCE(NULLIF(a.farm_name,''),u.name) AS farmer_name,
+        a.public_id AS farmer_public_id,a.city_village AS farmer_city,a.district AS farmer_district,a.state AS farmer_state
+      FROM products p
+      JOIN users u ON u.id=p.owner_user_id
+      JOIN farmer_applications a ON a.user_id=u.id
+      LEFT JOIN product_categories c ON c.id=p.category_id
+      WHERE p.owner_user_id IS NOT NULL AND p.catalogue_product_id IS NULL
+        AND COALESCE(p.is_demo,FALSE)=FALSE
+        AND p.normalized_name IN (${names.map(() => "?").join(",")})
+        AND ${VALID_OFFER_PRICE_SQL}
+        AND ${predicate}
+      ORDER BY p.price_minor ASC,p.id ASC`, names);
+    for (const row of legacyRows) {
+      const match = matchAnchor(anchors, row);
+      if (match.status !== "matched") continue;
+      const entry = offersBySlug.get(match.slug);
+      const price = offerPrice(row);
+      if (!entry || price === null) continue;
+      entry.rows.push({ row, price, id: Number(row.id) });
+    }
+  }
+
+  for (const entry of offersBySlug.values()) {
+    const deduplicated = new Map();
+    for (const item of entry.rows) deduplicated.set(Number(item.row.id), item);
+    entry.rows = [...deduplicated.values()].sort((left, right) => left.price - right.price || left.id - right.id);
+    entry.total = entry.rows.length;
+    entry.offers = entry.rows.slice(offerOffset, offerOffset + offerLimit).map((item) => makeEligibleOffer(item.row)).filter(Boolean);
+    delete entry.rows;
+  }
+  return offersBySlug;
+}
+
+async function eligibleOffersForCataloguePage(db, slug, limit = DETAIL_OFFER_LIMIT, offset = 0) {
+  const map = await eligibleOffersForSlugs(db, [slug], limit, offset);
+  return map.get(String(slug || "")) || { offers: [], total: 0 };
+}
+
+async function eligibleOffersForCatalogue(db, slug) {
+  const page = await eligibleOffersForCataloguePage(db, slug, DETAIL_OFFER_LIMIT, 0);
+  return page.offers;
+}
+
+async function eligibleOfferCounts(db, slugs) {
+  const map = await eligibleOffersForSlugs(db, slugs, 1, 0);
+  const counts = new Map();
+  for (const [slug, entry] of map) counts.set(slug, Number(entry.total || 0));
   return counts;
+}
+
+// Publicly eligible farmer listings without a catalogue association and without a
+// safe exact-name fallback. Ambiguous listings stay here so they remain visible
+// without guessing an association.
+async function unmatchedEligibleOffers(db, { q = "", categoryName = "", limit = 12, offset = 0 } = {}) {
+  const anchors = await loadAssignableAnchors(db);
+  const predicate = publicProductPredicate(db);
+  const rows = await all(db, `SELECT p.id,p.name,p.normalized_name,p.description,p.unit,p.normalized_unit,p.category_id,p.owner_user_id,
+      p.price_minor,p.price,p.quantity,p.available,
+      COALESCE(NULLIF(a.farm_name,''),u.name) AS farmer_name,
+      a.public_id AS farmer_public_id,a.city_village AS farmer_city,a.district AS farmer_district,a.state AS farmer_state,
+      c.name AS category_name
+    FROM products p
+    JOIN users u ON u.id=p.owner_user_id
+    JOIN farmer_applications a ON a.user_id=u.id
+    LEFT JOIN product_categories c ON c.id=p.category_id
+    WHERE p.owner_user_id IS NOT NULL
+      AND p.catalogue_product_id IS NULL
+      AND COALESCE(p.is_demo,FALSE)=FALSE
+      AND ${VALID_OFFER_PRICE_SQL}
+      AND ${predicate}
+    ORDER BY p.id ASC`);
+  const categories = await all(db, "SELECT id,name,parent_id FROM product_categories");
+  const categoryById = new Map(categories.map((row) => [Number(row.id), row]));
+  function rootCategoryName(categoryId) {
+    let current = categoryById.get(Number(categoryId));
+    const seen = new Set();
+    while (current && current.parent_id !== null && current.parent_id !== undefined && !seen.has(Number(current.id))) {
+      seen.add(Number(current.id));
+      const parent = categoryById.get(Number(current.parent_id));
+      if (!parent) break;
+      current = parent;
+    }
+    return current?.name || null;
+  }
+  const needle = normalizeProductSearchText(q || "");
+  const filtered = rows.filter((row) => {
+    const match = matchAnchor(anchors, row);
+    if (match.status === "matched") return false;
+    if (categoryName && rootCategoryName(row.category_id) !== categoryName) return false;
+    if (!needle) return true;
+    const haystack = normalizeProductSearchText([
+      row.name, row.description, row.category_name, row.farmer_name, row.farmer_city, row.farmer_district, row.farmer_state, row.unit,
+    ].filter(Boolean).join(" "));
+    return haystack.includes(needle);
+  });
+  const total = filtered.length;
+  const offers = filtered.slice(offset, offset + limit)
+    .map((row) => {
+      const offer = makeEligibleOffer(row);
+      return offer ? { ...offer, category_name: row.category_name || null } : null;
+    })
+    .filter(Boolean);
+  return { offers, total, limit, offset, has_more: offset + offers.length < total };
 }
 
 function createCatalogueRouter({ db, catalogue = getDefaultCatalogueRepository() }) {
@@ -80,7 +225,7 @@ function createCatalogueRouter({ db, catalogue = getDefaultCatalogueRepository()
     const result = catalogue.list(parsed.value);
     if (result.error) return res.status(400).json({ error: result.error });
     try {
-      const counts = await eligibleOfferCounts(db);
+      const counts = await eligibleOfferCounts(db, (result.products || []).map((product) => product.slug));
       const products = (result.products || []).map((product) => ({
         ...product,
         available_offer_count: counts.get(product.slug) || 0,
@@ -94,6 +239,118 @@ function createCatalogueRouter({ db, catalogue = getDefaultCatalogueRepository()
   router.get("/categories", (req, res) => {
     if (Object.keys(req.query || {}).length) return res.status(400).json({ error: "Unsupported catalogue parameter" });
     return res.json(catalogue.categories());
+  });
+
+  router.get("/anchors", async (req, res) => {
+    if (Object.keys(req.query || {}).length) return res.status(400).json({ error: "Unsupported catalogue parameter" });
+    try {
+      const rows = await all(db, `SELECT p.id,p.name,p.unit,p.catalogue_seed_key,COALESCE(c.name,'') AS category_name
+        FROM products p
+        LEFT JOIN product_categories c ON c.id=p.category_id
+        WHERE p.owner_user_id IS NULL
+          AND p.catalogue_seed_key LIKE 'm14:%'
+          AND p.archived_at IS NULL
+        ORDER BY p.name COLLATE NOCASE ASC,p.id ASC`);
+      return res.json({
+        anchors: rows.map((row) => ({
+          id: Number(row.id),
+          name: row.name,
+          slug: seedKeySlug(row.catalogue_seed_key),
+          unit: row.unit || "kg",
+          category: row.category_name || "",
+        })),
+      });
+    } catch {
+      return res.status(500).json({ error: "Unable to load catalogue products" });
+    }
+  });
+
+  router.get("/shopping-home", async (req, res) => {
+    const parsed = parseListQuery(req.query);
+    if (parsed.error) return res.status(400).json({ error: parsed.error });
+    try {
+      const result = catalogue.list(parsed.value);
+      if (result.error) return res.status(400).json({ error: result.error });
+      const catalogueProducts = result.products || [];
+      const offersBySlug = await eligibleOffersForSlugs(db, catalogueProducts.map((product) => product.slug), MAX_OFFERS_PER_PRODUCT);
+      const products = catalogueProducts.map((product) => {
+        const entry = offersBySlug.get(product.slug);
+        return {
+          slug: product.slug,
+          name: product.name,
+          category: product.category,
+          category_slug: product.category_slug,
+          subcategory: product.subcategory,
+          description: product.description,
+          image: product.image ? { url: product.image.url } : null,
+          offers: entry?.offers || [],
+          available_offer_count: entry?.total || 0,
+        };
+      });
+      const categories = catalogue.categories();
+      return res.json({
+        products,
+        total: result.total,
+        total_catalogue: categories.total_products,
+        limit: result.limit,
+        offset: result.offset,
+        has_more: result.offset + products.length < result.total,
+        offer_limit: MAX_OFFERS_PER_PRODUCT,
+        categories: categories.categories,
+        offer_policy: "Every catalogue product is shown. Selling prices, stock and sellers appear only for eligible farmer offers linked by exact catalogue identity; catalogue information alone is not an offer.",
+      });
+    } catch {
+      return res.status(500).json({ error: "Unable to load shopping home" });
+    }
+  });
+
+  router.get("/shopping-home/unmatched", async (req, res) => {
+    const parsed = parseListQuery(req.query);
+    if (parsed.error) return res.status(400).json({ error: parsed.error });
+    const categories = catalogue.categories().categories || [];
+    let categoryName = "";
+    if (parsed.value.category) {
+      const selected = categories.find((category) => category.slug === parsed.value.category);
+      if (!selected) return res.status(400).json({ error: "Unknown catalogue category" });
+      categoryName = selected.name;
+    }
+    try {
+      const page = await unmatchedEligibleOffers(db, {
+        q: parsed.value.q,
+        categoryName,
+        limit: parsed.value.limit,
+        offset: parsed.value.offset,
+      });
+      return res.json({
+        ...page,
+        offer_policy: "These are real eligible farmer listings that do not have a catalogue association. Names, prices, stock and sellers come from the listings.",
+      });
+    } catch {
+      return res.status(500).json({ error: "Unable to load unmatched farmer offers" });
+    }
+  });
+
+  router.get("/:slug/offers", async (req, res) => {
+    if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(req.params.slug || "")) return res.status(404).json({ error: "Catalogue product not found" });
+    const product = catalogue.getProduct(req.params.slug);
+    if (!product) return res.status(404).json({ error: "Catalogue product not found" });
+    const parsed = parseOfferQuery(req.query);
+    if (parsed.error) return res.status(400).json({ error: parsed.error });
+    try {
+      const page = await eligibleOffersForCataloguePage(db, product.slug, parsed.value.limit, parsed.value.offset);
+      return res.json({
+        slug: product.slug,
+        name: product.name,
+        offers: page.offers,
+        total: page.total,
+        limit: parsed.value.limit,
+        offset: parsed.value.offset,
+        has_more: parsed.value.offset + page.offers.length < page.total,
+        offer_policy: "Seller, price and stock details appear only for eligible farmer offers linked to this catalogue product. Catalogue information alone is not an offer.",
+      });
+    } catch {
+      return res.status(500).json({ error: "Unable to load catalogue offers" });
+    }
   });
 
   router.get("/:slug", async (req, res) => {

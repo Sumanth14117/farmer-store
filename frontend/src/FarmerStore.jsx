@@ -232,7 +232,7 @@ export default function FarmerStore({ cart, setCart }) {
   async function addToCart(product, options = {}) {
     if (!user) { navigate(`/login?returnTo=${encodeURIComponent(window.location.pathname + window.location.search)}`); return false; }
     const source = captureAddSource(options.source);
-    const offer = await validateOfferForCart(product);
+    const offer = await validateOfferForCart(product, cart);
     setCart(current => addCartLine(current, offer));
     flyToCart(source, offer);
   }

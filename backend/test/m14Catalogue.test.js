@@ -73,6 +73,27 @@ async function startApi(t) {
   return { db, request };
 }
 
+async function loadAllShoppingHome(request, params = {}) {
+  const products = [];
+  let offset = 0;
+  let total = null;
+  let pages = 0;
+  do {
+    const query = new URLSearchParams({ ...params, limit: "60", offset: String(offset) });
+    const response = await request(`/api/catalogue/shopping-home?${query.toString()}`);
+    assert.equal(response.status, 200, JSON.stringify(response.data));
+    if (total === null) total = response.data.total;
+    assert.equal(response.data.total, total);
+    products.push(...response.data.products);
+    offset += response.data.products.length;
+    pages += 1;
+    if (!response.data.has_more) break;
+    assert.ok(response.data.products.length > 0, "a page with has_more must return products");
+    assert.ok(pages < 10, "pagination must terminate");
+  } while (true);
+  return { products, total, pages };
+}
+
 async function createFarmer(db, { email, status = "approved", isDemo = 0 }) {
   const result = await run(db, "INSERT INTO users(name,email,password,role,status,is_demo) VALUES(?,?,?,?,?,?)", [
     `M14 ${email}`, email, "unused", "farmer", "active", isDemo,
@@ -90,6 +111,16 @@ async function insertOffer(db, { ownerUserId, categoryId, anchorId, name, price 
     VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, [
     ownerUserId, name, name.toLowerCase(), "Test farmer offer", price, minor, "kg", "kg",
     quantity, 0, available, approved, categoryId, isDemo, new Date().toISOString(), anchorId,
+  ]);
+  return result.lastID;
+}
+
+async function insertUnlinkedListing(db, { ownerUserId, categoryId, name, price, minor, quantity = 5, approved = "approved", available = 1 }) {
+  const result = await run(db, `INSERT INTO products(owner_user_id,name,normalized_name,description,price,price_minor,unit,normalized_unit,
+    quantity,reserved_quantity,available,approval_status,category_id,is_demo,updated_at,catalogue_product_id)
+    VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,CURRENT_TIMESTAMP,NULL)`, [
+    ownerUserId, name, name.toLowerCase(), "Unlinked legacy farmer offer", price, minor, "kg", "kg",
+    quantity, 0, available, approved, categoryId, 0,
   ]);
   return result.lastID;
 }
@@ -298,5 +329,345 @@ test("catalogue detail shows offers only from eligible linked farmer listings", 
   const other = await request("/api/catalogue/onion");
   assert.equal(other.status, 200);
   assert.deepEqual(other.data.catalogue_product.offers, []);
+});
+
+test("shopping home paginates all catalogue products and returns only grid fields with eligible offers", async (t) => {
+  const { db, request } = await startApi(t);
+  const empty = await request("/api/catalogue/shopping-home");
+  assert.equal(empty.status, 200);
+  assert.equal(empty.data.total, 120);
+  assert.equal(empty.data.total_catalogue, 120);
+  assert.equal(empty.data.limit, 24);
+  assert.equal(empty.data.offset, 0);
+  assert.equal(empty.data.has_more, true);
+  assert.equal(empty.data.offer_limit, 10);
+  assert.equal(empty.data.products.length, 24);
+  assert.ok(empty.data.products.every((product) => Array.isArray(product.offers) && product.offers.length === 0 && product.available_offer_count === 0));
+  assert.equal(empty.data.categories.length, 8);
+  assert.match(empty.data.offer_policy, /Every catalogue product is shown/i);
+  const gridFields = ["available_offer_count", "category", "category_slug", "description", "image", "name", "offers", "slug", "subcategory"];
+  assert.deepEqual(Object.keys(empty.data.products[0]).sort(), gridFields.sort());
+  for (const field of ["price", "price_minor", "quantity", "stock", "seller", "farmer_name", "rating", "reviews", "is_demo", "varieties", "quality_grading", "storage_handling", "uses", "keywords", "attributes", "catalogue_id"]) {
+    assert.equal(Object.hasOwn(empty.data.products[0], field), false, `shopping home product exposes ${field}`);
+  }
+
+  const category = await get(db, "SELECT id FROM product_categories WHERE normalized_name='vegetables'");
+  assert.ok(category, "seed category exists");
+  const tomatoAnchor = await run(db, `INSERT INTO products(name,normalized_name,description,price,price_minor,unit,normalized_unit,quantity,reserved_quantity,
+    available,approval_status,category_id,owner_user_id,is_demo,updated_at,catalogue_seed_key)
+    VALUES('Tomato catalogue anchor','tomato catalogue anchor','',1,100,'kg','kg',0,0,0,'pending',?,NULL,0,CURRENT_TIMESTAMP,'m14:tomato')`, [category.id]);
+  const onionAnchor = await run(db, `INSERT INTO products(name,normalized_name,description,price,price_minor,unit,normalized_unit,quantity,reserved_quantity,
+    available,approval_status,category_id,owner_user_id,is_demo,updated_at,catalogue_seed_key)
+    VALUES('Onion catalogue anchor','onion catalogue anchor','',1,100,'kg','kg',0,0,0,'pending',?,NULL,0,CURRENT_TIMESTAMP,'m14:onion')`, [category.id]);
+
+  const highFarmer = await createFarmer(db, { email: "m14-home-high@example.test" });
+  const lowFarmer = await createFarmer(db, { email: "m14-home-low@example.test" });
+  const pendingFarmer = await createFarmer(db, { email: "m14-home-pending@example.test", status: "pending" });
+  const demoFarmer = await createFarmer(db, { email: "m14-home-demo@example.test", isDemo: 1 });
+  const ineligibleFarmer = await createFarmer(db, { email: "m14-home-ineligible@example.test" });
+  const demoOfferFarmer = await createFarmer(db, { email: "m14-home-demo-offer@example.test" });
+  const outOfStockFarmer = await createFarmer(db, { email: "m14-home-out-of-stock@example.test" });
+
+  const highOfferId = await insertOffer(db, { ownerUserId: highFarmer.userId, categoryId: category.id, anchorId: tomatoAnchor.lastID, name: "Home Tomato High", price: 58.5, minor: 5850, quantity: 12 });
+  const lowOfferId = await insertOffer(db, { ownerUserId: lowFarmer.userId, categoryId: category.id, anchorId: tomatoAnchor.lastID, name: "Home Tomato Low", price: 40, minor: 4000, quantity: 3 });
+  await insertOffer(db, { ownerUserId: ineligibleFarmer.userId, categoryId: category.id, anchorId: tomatoAnchor.lastID, name: "Home Tomato Pending", price: 12, minor: 1200, approved: "pending" });
+  await insertOffer(db, { ownerUserId: pendingFarmer.userId, categoryId: category.id, anchorId: tomatoAnchor.lastID, name: "Home Tomato Pending Farmer", price: 13, minor: 1300 });
+  await insertOffer(db, { ownerUserId: demoFarmer.userId, categoryId: category.id, anchorId: tomatoAnchor.lastID, name: "Home Tomato Demo Farmer", price: 14, minor: 1400 });
+  await insertOffer(db, { ownerUserId: demoOfferFarmer.userId, categoryId: category.id, anchorId: tomatoAnchor.lastID, name: "Home Tomato Demo Offer", price: 15, minor: 1500, isDemo: 1 });
+  await insertOffer(db, { ownerUserId: outOfStockFarmer.userId, categoryId: category.id, anchorId: tomatoAnchor.lastID, name: "Home Tomato Out Of Stock", price: 16, minor: 1600, quantity: 0 });
+  await insertOffer(db, { ownerUserId: highFarmer.userId, categoryId: category.id, anchorId: onionAnchor.lastID, name: "Home Onion Out Of Stock", price: 22, minor: 2200, quantity: 0 });
+
+  const home = await loadAllShoppingHome(request);
+  assert.equal(home.total, 120);
+  assert.equal(home.products.length, 120);
+  assert.equal(new Set(home.products.map((product) => product.slug)).size, 120, "pagination must not duplicate products");
+  const firstPage = await request("/api/catalogue/shopping-home");
+  const secondPage = await request("/api/catalogue/shopping-home?limit=24&offset=24");
+  assert.equal(firstPage.data.products.length, 24);
+  assert.equal(secondPage.data.products.length, 24);
+  assert.equal(firstPage.data.products.some((first) => secondPage.data.products.some((second) => second.slug === first.slug)), false, "consecutive pages must be disjoint");
+  const tomato = home.products.find((product) => product.slug === "tomato");
+  const onion = home.products.find((product) => product.slug === "onion");
+  const safflower = home.products.find((product) => product.slug === "safflower");
+  assert.ok(tomato && onion && safflower);
+  assert.equal(tomato.available_offer_count, 2);
+  assert.deepEqual(tomato.offers.map((offer) => offer.offer_id), [lowOfferId, highOfferId]);
+  assert.deepEqual(tomato.offers.map((offer) => offer.price), [40, 58.5]);
+  assert.deepEqual(tomato.offers.map((offer) => offer.quantity), [3, 12]);
+  assert.deepEqual(tomato.offers.map((offer) => offer.farmer_name), [
+    "M14 m14-home-low@example.test Farm",
+    "M14 m14-home-high@example.test Farm",
+  ]);
+  assert.ok(tomato.offers.every((offer) => offer.available === true && offer.unit === "kg"));
+  assert.equal(tomato.offers.every((offer) => Object.hasOwn(offer, "is_demo")), false);
+  assert.equal(Object.hasOwn(tomato, "price"), false, "catalogue product itself must not invent a selling price");
+  assert.deepEqual(Object.keys(tomato.image), ["url"]);
+  assert.equal(onion.available_offer_count, 0);
+  assert.deepEqual(onion.offers, []);
+  assert.equal(safflower.available_offer_count, 0);
+  assert.deepEqual(safflower.offers, []);
+  assert.equal(safflower.image, null);
+
+  const one = await request("/api/catalogue/shopping-home?limit=1");
+  assert.equal(one.status, 200);
+  assert.equal(one.data.products.length, 1);
+  assert.equal(one.data.has_more, true);
+  const vegetables = await request("/api/catalogue/shopping-home?category=vegetables&limit=60");
+  assert.equal(vegetables.status, 200);
+  assert.equal(vegetables.data.total, 26);
+  assert.ok(vegetables.data.products.every((product) => product.category_slug === "vegetables"));
+  const search = await request("/api/catalogue/shopping-home?q=Tomato&limit=60");
+  assert.equal(search.status, 200);
+  assert.deepEqual(search.data.products.map((product) => product.slug), ["tomato"]);
+  assert.equal((await request("/api/catalogue/shopping-home?limit=0")).status, 400);
+  assert.equal((await request("/api/catalogue/shopping-home?offset=-1")).status, 400);
+  assert.equal((await request("/api/catalogue/shopping-home?unknown=1")).status, 400);
+  const write = await request("/api/catalogue/shopping-home", { method: "POST", body: {} });
+  assert.equal(write.status, 404);
+  assert.equal((await request("/api/catalogue/shopping-home", { method: "DELETE" })).status, 404);
+});
+
+test("shopping home caps offers per product deterministically and hides malformed prices", async (t) => {
+  const { db, request } = await startApi(t);
+  const category = await get(db, "SELECT id FROM product_categories WHERE normalized_name='vegetables'");
+  const anchor = await run(db, `INSERT INTO products(name,normalized_name,description,price,price_minor,unit,normalized_unit,quantity,reserved_quantity,
+    available,approval_status,category_id,owner_user_id,is_demo,updated_at,catalogue_seed_key)
+    VALUES('Tomato catalogue anchor','tomato catalogue anchor','',1,100,'kg','kg',0,0,0,'pending',?,NULL,0,CURRENT_TIMESTAMP,'m14:tomato')`, [category.id]);
+  for (let index = 0; index < 12; index += 1) {
+    const price = 30 + index;
+    const farmer = await createFarmer(db, { email: `m14-limit-${index}@example.test` });
+    await insertOffer(db, {
+      ownerUserId: farmer.userId,
+      categoryId: category.id,
+      anchorId: anchor.lastID,
+      name: `Limit Tomato ${index}`,
+      price,
+      minor: price * 100,
+      quantity: 5,
+    });
+  }
+  const malformedFarmer = await createFarmer(db, { email: "m14-limit-malformed@example.test" });
+  await insertOffer(db, {
+    ownerUserId: malformedFarmer.userId,
+    categoryId: category.id,
+    anchorId: anchor.lastID,
+    name: "Malformed Tomato",
+    price: 1,
+    minor: 0,
+    quantity: 5,
+  });
+
+  const response = await request("/api/catalogue/shopping-home?q=Tomato&limit=60");
+  assert.equal(response.status, 200, JSON.stringify(response.data));
+  const tomato = response.data.products.find((product) => product.slug === "tomato");
+  assert.ok(tomato);
+  assert.equal(tomato.available_offer_count, 12, "the malformed offer is excluded from the count too");
+  assert.equal(tomato.offers.length, 10, "offers are capped at ten per product");
+  assert.deepEqual(tomato.offers.map((offer) => offer.price), [30, 31, 32, 33, 34, 35, 36, 37, 38, 39]);
+  assert.ok(tomato.offers.every((offer) => Number.isFinite(offer.price) && offer.price > 0));
+  assert.ok(tomato.offers.every((offer) => offer.name !== "Malformed Tomato"));
+});
+
+test("legacy fallback keeps a same-owner listing visible and counted even when the linked offer ranks outside the first ten", async (t) => {
+  const { db, request } = await startApi(t);
+  const category = await get(db, "SELECT id FROM product_categories WHERE normalized_name='vegetables'");
+  const anchor = await run(db, `INSERT INTO products(name,normalized_name,description,price,price_minor,unit,normalized_unit,quantity,reserved_quantity,
+    available,approval_status,category_id,owner_user_id,is_demo,updated_at,catalogue_seed_key)
+    VALUES('Onion','onion','',1,100,'kg','kg',0,0,0,'pending',?,NULL,0,CURRENT_TIMESTAMP,'m14:onion')`, [category.id]);
+  const farmers = [];
+  const linkedIds = [];
+  for (let index = 0; index < 11; index += 1) {
+    const farmer = await createFarmer(db, { email: `m14-rank-${index}@example.test` });
+    farmers.push(farmer);
+    linkedIds.push(await insertOffer(db, {
+      ownerUserId: farmer.userId,
+      categoryId: category.id,
+      anchorId: anchor.lastID,
+      name: `Rank Onion ${index}`,
+      price: 10 + index,
+      minor: (10 + index) * 100,
+    }));
+  }
+  const outsideTopTen = farmers[10];
+  const legacyId = await insertUnlinkedListing(db, {
+    ownerUserId: outsideTopTen.userId,
+    categoryId: category.id,
+    name: "Onion",
+    price: 1,
+    minor: 100,
+  });
+
+  const home = await request("/api/catalogue/shopping-home?q=Onion&limit=60");
+  assert.equal(home.status, 200, JSON.stringify(home.data));
+  const onion = home.data.products.find((product) => product.slug === "onion");
+  assert.equal(onion.available_offer_count, 12, "the distinct same-owner legacy listing is counted exactly once");
+  assert.equal(onion.offers.length, 10);
+  assert.equal(onion.offers.some((offer) => offer.product_id === legacyId), true, "the legacy listing stays visible in the preview");
+  assert.equal(onion.offers.filter((offer) => offer.product_id === legacyId).length, 1);
+  const list = await request("/api/catalogue?q=Onion&limit=60");
+  assert.equal(list.data.products.find((product) => product.slug === "onion").available_offer_count, 12);
+  const allOffers = await request("/api/catalogue/onion/offers?limit=60");
+  assert.equal(allOffers.status, 200, JSON.stringify(allOffers.data));
+  assert.equal(allOffers.data.total, 12);
+  assert.equal(allOffers.data.offers.length, 12);
+  assert.deepEqual(new Set(allOffers.data.offers.map((offer) => offer.product_id)), new Set([...linkedIds, legacyId]));
+  assert.equal(allOffers.data.offers.find((offer) => offer.product_id === legacyId).price, 1);
+  const unmatched = await request("/api/catalogue/shopping-home/unmatched?q=Onion&limit=60");
+  assert.equal(unmatched.data.offers.some((offer) => offer.product_id === legacyId), false, "matched legacy listing is not duplicated in unmatched");
+});
+
+test("catalogue list and shopping home count the same linked, legacy fallback, ambiguous and ineligible offers", async (t) => {
+  const { db, request } = await startApi(t);
+  const category = await get(db, "SELECT id FROM product_categories WHERE normalized_name='vegetables'");
+  const tomatoAnchor = await run(db, `INSERT INTO products(name,normalized_name,description,price,price_minor,unit,normalized_unit,quantity,reserved_quantity,
+    available,approval_status,category_id,owner_user_id,is_demo,updated_at,catalogue_seed_key)
+    VALUES('Tomato','tomato','',1,100,'kg','kg',0,0,0,'pending',?,NULL,0,CURRENT_TIMESTAMP,'m14:tomato')`, [category.id]);
+  await run(db, `INSERT INTO products(name,normalized_name,description,price,price_minor,unit,normalized_unit,quantity,reserved_quantity,
+    available,approval_status,category_id,owner_user_id,is_demo,updated_at,catalogue_seed_key)
+    VALUES('Green Chilli','green chilli','',1,100,'kg','kg',0,0,0,'pending',?,NULL,0,CURRENT_TIMESTAMP,'m14:green-chilli'),
+    ('Green Chilli','green chilli','',1,100,'kg','kg',0,0,0,'pending',?,NULL,0,CURRENT_TIMESTAMP,'m14:green-chilli-extra')`, [category.id, category.id]);
+
+  const linkedFarmer = await createFarmer(db, { email: "m14-count-linked@example.test" });
+  const fallbackFarmer = await createFarmer(db, { email: "m14-count-fallback@example.test" });
+  const ambiguousFarmer = await createFarmer(db, { email: "m14-count-ambiguous@example.test" });
+  const ineligibleFarmer = await createFarmer(db, { email: "m14-count-ineligible@example.test" });
+  const zeroStockFarmer = await createFarmer(db, { email: "m14-count-zero@example.test" });
+  const linkedId = await insertOffer(db, { ownerUserId: linkedFarmer.userId, categoryId: category.id, anchorId: tomatoAnchor.lastID, name: "Count Tomato Linked", price: 40, minor: 4000 });
+  const fallbackId = await insertUnlinkedListing(db, { ownerUserId: fallbackFarmer.userId, categoryId: category.id, name: "Tomato", price: 30, minor: 3000 });
+  const ambiguousId = await insertUnlinkedListing(db, { ownerUserId: ambiguousFarmer.userId, categoryId: category.id, name: "Green Chilli", price: 25, minor: 2500 });
+  await insertOffer(db, { ownerUserId: ineligibleFarmer.userId, categoryId: category.id, anchorId: tomatoAnchor.lastID, name: "Count Tomato Pending", price: 10, minor: 1000, approved: "pending" });
+  await insertOffer(db, { ownerUserId: zeroStockFarmer.userId, categoryId: category.id, anchorId: tomatoAnchor.lastID, name: "Count Tomato Zero", price: 11, minor: 1100, quantity: 0 });
+
+  for (const url of ["/api/catalogue?q=Tomato&limit=60", "/api/catalogue/shopping-home?q=Tomato&limit=60"]) {
+    const response = await request(url);
+    assert.equal(response.status, 200, JSON.stringify(response.data));
+    const tomato = response.data.products.find((product) => product.slug === "tomato");
+    assert.equal(tomato.available_offer_count, 2, `${url} counts linked plus exact fallback offers only`);
+  }
+  for (const url of ["/api/catalogue?q=Chilli&limit=60", "/api/catalogue/shopping-home?q=Chilli&limit=60"]) {
+    const response = await request(url);
+    assert.equal(response.status, 200, JSON.stringify(response.data));
+    const chilli = response.data.products.find((product) => product.slug === "green-chilli");
+    assert.ok(chilli, `${url} returns the Green Chilli catalogue product`);
+    assert.equal(chilli.available_offer_count, 0, `${url} excludes ambiguous listings`);
+  }
+  const home = await request("/api/catalogue/shopping-home?q=Tomato&limit=60");
+  const tomato = home.data.products.find((product) => product.slug === "tomato");
+  assert.deepEqual(tomato.offers.map((offer) => offer.product_id), [fallbackId, linkedId]);
+  const unmatched = await request("/api/catalogue/shopping-home/unmatched?q=Chilli&limit=60");
+  assert.equal(unmatched.status, 200, JSON.stringify(unmatched.data));
+  assert.deepEqual(unmatched.data.offers.map((offer) => offer.product_id), [ambiguousId], "ambiguous eligible listing remains visible in unmatched section");
+});
+
+test("all 32 eligible offers for one catalogue product are reachable through pagination without duplicates or omissions", async (t) => {
+  const { db, request } = await startApi(t);
+  const category = await get(db, "SELECT id FROM product_categories WHERE normalized_name='vegetables'");
+  const anchor = await run(db, `INSERT INTO products(name,normalized_name,description,price,price_minor,unit,normalized_unit,quantity,reserved_quantity,
+    available,approval_status,category_id,owner_user_id,is_demo,updated_at,catalogue_seed_key)
+    VALUES('Tomato','tomato','',1,100,'kg','kg',0,0,0,'pending',?,NULL,0,CURRENT_TIMESTAMP,'m14:tomato')`, [category.id]);
+  const expectedIds = [];
+  for (let index = 0; index < 31; index += 1) {
+    const farmer = await createFarmer(db, { email: `m14-all-offers-${index}@example.test` });
+    const price = 20 + index;
+    expectedIds.push(await insertOffer(db, {
+      ownerUserId: farmer.userId,
+      categoryId: category.id,
+      anchorId: anchor.lastID,
+      name: `All Offers Tomato ${index}`,
+      price,
+      minor: price * 100,
+    }));
+  }
+  const fallbackFarmer = await createFarmer(db, { email: "m14-all-offers-fallback@example.test" });
+  expectedIds.push(await insertUnlinkedListing(db, {
+    ownerUserId: fallbackFarmer.userId,
+    categoryId: category.id,
+    name: "Tomato",
+    price: 19.5,
+    minor: 1950,
+  }));
+
+  const home = await request("/api/catalogue/shopping-home?q=Tomato&limit=60");
+  assert.equal(home.status, 200, JSON.stringify(home.data));
+  const tomato = home.data.products.find((product) => product.slug === "tomato");
+  assert.equal(tomato.available_offer_count, 32);
+  assert.equal(tomato.offers.length, 10, "shopping grid keeps its preview cap while reporting the true total");
+  const list = await request("/api/catalogue?q=Tomato&limit=60");
+  assert.equal(list.data.products.find((product) => product.slug === "tomato").available_offer_count, 32);
+
+  const received = [];
+  let offset = 0;
+  let pages = 0;
+  let total = null;
+  do {
+    const page = await request(`/api/catalogue/tomato/offers?limit=7&offset=${offset}`);
+    assert.equal(page.status, 200, JSON.stringify(page.data));
+    if (total === null) total = page.data.total;
+    assert.equal(page.data.total, 32, "total stays accurate on every page");
+    assert.equal(page.data.offset, offset);
+    assert.equal(page.data.limit, 7);
+    received.push(...page.data.offers);
+    offset += page.data.offers.length;
+    pages += 1;
+    assert.equal(page.data.has_more, offset < page.data.total);
+    assert.ok(pages < 10);
+  } while (offset < total);
+  assert.equal(pages, 5);
+  assert.equal(received.length, 32);
+  assert.equal(new Set(received.map((offer) => offer.offer_id)).size, 32, "no duplicate offer IDs across pages");
+  assert.deepEqual(new Set(received.map((offer) => offer.offer_id)), new Set(expectedIds), "no eligible offer is omitted");
+  assert.deepEqual(received.map((offer) => offer.price), [...received.map((offer) => offer.price)].sort((left, right) => left - right), "pagination preserves deterministic price sorting");
+  assert.equal((await request("/api/catalogue/tomato/offers?limit=0")).status, 400);
+  assert.equal((await request("/api/catalogue/tomato/offers?offset=-1")).status, 400);
+  assert.equal((await request("/api/catalogue/tomato/offers?unsupported=1")).status, 400);
+});
+
+test("offers and unmatched listings remain reachable beyond the former 10000 offset limit", async (t) => {
+  const { db, request } = await startApi(t);
+  const category = await get(db, "SELECT id FROM product_categories WHERE normalized_name='vegetables'");
+  const anchor = await run(db, `INSERT INTO products(name,normalized_name,description,price,price_minor,unit,normalized_unit,quantity,reserved_quantity,
+    available,approval_status,category_id,owner_user_id,is_demo,updated_at,catalogue_seed_key)
+    VALUES('Tomato','tomato','',1,100,'kg','kg',0,0,0,'pending',?,NULL,0,CURRENT_TIMESTAMP,'m14:tomato')`, [category.id]);
+  const count = 10061;
+  await run(db, `WITH RECURSIVE seq(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM seq WHERE n < ?)
+    INSERT INTO users(name,email,password,role,status,is_demo)
+    SELECT 'Bulk Farmer ' || n, 'bulk-farmer-' || n || '@example.test', 'unused', 'farmer', 'active', 0
+    FROM seq`, [count]);
+  await run(db, `INSERT INTO farmer_applications(user_id,status,farm_name,full_name,public_id,city_village,district,state)
+    SELECT id, 'approved', 'Bulk Farm ' || id, 'Bulk Farmer ' || id,
+      '55555555-5555-4555-8555-' || substr('000000000000' || id, -12), 'Village', 'District', 'State'
+    FROM users WHERE email LIKE 'bulk-farmer-%@example.test'`);
+  await run(db, `INSERT INTO products(owner_user_id,name,normalized_name,description,price,price_minor,unit,normalized_unit,
+      quantity,reserved_quantity,available,approval_status,category_id,is_demo,updated_at,catalogue_product_id)
+    SELECT id, 'Bulk Tomato ' || id, 'bulk tomato ' || id, 'Bulk linked offer', 25, 2500, 'kg', 'kg',
+      3, 0, 1, 'approved', ?, 0, CURRENT_TIMESTAMP, ?
+    FROM users WHERE email LIKE 'bulk-farmer-%@example.test'`, [category.id, anchor.lastID]);
+  await run(db, `INSERT INTO products(owner_user_id,name,normalized_name,description,price,price_minor,unit,normalized_unit,
+      quantity,reserved_quantity,available,approval_status,category_id,is_demo,updated_at,catalogue_product_id)
+    SELECT id, 'Bulk Unmatched ' || id, 'bulk unmatched ' || id, 'Bulk unmatched listing', 25, 2500, 'kg', 'kg',
+      3, 0, 1, 'approved', ?, 0, CURRENT_TIMESTAMP, NULL
+    FROM users WHERE email LIKE 'bulk-farmer-%@example.test'`, [category.id]);
+
+  const offersPage = await request(`/api/catalogue/tomato/offers?limit=60&offset=10000`);
+  assert.equal(offersPage.status, 200, JSON.stringify(offersPage.data));
+  assert.equal(offersPage.data.total, count);
+  assert.equal(offersPage.data.offers.length, 60);
+  assert.equal(offersPage.data.has_more, true);
+  const offersTail = await request(`/api/catalogue/tomato/offers?limit=60&offset=10060`);
+  assert.equal(offersTail.status, 200, JSON.stringify(offersTail.data));
+  assert.equal(offersTail.data.offers.length, 1);
+  assert.equal(offersTail.data.offers[0].price, 25);
+  assert.equal(offersTail.data.has_more, false);
+
+  const unmatchedHead = await request(`/api/catalogue/shopping-home/unmatched?q=Bulk&limit=60&offset=10000`);
+  assert.equal(unmatchedHead.status, 200, JSON.stringify(unmatchedHead.data));
+  assert.equal(unmatchedHead.data.total, count);
+  assert.equal(unmatchedHead.data.offers.length, 60);
+  assert.equal(unmatchedHead.data.has_more, true);
+  const unmatchedTail = await request(`/api/catalogue/shopping-home/unmatched?q=Bulk&limit=60&offset=10060`);
+  assert.equal(unmatchedTail.status, 200, JSON.stringify(unmatchedTail.data));
+  assert.equal(unmatchedTail.data.offers.length, 1);
+  assert.equal(unmatchedTail.data.has_more, false);
+  assert.equal((await request("/api/catalogue/tomato/offers?offset=-1")).status, 400);
 });
 

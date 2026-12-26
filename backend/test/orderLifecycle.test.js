@@ -883,3 +883,44 @@ test("reconciliation captures and non-INR orders never inflate INR analytics", a
   assert.equal(stats.data.nonInrOrders, 1);
   assert.equal(stats.data.currency, "INR");
 });
+
+test("shopping home offers revalidate stock on checkout and disappear when sold out", async (t) => {
+  await db.ready;
+  const { api, database } = await makeHarness(t);
+  const farmer = await makeFarmer(api, database, "Shopping Home Stock Farmer");
+  const customerOne = await signup(api, "Shopping Home Stock One");
+  const customerTwo = await signup(api, "Shopping Home Stock Two");
+  const product = await makeProduct(database, farmer.user.id, "Shopping Home Tomatoes", 33.5, { quantity: 1 });
+  const category = await categoryId(database);
+  const anchor = await run(database, `INSERT INTO products(name,normalized_name,description,price,price_minor,unit,normalized_unit,quantity,reserved_quantity,
+    available,approval_status,category_id,owner_user_id,is_demo,updated_at,catalogue_seed_key)
+    VALUES('Tomato catalogue anchor','tomato catalogue anchor','',1,100,'kg','kg',0,0,0,'pending',?,NULL,0,CURRENT_TIMESTAMP,'m14:tomato')`, [category]);
+  await run(database, "UPDATE products SET catalogue_product_id=? WHERE id=?", [anchor.lastID, product]);
+
+  const home = await api.request("/catalogue/shopping-home?q=Tomato");
+  assert.equal(home.status, 200, JSON.stringify(home.data));
+  const tomato = home.data.products.find((item) => item.slug === "tomato");
+  assert.ok(tomato, "catalogue tomato is present");
+  assert.equal(tomato.available_offer_count, 1);
+  assert.equal(tomato.offers[0].product_id, product);
+  assert.equal(tomato.offers[0].price, 33.5);
+  assert.equal(tomato.offers[0].quantity, 1);
+
+  const first = await checkout(api, customerOne.accessToken, product, 1);
+  assert.equal(first.status, 201, JSON.stringify(first.data));
+  assert.equal(first.data.order.total, 33.5);
+  assert.deepEqual(await stock(database, product), { quantity: 0, available: 0 });
+
+  // The second customer's cart still references the offer, but checkout must
+  // revalidate current stock instead of trusting the earlier page snapshot.
+  const stale = await checkout(api, customerTwo.accessToken, product, 1);
+  assert.ok([400, 409].includes(stale.status), `stale checkout should fail with stock status, got ${stale.status}`);
+  assert.match(stale.data.error, /stock|unavailable|sold out/i);
+  assert.equal((await get(database, "SELECT COUNT(*) AS n FROM orders WHERE user_id=?", [customerTwo.user.id])).n, 0);
+
+  const after = await api.request("/catalogue/shopping-home?q=Tomato");
+  assert.equal(after.status, 200);
+  const afterTomato = after.data.products.find((item) => item.slug === "tomato");
+  assert.equal(afterTomato.available_offer_count, 0);
+  assert.deepEqual(afterTomato.offers, []);
+});

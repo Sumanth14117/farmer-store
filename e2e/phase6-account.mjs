@@ -262,7 +262,7 @@ export async function runPhase6AccountJourneys(ctx) {
     await captureShot(authPage, "phase6-login-validation-error");
     await authPage.locator("#login-password").fill(newPassword);
     await authPage.getByRole("button", { name: "Sign in" }).click();
-    await authPage.waitForURL(`${AUTH_WEB}/store`, { timeout: 25000 });
+    await authPage.waitForURL(`${AUTH_WEB}/marketplace`, { timeout: 25000 });
 
     // 5. OAuth callback error/unsupported states never render a blank screen.
     const oauthPage = await openPhase6Context();
@@ -281,7 +281,7 @@ export async function runPhase6AccountJourneys(ctx) {
     const phase6Customer = await signup("E2E Phase 6 Customer", "e2e-phase6@example.test");
     await signup("E2E Phase 6 Other", "e2e-phase6-other@example.test");
     const accountPage = await openPhase6Context();
-    await login(accountPage, "e2e-phase6@example.test");
+    await login(accountPage, "e2e-phase6@example.test", "/marketplace");
     await accountPage.goto(`${WEB}/profile`);
     await accountPage.getByRole("heading", { name: "Your profile" }).waitFor();
     await accountPage.getByText("e2e-phase6@example.test").waitFor();
@@ -404,7 +404,7 @@ export async function runPhase6AccountJourneys(ctx) {
     await accountPage.waitForURL(`${WEB}/login`, { timeout: 20000 });
     await accountPage.getByRole("heading", { name: "Sign in" }).waitFor();
     assert.equal((await accountPage.locator("body").textContent()).includes("E2E Phase 6 Updated"), false, "signed-out UI shows no stale identity");
-    await login(accountPage, "e2e-phase6-other@example.test");
+    await login(accountPage, "e2e-phase6-other@example.test", "/marketplace");
     await accountPage.goto(`${WEB}/profile`);
     await accountPage.getByRole("heading", { name: "Your profile" }).waitFor();
     await accountPage.getByText("e2e-phase6-other@example.test").waitFor();

@@ -123,6 +123,9 @@ async function mountLogin(t, { role, initialEntry = "/login", fetchLogin, stored
     if (pathname.endsWith("/auth/mfa/verify-login")) {
       return json({ accessToken: "mfa-access-token", user: { id: 1, role, name: "MFA User" } });
     }
+    if (pathname.endsWith("/auth/register/otp/verify")) {
+      return json({ accessToken: "otp-access-token", user: { id: 1, role, name: "OTP User" } });
+    }
     throw new Error(`unexpected request ${pathname}`);
   };
   const [{ default: Login }, { AuthContext }, { ThemeProvider }, router] = await Promise.all([
@@ -280,6 +283,83 @@ test("MFA challenge completion keeps working and uses the role destination", asy
   assert.equal(env.dom.window.document.querySelector('[data-destination="/orders"]'), null, "a non-Google password MFA challenge does not consume a stale stored destination");
 });
 
+test("customer MFA completion without returnTo opens the marketplace", async (t) => {
+  const env = await mountLogin(t, {
+    role: "customer",
+    fetchLogin: () => json({ mfaRequired: true, challengeToken: "customer-challenge" })
+  });
+  await submitLogin(env.dom, act);
+  await env.waitFor(() => env.dom.window.document.querySelector(".mfa-digit"), "customer MFA authenticator inputs");
+  const digits = env.dom.window.document.querySelector(".mfa-digit");
+  const paste = new env.dom.window.Event("paste", { bubbles: true, cancelable: true });
+  Object.defineProperty(paste, "clipboardData", { value: { getData: () => "123456" } });
+  await act(async () => { digits.dispatchEvent(paste); });
+  await submitForm(env.dom, act, env.dom.window.document.querySelector("form"));
+  await env.waitFor(() => env.dom.window.document.querySelector('[data-destination="/marketplace"]'), "customer MFA destination /marketplace");
+});
+
+test("customer OTP completion without returnTo opens the marketplace", async (t) => {
+  const env = await mountLogin(t, {
+    role: "customer",
+    fetchLogin: () => json({
+      error: "Email verification required",
+      otpRequired: true,
+      email: "user@example.test",
+      expiresAt: new Date(Date.now() + 10 * 60 * 1000).toISOString(),
+      resendAfterSeconds: 30
+    }, 403)
+  });
+  await submitLogin(env.dom, act);
+  await env.waitFor(() => env.dom.window.document.querySelector(".otp-digit"), "customer OTP inputs");
+  const paste = new env.dom.window.Event("paste", { bubbles: true, cancelable: true });
+  Object.defineProperty(paste, "clipboardData", { value: { getData: () => "123456" } });
+  await act(async () => { env.dom.window.document.querySelector(".otp-digit").dispatchEvent(paste); });
+  await submitForm(env.dom, act, env.dom.window.document.querySelector("form"));
+  await env.waitFor(() => env.dom.window.document.querySelector('[data-destination="/marketplace"]'), "customer OTP destination /marketplace");
+});
+
+test("customer signup without returnTo opens the marketplace", async (t) => {
+  const env = await createHarness(t);
+  const { dom, vite, root, waitFor } = env;
+  globalThis.fetch = async (url) => {
+    const pathname = new URL(String(url), "http://localhost").pathname;
+    if (pathname.endsWith("/auth/google/status")) return json({ enabled: false });
+    if (pathname.endsWith("/auth/signup")) return json({ accessToken: "signup-access-token", user: { id: 2, role: "customer", name: "New Customer" } }, 201);
+    throw new Error(`unexpected request ${pathname}`);
+  };
+  const [{ default: Signup }, { AuthContext }, { ThemeProvider }, router] = await Promise.all([
+    vite.ssrLoadModule("/src/Signup.jsx"),
+    vite.ssrLoadModule("/src/authContext.js"),
+    vite.ssrLoadModule("/src/ThemeContext.jsx"),
+    import("react-router-dom")
+  ]);
+  const { MemoryRouter, Routes, Route, useLocation } = router;
+  function Destination({ label }) {
+    const location = useLocation();
+    return React.createElement("div", { "data-destination": location.pathname }, label);
+  }
+  await act(async () => {
+    root.render(React.createElement(ThemeProvider, null,
+      React.createElement(MemoryRouter, { initialEntries: ["/signup"] },
+        React.createElement(AuthContext.Provider, { value: { login() {}, user: null, setUser() {}, logout() {}, unverified: false, loading: false } },
+          React.createElement(Routes, null,
+            React.createElement(Route, { path: "/signup", element: React.createElement(Signup) }),
+            React.createElement(Route, { path: "/marketplace", element: React.createElement(Destination, { label: "Marketplace signup destination" }) })
+          )
+        )
+      )
+    ));
+  });
+  await act(async () => {
+    setInput(dom, "#signup-name", "New Customer");
+    setInput(dom, "#signup-email", "new@example.test");
+    setInput(dom, "#signup-password", "a reasonably long password");
+    setInput(dom, "#signup-confirm", "a reasonably long password");
+  });
+  await submitForm(dom, act, dom.window.document.querySelector("form"));
+  await waitFor(() => dom.window.document.querySelector('[data-destination="/marketplace"]'), "customer signup destination /marketplace");
+});
+
 test("Google MFA challenge keeps a remembered safe returnTo", async (t) => {
   const env = await mountLogin(t, {
     role: "customer",
@@ -422,11 +502,12 @@ test("mobile navigation opens and exposes Store and Crop Guides", async (t) => {
 
 test("catalogue, catalogue detail, store and marketplace routes stay mapped without redirect loops", () => {
   const app = readFileSync(path.join(frontendRoot, "src", "App.jsx"), "utf8");
-  assert.match(app, /<Route path="\/marketplace" element=\{<Shell[^>]*><FarmerStore /, "/marketplace renders the farmer-offer marketplace");
+  assert.match(app, /<Route path="\/marketplace" element=\{<Shell[^>]*><ShoppingHome /, "/marketplace renders the unified shopping home");
   assert.match(app, /<Route path="\/catalogue" element=\{<Shell[^>]*><Catalogue \/>/, "/catalogue renders Crop Guides");
   assert.match(app, /<Route path="\/catalogue\/:slug" element=\{<Shell[^>]*><CatalogueDetail \/>/, "/catalogue/:slug renders crop guide details");
   assert.match(app, /<Route path="\/store" element=\{<Shell[^>]*><Catalogue \/>/, "/store remains compatible");
-  assert.match(app, /<Route path="\*" element=\{<Navigate to="\/store" replace \/>\}/, "unknown URLs still resolve to the store route");
+  assert.match(app, /<Route path="\*" element=\{<UnknownRouteRedirect \/>\}/, "unknown URLs resolve through the role-aware fallback");
+  assert.match(app, /function UnknownRouteRedirect\(\)[\s\S]*?roleHome\(user\?\.role\)/, "unknown URLs send customers to the marketplace and keep farmer/admin homes");
   assert.doesNotMatch(app, /<Route path="\/marketplace"[^>]*element=\{<Navigate/, "/marketplace does not redirect");
   assert.doesNotMatch(app, /<Route path="\/catalogue"[^>]*element=\{<Navigate/, "/catalogue does not redirect");
 });

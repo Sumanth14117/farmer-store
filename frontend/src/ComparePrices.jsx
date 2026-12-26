@@ -26,7 +26,7 @@ function textField(value, onValue) {
 // Advanced farmer comparison (M19). The page only reads the public comparison endpoint: every
 // price, stock figure and rating comes from the database, and the cart never keeps a client
 // price. The server revalidates the chosen offer again when the order is placed.
-export default function ComparePrices({ setCart }) {
+export default function ComparePrices({ cart = [], setCart }) {
   const auth = useContext(AuthContext);
   const user = auth?.user ?? null;
   const navigate = useNavigate();
@@ -101,7 +101,7 @@ export default function ComparePrices({ setCart }) {
     try {
       // The comparison row identifies its listing as product_id; the cart validator expects a
       // product id, and then re-reads the current record before anything reaches the cart.
-      const validated = await validateOfferForCart({ ...offer, id: offer.product_id });
+      const validated = await validateOfferForCart({ ...offer, id: offer.product_id }, cart);
       setCart((current) => addCartLine(current, validated));
       flyToCart(source, validated);
       setNotice(`${validated.name} was added to your cart.`);

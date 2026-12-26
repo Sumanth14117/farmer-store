@@ -10,7 +10,7 @@ import { farmerProfilePath } from "./farmerProfileModel";
 import { ratingLabel, stockLabel, unitPriceLabel } from "./comparisonModel";
 import { AuthContext } from "./authContext";
 import { useWishlist } from "./useWishlist";
-import { captureAddSource, flyToCart, validateOfferForCart } from "./cartFeedback";
+import { addCartLine, addCartQuantity, captureAddSource, flyToCart, validateOfferForCart } from "./cartFeedback";
 import ProductCard from "./components/ProductCard";
 
 export default function ProductDetail({ cart, setCart }) {
@@ -93,21 +93,18 @@ export default function ProductDetail({ cart, setCart }) {
     setAddError("");
     setAdding(true);
     try {
-      const offer = await validateOfferForCart(data);
+      const offer = await validateOfferForCart(data, cart);
       const maxAvailable = Number.isFinite(Number(offer.quantity)) ? Math.max(0, Math.floor(Number(offer.quantity))) : null;
+      const selectedQuantity = Math.max(1, Number(quantity) || 1);
       const existingLine = cart.find((item) => Number(item.productId ?? item.id) === offer.id);
       const existingQty = existingLine ? Math.max(0, Number(existingLine.qty) || 0) : 0;
-      const selectedQuantity = Math.max(1, Number(quantity) || 1);
       if (maxAvailable !== null && existingQty + selectedQuantity > maxAvailable) {
         const remaining = Math.max(0, maxAvailable - existingQty);
         throw new Error(remaining === 0 ? `All ${maxAvailable} available are already in your cart.` : `Only ${remaining} more available (max ${maxAvailable}).`);
       }
-      setCart((current) => {
-        const found = current.find((item) => Number(item.productId ?? item.id) === offer.id);
-        return found
-          ? current.map((item) => Number(item.productId ?? item.id) === offer.id ? { ...item, ...offer, qty: (Number(item.qty) || 0) + selectedQuantity } : item)
-          : [...current, { ...offer, qty: selectedQuantity }];
-      });
+      // The functional updater enforces the fresh ceiling against the current cart, so a
+      // stale render or another tab's update cannot bypass stock.
+      setCart((current) => addCartQuantity(current, offer, selectedQuantity));
       flyToCart(source, offer);
     } catch (requestError) {
       setAddError(requestError.message || "Unable to add this offer");
@@ -272,11 +269,8 @@ export default function ProductDetail({ cart, setCart }) {
       <div className="product-grid">{related.map((product) => <ProductCard key={product.id} product={product} onAdd={async (item, options) => {
         if (!user) { navigate(`/login?returnTo=${encodeURIComponent(window.location.pathname + window.location.search)}`); return false; }
         const source = captureAddSource(options?.source);
-        const offer = await validateOfferForCart(item);
-        setCart((current) => {
-          const found = current.find((entry) => Number(entry.productId ?? entry.id) === offer.id);
-          return found ? current.map((entry) => Number(entry.productId ?? entry.id) === offer.id ? { ...entry, ...offer, qty: (Number(entry.qty) || 0) + 1 } : entry) : [...current, offer];
-        });
+        const offer = await validateOfferForCart(item, cart);
+        setCart((current) => addCartLine(current, offer));
         flyToCart(source, offer);
       }} />)}</div>
     </section>}

@@ -12,8 +12,9 @@ const { effectiveAttributeSchema, getPublicCategories } = require("./adminCatego
 const { validateAttributeValues, parseJson } = require("./catalogueSchema");
 const { PUBLIC_PRODUCT_PREDICATE } = require("./productVisibility");
 const { publicProductImagePredicate } = require("./imageRights");
+const { catalogueLinkConflict, resolveCatalogueProductForWrite } = require("./catalogueAssociation");
 
-const productFields = new Set(["name", "description", "category_id", "price", "unit", "quantity", "harvest_date", "available", "location", "attributes"]);
+const productFields = new Set(["name", "description", "category_id", "price", "unit", "quantity", "harvest_date", "available", "location", "attributes", "catalogue_product_id"]);
 function makeProduct(row) {
   const safeLegacy = typeof row.image === "string" && /^[A-Za-z0-9._-]+$/.test(row.image) ? row.image : null;
   const localImage = row.primary_storage_key ? `/api/product-images/${encodeURIComponent(row.primary_storage_key)}` : null;
@@ -121,6 +122,15 @@ function parseProduct(body, partial = false) {
   if (Object.hasOwn(body, "attributes")) {
     if (!body.attributes || typeof body.attributes !== "object" || Array.isArray(body.attributes)) return { error: "Product attributes must be an object" };
     result.attributes = body.attributes;
+  }
+  if (Object.hasOwn(body, "catalogue_product_id")) {
+    const raw = body.catalogue_product_id;
+    if (raw === null || raw === "") result.catalogue_product_id = null;
+    else {
+      const value = Number(raw);
+      if (!Number.isSafeInteger(value) || value < 1) return { error: "Choose a valid catalogue product" };
+      result.catalogue_product_id = value;
+    }
   }
   return { value: result };
 }
@@ -294,8 +304,18 @@ function createProductRouter({ db, auth }) {
   });
   router.post("/farmer", productWriteLimit, async (req,res) => {
     const parsed=parseProduct(req.body); if(parsed.error) return res.status(400).json({error:parsed.error}); const p=parsed.value;
-    try { const attributes=await validateCategoryAttributes(db,p.category_id,p.attributes||{});if(attributes.error)return res.status(400).json({error:attributes.error});
-      const inserted=await run(db,"INSERT INTO products(owner_user_id,name,normalized_name,description,price,price_minor,location,category_id,attributes_json,unit,normalized_unit,quantity,harvest_date,available,approval_status,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,'pending',CURRENT_TIMESTAMP)",[req.user.id,p.name,normalizeProductSearchText(p.name),p.description,p.price,p.price_minor,p.location,p.category_id,JSON.stringify(attributes.value),p.unit,normalizeProductSearchText(p.unit||"kg"),p.quantity,p.harvest_date||null,p.available]);
+    try {
+      const attributes=await validateCategoryAttributes(db,p.category_id,p.attributes||{});if(attributes.error)return res.status(400).json({error:attributes.error});
+      const link=await resolveCatalogueProductForWrite(db,{
+        catalogueProductId:Object.hasOwn(req.body||{},"catalogue_product_id")?p.catalogue_product_id:undefined,
+        name:p.name,unit:p.unit,categoryId:p.category_id
+      });
+      if(link.error)return res.status(400).json({error:link.error});
+      if(link.value!==null){
+        const conflict=await catalogueLinkConflict(db,req.user.id,link.value);
+        if(conflict)return res.status(409).json({error:`You already have a product linked to this catalogue product: ${conflict.name}`});
+      }
+      const inserted=await run(db,"INSERT INTO products(owner_user_id,name,normalized_name,description,price,price_minor,location,category_id,attributes_json,unit,normalized_unit,quantity,harvest_date,available,approval_status,updated_at,catalogue_product_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,'pending',CURRENT_TIMESTAMP,?)",[req.user.id,p.name,normalizeProductSearchText(p.name),p.description,p.price,p.price_minor,p.location,p.category_id,JSON.stringify(attributes.value),p.unit,normalizeProductSearchText(p.unit||"kg"),p.quantity,p.harvest_date||null,p.available,link.value]);
       return res.status(201).json({product:{...makeProduct(await productRow(db,inserted.lastID)),approval_status:"pending",moderation_reason:null}});
     } catch { return res.status(500).json({error:"Unable to create product"}); }
   });
@@ -335,7 +355,7 @@ function createProductRouter({ db, auth }) {
     if (!Object.keys(p).length) return res.status(400).json({ error: "Provide fields to update" });
     try {
       const outcome = await transaction(db, async () => {
-        const existing = await get(db, "SELECT id,approval_status,quantity,reserved_quantity,available,auto_sold_out,category_id,attributes_json,updated_at FROM products WHERE id=? AND owner_user_id=? AND archived_at IS NULL", [id, req.user.id]);
+        const existing = await get(db, "SELECT id,name,unit,approval_status,quantity,reserved_quantity,available,auto_sold_out,category_id,attributes_json,catalogue_product_id,updated_at FROM products WHERE id=? AND owner_user_id=? AND archived_at IS NULL", [id, req.user.id]);
         if (!existing) return { status: 404, error: "Product not found" };
         // The farmer supplies physical/on-hand stock. Available stock is what
         // remains after the units already committed to live unpaid reservations
@@ -374,6 +394,25 @@ function createProductRouter({ db, auth }) {
           requireActive: Object.hasOwn(p, "category_id") && p.category_id !== existing.category_id
         });
         if (attributes.error) return { status: 400, error: attributes.error };
+        const mappingChanged = ["name", "unit", "category_id"].some((key) => Object.hasOwn(p, key));
+        let link;
+        if (Object.hasOwn(p, "catalogue_product_id")) {
+          link = await resolveCatalogueProductForWrite(db, { catalogueProductId: p.catalogue_product_id });
+        } else if (mappingChanged) {
+          link = await resolveCatalogueProductForWrite(db, {
+            name: Object.hasOwn(p, "name") ? p.name : existing.name,
+            unit: Object.hasOwn(p, "unit") ? p.unit : existing.unit,
+            categoryId: Object.hasOwn(p, "category_id") ? p.category_id : existing.category_id,
+          });
+        }
+        if (link?.error) return { status: 400, error: link.error };
+        if (link) {
+          if (link.value !== null && Number(link.value) !== Number(existing.catalogue_product_id)) {
+            const conflict = await catalogueLinkConflict(db, req.user.id, link.value, id);
+            if (conflict) return { status: 409, error: `You already have a product linked to this catalogue product: ${conflict.name}` };
+          }
+          p.catalogue_product_id = link.value;
+        }
         const keys = Object.keys(p).filter((key) => key !== "attributes");
         const assigns = keys.map((key) => `${key}=?`);
         const params = keys.map((key) => p[key]);
@@ -389,7 +428,10 @@ function createProductRouter({ db, auth }) {
           assigns.push("normalized_unit=?");
           params.push(normalizeProductSearchText(p.unit || "kg"));
         }
-        const important = ["name", "description", "category_id", "attributes", "price_minor", "unit", "harvest_date", "location"].some((key) => Object.hasOwn(p, key));
+        const currentCatalogueId = existing.catalogue_product_id === null || existing.catalogue_product_id === undefined ? null : Number(existing.catalogue_product_id);
+        const catalogueLinkChanged = Object.hasOwn(p, "catalogue_product_id")
+          && (p.catalogue_product_id === null ? null : Number(p.catalogue_product_id)) !== currentCatalogueId;
+        const important = ["name", "description", "category_id", "attributes", "price_minor", "unit", "harvest_date", "location"].some((key) => Object.hasOwn(p, key)) || catalogueLinkChanged;
         // Approved listings keep returning to review on content edits; rejected and pending
         // listings keep their current status and reason until an explicit resubmission.
         if (important && existing.approval_status === "approved") {

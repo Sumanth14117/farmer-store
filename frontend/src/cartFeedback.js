@@ -1,7 +1,17 @@
 import { getProduct } from "./api.js";
 import { localProductImage } from "./productImages.js";
 
-export async function validateOfferForCart(product) {
+export function validOfferPrice(value) {
+  const price = Number(value);
+  return Number.isFinite(price) && price > 0 ? price : null;
+}
+
+function offerStock(quantity) {
+  const value = Number(quantity);
+  return Number.isFinite(value) && value >= 0 ? Math.floor(value) : null;
+}
+
+export async function validateOfferForCart(product, cart = []) {
   const id = Number(product?.id ?? product?.productId);
   if (!Number.isSafeInteger(id) || id < 1) throw new Error("This item is no longer linked to a product.");
   const result = await getProduct(id);
@@ -9,7 +19,15 @@ export async function validateOfferForCart(product) {
   if (!fresh || fresh.approved === false) throw new Error("This offer is no longer available.");
   if (fresh.is_demo || fresh.farmer_is_demo) throw new Error("This offer is no longer available.");
   if (!fresh.farmer_name && !fresh.farmer_public_id) throw new Error("This is a catalogue product, not a farmer offer.");
-  if (!(Number(fresh.quantity) > 0) || fresh.available === false) throw new Error(`${fresh.name || "This product"} is out of stock.`);
+  if (validOfferPrice(fresh.price) === null) throw new Error(`${fresh.name || "This product"} has no valid price right now.`);
+  const stock = offerStock(fresh.quantity);
+  if (stock === null || stock <= 0 || fresh.available === false) throw new Error(`${fresh.name || "This product"} is out of stock.`);
+  const existingQty = (Array.isArray(cart) ? cart : [])
+    .filter((item) => Number(item?.productId ?? item?.id) === Number(fresh.id))
+    .reduce((sum, item) => sum + Math.max(0, Number(item?.qty) || 0), 0);
+  if (existingQty >= stock) {
+    throw new Error(`Only ${stock} ${fresh.unit || "unit"} of ${fresh.name || "this item"} available. Your cart already has ${existingQty}.`);
+  }
   return {
     ...fresh,
     id: fresh.id,
@@ -22,15 +40,25 @@ export async function validateOfferForCart(product) {
   };
 }
 
-export function addCartLine(current, offer) {
+export function addCartQuantity(current, offer, amount = 1) {
   const id = Number(offer.productId ?? offer.id);
+  const ceiling = offerStock(offer.quantity);
+  const requested = Math.max(1, Math.floor(Number(amount) || 1));
   const found = current.find((item) => Number(item.productId ?? item.id) === id);
   if (found) {
+    const currentQty = Math.max(0, Number(found.qty) || 0);
+    const nextQty = ceiling === null ? currentQty + requested : Math.min(currentQty + requested, ceiling);
+    if (nextQty <= currentQty) return current;
     return current.map((item) => Number(item.productId ?? item.id) === id
-      ? { ...item, ...offer, productId: id, qty: (Number(item.qty) || 0) + 1 }
+      ? { ...item, ...offer, productId: id, qty: nextQty }
       : item);
   }
-  return [...current, { ...offer, productId: id, qty: 1 }];
+  if (ceiling !== null && ceiling < 1) return current;
+  return [...current, { ...offer, productId: id, qty: ceiling === null ? requested : Math.min(requested, ceiling) }];
+}
+
+export function addCartLine(current, offer) {
+  return addCartQuantity(current, offer, 1);
 }
 
 export function captureAddSource(element) {

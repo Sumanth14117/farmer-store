@@ -100,7 +100,7 @@ export default function FarmerProfile({ cart = [], setCart, user = null }) {
     setNotice({ error: "", message: "" });
     setPendingId(product.id);
     try {
-      const validated = await validateOfferForCart(product);
+      const validated = await validateOfferForCart(product, cart);
       setCart(items => addCartLine(items, validated));
       flyToCart(source, validated);
       setNotice({ error: "", message: `${validated.name} was added to your cart.` });

@@ -6,6 +6,7 @@ import {
   getMyProducts,
   getProductCategories,
   getMyProduct,
+  getCatalogueAnchors,
   updateProduct,
   uploadProductImage,
   removeProductImage,
@@ -22,7 +23,7 @@ import {
   attributeValueFromEvent
 } from "./productAttributeValues";
 
-const blank = { name: "", description: "", category_id: "", price: "", unit: "kg", quantity: "0", harvest_date: "", location: "", available: true, attributes: {} };
+const blank = { name: "", description: "", category_id: "", price: "", unit: "kg", quantity: "0", harvest_date: "", location: "", available: true, catalogue_product_id: "", attributes: {} };
 
 function AttributeField({ field, value, onChange }) {
   const id = attributeControlId(field);
@@ -70,6 +71,8 @@ export default function FarmerProducts() {
   const [total, setTotal] = useState(0);
   const [page, setPage] = useState(0);
   const [categories, setCategories] = useState([]);
+  const [catalogueAnchors, setCatalogueAnchors] = useState([]);
+  const [catalogueAnchorError, setCatalogueAnchorError] = useState("");
   const [form, setForm] = useState(blank);
   const [editing, setEditing] = useState(null);
   const [files, setFiles] = useState([]);
@@ -122,6 +125,13 @@ export default function FarmerProducts() {
   }, [page, debouncedSearch, categoryFilter, statusFilter, availabilityFilter]);
 
   useEffect(() => { load(); }, [load]);
+  useEffect(() => {
+    let active = true;
+    getCatalogueAnchors()
+      .then(data => { if (active) { setCatalogueAnchors(Array.isArray(data?.anchors) ? data.anchors : []); setCatalogueAnchorError(""); } })
+      .catch(() => { if (active) setCatalogueAnchorError("Catalogue products could not be loaded. You can still save this listing without a catalogue link."); });
+    return () => { active = false; };
+  }, []);
   useEffect(() => () => previewUrls.current.forEach(url => URL.revokeObjectURL(url)), []);
 
   async function edit(id) {
@@ -135,7 +145,7 @@ export default function FarmerProducts() {
         name: product.name, description: product.description, category_id: product.category_id || "",
         price: product.price, unit: product.unit, quantity: product.quantity,
         harvest_date: product.harvest_date || "", location: product.location, available: product.available,
-        attributes: product.attributes || {}
+        catalogue_product_id: product.catalogue_product_id || "", attributes: product.attributes || {}
       });
     } catch (requestError) {
       setError(requestError.message || "Unable to load product");
@@ -200,7 +210,7 @@ export default function FarmerProducts() {
     setUploadProgress({ completed: 0, total: initialTotal });
     let productId = editing;
     try {
-      const payload = { ...form, category_id: form.category_id || null, price: Number(form.price), quantity: Number(form.quantity), harvest_date: form.harvest_date || null };
+      const payload = { ...form, category_id: form.category_id || null, price: Number(form.price), quantity: Number(form.quantity), harvest_date: form.harvest_date || null, catalogue_product_id: form.catalogue_product_id ? Number(form.catalogue_product_id) : (editing ? null : undefined) };
       let product;
       if (editing) {
         product = (await updateProduct(editing, payload)).product;
@@ -443,6 +453,15 @@ export default function FarmerProducts() {
         <label className="farmer-field">Product name *<input required minLength="2" maxLength="120" value={form.name} onChange={event => setForm({ ...form, name: event.target.value })} /></label>
         <label className="farmer-field">Category<select value={form.category_id} onChange={event => changeCategory(event.target.value)}><option value="">Choose later</option>{form.category_id && !categories.some(category => Number(category.id) === Number(form.category_id)) && <option value={form.category_id}>{form.category || "Inactive category"}</option>}{categories.map(category => <option key={category.id} value={category.id}>{"— ".repeat(category.depth || 0)}{category.name}{category.product_count ? ` (${category.product_count})` : ""}</option>)}</select></label>
         <label className="farmer-field">Price (₹) *<input required type="number" min="0.01" max="10000000" step="0.01" value={form.price} onChange={event => setForm({ ...form, price: event.target.value })} /></label>
+        <label className="farmer-field">Catalogue product (optional)
+          <select value={form.catalogue_product_id} onChange={event => setForm({ ...form, catalogue_product_id: event.target.value ? Number(event.target.value) : "" })}>
+            <option value="">Not linked — show under More from local farmers</option>
+            {form.catalogue_product_id && !catalogueAnchors.some(anchor => Number(anchor.id) === Number(form.catalogue_product_id)) && <option value={form.catalogue_product_id}>Current catalogue product #{form.catalogue_product_id}</option>}
+            {catalogueAnchors.map(anchor => <option key={anchor.id} value={anchor.id}>{anchor.name}{anchor.category ? ` · ${anchor.category}` : ""} ({anchor.unit})</option>)}
+          </select>
+          <small>Optional. Choose a matching product guide only when it describes this listing. A new listing is linked automatically only when its exact name and unit match one catalogue product; otherwise it appears under More from local farmers.</small>
+          {catalogueAnchorError && <small className="form-error">{catalogueAnchorError}</small>}
+        </label>
         <label className="farmer-field">Unit *<input required maxLength="24" value={form.unit} onChange={event => setForm({ ...form, unit: event.target.value })} placeholder="kg, bunch, litre" /></label>
         <label className="farmer-field">Available quantity *<input required type="number" min="0" max="100000000" step="1" value={form.quantity} onChange={event => setForm({ ...form, quantity: event.target.value })} /></label>
         <label className="farmer-field">Harvest date<input type="date" value={form.harvest_date} onChange={event => setForm({ ...form, harvest_date: event.target.value })} /></label>
