@@ -134,7 +134,8 @@ export default function ShoppingHome({ cart, setCart }) {
   const [unmatchedOffers, setUnmatchedOffers] = useState([]);
   const [unmatchedTotal, setUnmatchedTotal] = useState(0);
   const [unmatchedHasMore, setUnmatchedHasMore] = useState(false);
-  const [unmatchedNextOffset, setUnmatchedNextOffset] = useState(0);
+  const [unmatchedNextCursor, setUnmatchedNextCursor] = useState(null);
+  const [unmatchedReloadToken, setUnmatchedReloadToken] = useState(0);
   const [unmatchedLoading, setUnmatchedLoading] = useState(true);
   const [unmatchedLoadingMore, setUnmatchedLoadingMore] = useState(false);
   const [unmatchedError, setUnmatchedError] = useState("");
@@ -207,14 +208,14 @@ export default function ShoppingHome({ cart, setCart }) {
     setUnmatchedLoading(true);
     setUnmatchedError("");
     setUnmatchedLoadMoreError("");
-    getUnmatchedOffers({ q: debouncedQuery, category, limit: UNMATCHED_PAGE_SIZE, offset: 0 }, { signal: controller.signal })
+    getUnmatchedOffers({ q: debouncedQuery, category, limit: UNMATCHED_PAGE_SIZE }, { signal: controller.signal })
       .then((result) => {
         if (controller.signal.aborted || version !== unmatchedRequestVersionRef.current) return;
         const incoming = Array.isArray(result?.offers) ? result.offers : [];
         setUnmatchedOffers(incoming);
         setUnmatchedTotal(Number(result?.total) || 0);
         setUnmatchedHasMore(Boolean(result?.has_more));
-        setUnmatchedNextOffset(Number(result?.offset || 0) + incoming.length);
+        setUnmatchedNextCursor(result?.next_cursor ?? null);
         setUnmatchedLoading(false);
       })
       .catch((requestError) => {
@@ -228,7 +229,7 @@ export default function ShoppingHome({ cart, setCart }) {
     return () => {
       controller.abort();
     };
-  }, [debouncedQuery, category, retryToken]);
+  }, [debouncedQuery, category, retryToken, unmatchedReloadToken]);
 
   useEffect(() => {
     if (!location.state?.focusSearch) return undefined;
@@ -297,7 +298,7 @@ export default function ShoppingHome({ cart, setCart }) {
   }
 
   async function loadMoreUnmatched() {
-    if (unmatchedLoading || unmatchedLoadingMoreRef.current || !unmatchedHasMore) return;
+    if (unmatchedLoading || unmatchedLoadingMoreRef.current || !unmatchedHasMore || !unmatchedNextCursor) return;
     const version = unmatchedRequestVersionRef.current;
     const controller = new AbortController();
     unmatchedLoadMoreControllerRef.current?.abort();
@@ -306,19 +307,27 @@ export default function ShoppingHome({ cart, setCart }) {
     setUnmatchedLoadingMore(true);
     setUnmatchedLoadMoreError("");
     try {
-      const result = await getUnmatchedOffers({ q: debouncedQuery, category, limit: UNMATCHED_PAGE_SIZE, offset: unmatchedNextOffset }, { signal: controller.signal });
+      const result = await getUnmatchedOffers({ q: debouncedQuery, category, limit: UNMATCHED_PAGE_SIZE, cursor: unmatchedNextCursor }, { signal: controller.signal });
       if (!mountedRef.current || controller.signal.aborted || version !== unmatchedRequestVersionRef.current) return;
       const incoming = Array.isArray(result?.offers) ? result.offers : [];
       setUnmatchedOffers((current) => {
         const seen = new Set(current.map((offer) => offer.offer_id ?? offer.product_id));
         return [...current, ...incoming.filter((offer) => !seen.has(offer.offer_id ?? offer.product_id))];
       });
-      setUnmatchedNextOffset(Number(result?.offset ?? unmatchedNextOffset) + incoming.length);
+      setUnmatchedNextCursor(result?.next_cursor ?? null);
       setUnmatchedTotal(Number(result?.total) || 0);
       setUnmatchedHasMore(Boolean(result?.has_more));
     } catch (requestError) {
       if (mountedRef.current && !controller.signal.aborted && version === unmatchedRequestVersionRef.current) {
-        setUnmatchedLoadMoreError(requestError?.message || "Unable to load more farmer listings.");
+        if (requestError?.status === 400) {
+          setUnmatchedOffers([]);
+          setUnmatchedHasMore(false);
+          setUnmatchedNextCursor(null);
+          setUnmatchedLoading(true);
+          setUnmatchedReloadToken((value) => value + 1);
+        } else {
+          setUnmatchedLoadMoreError(requestError?.message || "Unable to load more farmer listings.");
+        }
       }
     } finally {
       if (unmatchedLoadMoreControllerRef.current === controller) unmatchedLoadMoreControllerRef.current = null;

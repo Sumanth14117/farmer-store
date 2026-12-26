@@ -6,6 +6,7 @@ const { publicProductPredicate } = require("./productVisibility");
 const { getDefaultCatalogueRepository } = require("./catalogueRepository");
 const { loadAssignableAnchors, matchAnchor, seedKeySlug } = require("./catalogueAssociation");
 const { normalizeProductSearchText } = require("./productSearch");
+const { encodeCursor, decodeCursor } = require("./paginationCursor");
 
 const MAX_OFFERS_PER_PRODUCT = 10;
 const DETAIL_OFFER_LIMIT = 25;
@@ -31,13 +32,29 @@ function parseListQuery(query) {
 }
 
 function parseOfferQuery(query) {
-  const known = new Set(["limit", "offset"]);
+  const known = new Set(["limit", "cursor"]);
   if (Object.keys(query || {}).some((key) => !known.has(key))) return { error: "Unsupported offer parameter" };
   const limit = query.limit === undefined ? DEFAULT_OFFER_PAGE_SIZE : Number(query.limit);
-  const offset = query.offset === undefined ? 0 : Number(query.offset);
   if (!Number.isInteger(limit) || limit < 1 || limit > 60) return { error: "limit must be an integer between 1 and 60" };
-  if (!Number.isSafeInteger(offset) || offset < 0) return { error: "offset must be a non-negative safe integer" };
-  return { value: { limit, offset } };
+  const cursor = query.cursor === undefined ? null : String(query.cursor);
+  if (cursor !== null && !decodeCursor(cursor)) return { error: "Invalid or mismatched pagination cursor" };
+  return { value: { limit, cursor } };
+}
+
+function parseUnmatchedQuery(query) {
+  const known = new Set(["q", "category", "limit", "cursor"]);
+  if (Object.keys(query || {}).some((key) => !known.has(key))) return { error: "Unsupported catalogue parameter" };
+  const rawQ = query.q === undefined ? "" : query.q;
+  const rawCategory = query.category === undefined ? "" : query.category;
+  if (typeof rawQ !== "string" || typeof rawCategory !== "string") return { error: "Invalid catalogue filter" };
+  if (CONTROL_CHARACTERS.test(rawQ) || CONTROL_CHARACTERS.test(rawCategory)) return { error: "Invalid catalogue filter" };
+  if (rawQ.length > 100) return { error: "Search must be 100 characters or fewer" };
+  if (rawCategory.length > 80) return { error: "Category filter is too long" };
+  const limit = query.limit === undefined ? 12 : Number(query.limit);
+  if (!Number.isInteger(limit) || limit < 1 || limit > 60) return { error: "limit must be an integer between 1 and 60" };
+  const cursor = query.cursor === undefined ? null : String(query.cursor);
+  if (cursor !== null && !decodeCursor(cursor)) return { error: "Invalid or mismatched pagination cursor" };
+  return { value: { q: rawQ, category: rawCategory.trim(), limit, cursor } };
 }
 
 function offerPrice(row) {
@@ -62,10 +79,12 @@ function makeEligibleOffer(row) {
   };
 }
 
-// Returns a map of slug -> { offers, total }. Every eligible linked offer and every
+// Returns a map of slug -> { offers, total, has_more, next_cursor }. Every eligible linked offer and every
 // eligible unlinked legacy listing that exactly matches one anchor is collected,
-// deduplicated by listing ID, sorted deterministically and then paginated.
-async function eligibleOffersForSlugs(db, slugs, offerLimit = MAX_OFFERS_PER_PRODUCT, offerOffset = 0) {
+// deduplicated by listing ID, sorted deterministically by effective price then listing ID,
+// and paginated with a keyset cursor. Mutable price changes between requests can move
+// listings across the cursor boundary; callers should deduplicate listing IDs client-side.
+async function eligibleOffersForSlugs(db, slugs, offerLimit = MAX_OFFERS_PER_PRODUCT, cursorPayload = null) {
   const uniqueSlugs = [...new Set((Array.isArray(slugs) ? slugs : []).map(String).filter(Boolean))];
   const offersBySlug = new Map(uniqueSlugs.map((slug) => [slug, { rows: [], offers: [], total: 0 }]));
   if (!uniqueSlugs.length) return offersBySlug;
@@ -95,7 +114,8 @@ async function eligibleOffersForSlugs(db, slugs, offerLimit = MAX_OFFERS_PER_PRO
     const entry = offersBySlug.get(slug);
     const price = offerPrice(row);
     if (!entry || price === null) continue;
-    entry.rows.push({ row, price, id: Number(row.id) });
+    const cents = row.price_minor != null && Number(row.price_minor) > 0 ? Number(row.price_minor) : Math.round(Number(row.price) * 100);
+    entry.rows.push({ row, price, cents, id: Number(row.id) });
   }
 
   // Candidate names come from every anchor in the requested slugs. The exact
@@ -129,24 +149,36 @@ async function eligibleOffersForSlugs(db, slugs, offerLimit = MAX_OFFERS_PER_PRO
       const entry = offersBySlug.get(match.slug);
       const price = offerPrice(row);
       if (!entry || price === null) continue;
-      entry.rows.push({ row, price, id: Number(row.id) });
+      const cents = row.price_minor != null && Number(row.price_minor) > 0 ? Number(row.price_minor) : Math.round(Number(row.price) * 100);
+      entry.rows.push({ row, price, cents, id: Number(row.id) });
     }
   }
 
-  for (const entry of offersBySlug.values()) {
+  for (const [slug, entry] of offersBySlug) {
     const deduplicated = new Map();
-    for (const item of entry.rows) deduplicated.set(Number(item.row.id), item);
-    entry.rows = [...deduplicated.values()].sort((left, right) => left.price - right.price || left.id - right.id);
-    entry.total = entry.rows.length;
-    entry.offers = entry.rows.slice(offerOffset, offerOffset + offerLimit).map((item) => makeEligibleOffer(item.row)).filter(Boolean);
+    for (const item of entry.rows) deduplicated.set(Number(item.id), item);
+    let items = [...deduplicated.values()].sort((left, right) => left.cents - right.cents || left.id - right.id);
+    entry.total = items.length;
+    const cursor = cursorPayload && cursorPayload.k === "offers" && cursorPayload.s === slug ? cursorPayload : null;
+    if (cursor) {
+      items = items.filter((item) => item.cents > cursor.p || (item.cents === cursor.p && item.id > cursor.i));
+    }
+    const pageItems = items.slice(0, offerLimit + 1);
+    const hasMore = pageItems.length > offerLimit;
+    const visible = pageItems.slice(0, offerLimit);
+    entry.offers = visible.map((item) => makeEligibleOffer(item.row)).filter(Boolean);
+    entry.has_more = hasMore;
+    entry.next_cursor = hasMore && visible.length
+      ? encodeCursor({ v: 1, k: "offers", s: slug, p: visible[visible.length - 1].cents, i: visible[visible.length - 1].id })
+      : null;
     delete entry.rows;
   }
   return offersBySlug;
 }
 
-async function eligibleOffersForCataloguePage(db, slug, limit = DETAIL_OFFER_LIMIT, offset = 0) {
-  const map = await eligibleOffersForSlugs(db, [slug], limit, offset);
-  return map.get(String(slug || "")) || { offers: [], total: 0 };
+async function eligibleOffersForCataloguePage(db, slug, limit = DETAIL_OFFER_LIMIT, cursorPayload = null) {
+  const map = await eligibleOffersForSlugs(db, [slug], limit, cursorPayload);
+  return map.get(String(slug || "")) || { offers: [], total: 0, has_more: false, next_cursor: null };
 }
 
 async function eligibleOffersForCatalogue(db, slug) {
@@ -155,7 +187,7 @@ async function eligibleOffersForCatalogue(db, slug) {
 }
 
 async function eligibleOfferCounts(db, slugs) {
-  const map = await eligibleOffersForSlugs(db, slugs, 1, 0);
+  const map = await eligibleOffersForSlugs(db, slugs, 1, null);
   const counts = new Map();
   for (const [slug, entry] of map) counts.set(slug, Number(entry.total || 0));
   return counts;
@@ -164,7 +196,7 @@ async function eligibleOfferCounts(db, slugs) {
 // Publicly eligible farmer listings without a catalogue association and without a
 // safe exact-name fallback. Ambiguous listings stay here so they remain visible
 // without guessing an association.
-async function unmatchedEligibleOffers(db, { q = "", categoryName = "", limit = 12, offset = 0 } = {}) {
+async function unmatchedEligibleOffers(db, { q = "", categoryName = "", categorySlug = "", limit = 12, cursorPayload = null } = {}) {
   const anchors = await loadAssignableAnchors(db);
   const predicate = publicProductPredicate(db);
   const rows = await all(db, `SELECT p.id,p.name,p.normalized_name,p.description,p.unit,p.normalized_unit,p.category_id,p.owner_user_id,
@@ -207,13 +239,23 @@ async function unmatchedEligibleOffers(db, { q = "", categoryName = "", limit = 
     return haystack.includes(needle);
   });
   const total = filtered.length;
-  const offers = filtered.slice(offset, offset + limit)
+  const cursorId = cursorPayload && cursorPayload.k === "unmatched" ? cursorPayload.i : null;
+  const afterCursor = cursorId === null
+    ? filtered
+    : filtered.filter((row) => Number(row.id) > cursorId);
+  const pageRows = afterCursor.slice(0, limit + 1);
+  const hasMore = pageRows.length > limit;
+  const visibleRows = pageRows.slice(0, limit);
+  const offers = visibleRows
     .map((row) => {
       const offer = makeEligibleOffer(row);
       return offer ? { ...offer, category_name: row.category_name || null } : null;
     })
     .filter(Boolean);
-  return { offers, total, limit, offset, has_more: offset + offers.length < total };
+  const nextCursor = hasMore && visibleRows.length
+    ? encodeCursor({ v: 1, k: "unmatched", s: String(categorySlug || ""), f: normalizeProductSearchText(q || ""), i: Number(visibleRows[visibleRows.length - 1].id) })
+    : null;
+  return { offers, total, limit, has_more: hasMore, next_cursor: nextCursor };
 }
 
 function createCatalogueRouter({ db, catalogue = getDefaultCatalogueRepository() }) {
@@ -305,7 +347,7 @@ function createCatalogueRouter({ db, catalogue = getDefaultCatalogueRepository()
   });
 
   router.get("/shopping-home/unmatched", async (req, res) => {
-    const parsed = parseListQuery(req.query);
+    const parsed = parseUnmatchedQuery(req.query);
     if (parsed.error) return res.status(400).json({ error: parsed.error });
     const categories = catalogue.categories().categories || [];
     let categoryName = "";
@@ -314,12 +356,22 @@ function createCatalogueRouter({ db, catalogue = getDefaultCatalogueRepository()
       if (!selected) return res.status(400).json({ error: "Unknown catalogue category" });
       categoryName = selected.name;
     }
+    let cursorPayload = null;
+    if (parsed.value.cursor) {
+      const decoded = decodeCursor(parsed.value.cursor);
+      const expectedFilter = normalizeProductSearchText(parsed.value.q || "");
+      if (!decoded || decoded.k !== "unmatched" || decoded.s !== parsed.value.category || decoded.f !== expectedFilter) {
+        return res.status(400).json({ error: "Invalid or mismatched pagination cursor" });
+      }
+      cursorPayload = decoded;
+    }
     try {
       const page = await unmatchedEligibleOffers(db, {
         q: parsed.value.q,
         categoryName,
+        categorySlug: parsed.value.category,
         limit: parsed.value.limit,
-        offset: parsed.value.offset,
+        cursorPayload,
       });
       return res.json({
         ...page,
@@ -336,16 +388,24 @@ function createCatalogueRouter({ db, catalogue = getDefaultCatalogueRepository()
     if (!product) return res.status(404).json({ error: "Catalogue product not found" });
     const parsed = parseOfferQuery(req.query);
     if (parsed.error) return res.status(400).json({ error: parsed.error });
+    let cursorPayload = null;
+    if (parsed.value.cursor) {
+      const decoded = decodeCursor(parsed.value.cursor);
+      if (!decoded || decoded.k !== "offers" || decoded.s !== product.slug) {
+        return res.status(400).json({ error: "Invalid or mismatched pagination cursor" });
+      }
+      cursorPayload = decoded;
+    }
     try {
-      const page = await eligibleOffersForCataloguePage(db, product.slug, parsed.value.limit, parsed.value.offset);
+      const page = await eligibleOffersForCataloguePage(db, product.slug, parsed.value.limit, cursorPayload);
       return res.json({
         slug: product.slug,
         name: product.name,
         offers: page.offers,
         total: page.total,
         limit: parsed.value.limit,
-        offset: parsed.value.offset,
-        has_more: parsed.value.offset + page.offers.length < page.total,
+        has_more: page.has_more,
+        next_cursor: page.next_cursor,
         offer_policy: "Seller, price and stock details appear only for eligible farmer offers linked to this catalogue product. Catalogue information alone is not an offer.",
       });
     } catch {

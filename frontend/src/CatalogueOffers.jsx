@@ -10,24 +10,28 @@ export default function CatalogueOffers() {
   const [offers, setOffers] = useState([]);
   const [total, setTotal] = useState(0);
   const [hasMore, setHasMore] = useState(false);
-  const [nextOffset, setNextOffset] = useState(0);
+  const [nextCursor, setNextCursor] = useState(null);
   const [loading, setLoading] = useState(true);
   const [loadingMore, setLoadingMore] = useState(false);
   const [error, setError] = useState("");
   const [loadMoreError, setLoadMoreError] = useState("");
+  const [reloadToken, setReloadToken] = useState(0);
   const versionRef = useRef(0);
   const loadingMoreRef = useRef(false);
+  const loadMoreControllerRef = useRef(null);
   const mountedRef = useRef(true);
 
   useEffect(() => {
     mountedRef.current = true;
-    return () => { mountedRef.current = false; };
+    return () => { mountedRef.current = false; loadMoreControllerRef.current?.abort(); };
   }, []);
 
   useEffect(() => {
     const controller = new AbortController();
     const version = ++versionRef.current;
     loadingMoreRef.current = false;
+    loadMoreControllerRef.current?.abort();
+    loadMoreControllerRef.current = null;
     setLoading(true);
     setLoadingMore(false);
     setError("");
@@ -35,8 +39,8 @@ export default function CatalogueOffers() {
     setOffers([]);
     setTotal(0);
     setHasMore(false);
-    setNextOffset(0);
-    getCatalogueOffers(slug, { limit: PAGE_SIZE, offset: 0 }, { signal: controller.signal })
+    setNextCursor(null);
+    getCatalogueOffers(slug, { limit: PAGE_SIZE }, { signal: controller.signal })
       .then((result) => {
         if (controller.signal.aborted || version !== versionRef.current) return;
         const incoming = Array.isArray(result?.offers) ? result.offers : [];
@@ -44,7 +48,7 @@ export default function CatalogueOffers() {
         setOffers(incoming);
         setTotal(Number(result?.total) || 0);
         setHasMore(Boolean(result?.has_more));
-        setNextOffset(Number(result?.offset || 0) + incoming.length);
+        setNextCursor(result?.next_cursor ?? null);
         setLoading(false);
       })
       .catch((requestError) => {
@@ -53,32 +57,47 @@ export default function CatalogueOffers() {
         setLoading(false);
       });
     return () => { controller.abort(); };
-  }, [slug]);
+  }, [slug, reloadToken]);
 
   async function loadMore() {
-    if (loading || loadingMoreRef.current || !hasMore) return;
+    if (loading || loadingMoreRef.current || !hasMore || !nextCursor) return;
     const version = versionRef.current;
+    const controller = new AbortController();
+    loadMoreControllerRef.current?.abort();
+    loadMoreControllerRef.current = controller;
     loadingMoreRef.current = true;
     setLoadingMore(true);
     setLoadMoreError("");
     try {
-      const result = await getCatalogueOffers(slug, { limit: PAGE_SIZE, offset: nextOffset });
-      if (!mountedRef.current || version !== versionRef.current) return;
+      const result = await getCatalogueOffers(slug, { limit: PAGE_SIZE, cursor: nextCursor }, { signal: controller.signal });
+      if (!mountedRef.current || controller.signal.aborted || version !== versionRef.current) return;
       const incoming = Array.isArray(result?.offers) ? result.offers : [];
       setOffers((current) => {
         const seen = new Set(current.map((offer) => offer.offer_id));
         return [...current, ...incoming.filter((offer) => !seen.has(offer.offer_id))];
       });
-      setNextOffset(Number(result?.offset ?? nextOffset) + incoming.length);
       setTotal(Number(result?.total) || 0);
       setHasMore(Boolean(result?.has_more));
+      setNextCursor(result?.next_cursor ?? null);
     } catch (requestError) {
-      if (mountedRef.current && version === versionRef.current) {
-        setLoadMoreError(requestError?.message || "Unable to load more offers.");
+      if (mountedRef.current && !controller.signal.aborted && version === versionRef.current) {
+        if (requestError?.status === 400) {
+          setOffers([]);
+          setTotal(0);
+          setHasMore(false);
+          setNextCursor(null);
+          setLoading(true);
+          setReloadToken((value) => value + 1);
+        } else {
+          setLoadMoreError(requestError?.message || "Unable to load more offers.");
+        }
       }
     } finally {
-      loadingMoreRef.current = false;
-      if (mountedRef.current && version === versionRef.current) setLoadingMore(false);
+      if (loadMoreControllerRef.current === controller) loadMoreControllerRef.current = null;
+      if (version === versionRef.current) {
+        loadingMoreRef.current = false;
+        if (mountedRef.current) setLoadingMore(false);
+      }
     }
   }
 
@@ -91,7 +110,7 @@ export default function CatalogueOffers() {
   </section>;
 
   return <section className="store-page catalogue-detail-page catalogue-offers-page">
-    <p><Link className="product-details-link" to={`/catalogue/${slug}`}><span aria-hidden="true">←</span> Back to {name || "product guide"}</Link></p>
+    <p><Link className="product-details-link" to={`/catalogue/${slug}`}>Back to {name || "product guide"}</Link></p>
     <div className="section-heading">
       <div>
         <p className="eyebrow">All eligible farmer offers</p>

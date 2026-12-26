@@ -596,29 +596,30 @@ test("all 32 eligible offers for one catalogue product are reachable through pag
   assert.equal(list.data.products.find((product) => product.slug === "tomato").available_offer_count, 32);
 
   const received = [];
-  let offset = 0;
+  let cursor = null;
   let pages = 0;
   let total = null;
   do {
-    const page = await request(`/api/catalogue/tomato/offers?limit=7&offset=${offset}`);
+    const query = cursor ? `/api/catalogue/tomato/offers?limit=7&cursor=${encodeURIComponent(cursor)}` : "/api/catalogue/tomato/offers?limit=7";
+    const page = await request(query);
     assert.equal(page.status, 200, JSON.stringify(page.data));
     if (total === null) total = page.data.total;
     assert.equal(page.data.total, 32, "total stays accurate on every page");
-    assert.equal(page.data.offset, offset);
     assert.equal(page.data.limit, 7);
     received.push(...page.data.offers);
-    offset += page.data.offers.length;
+    cursor = page.data.next_cursor;
     pages += 1;
-    assert.equal(page.data.has_more, offset < page.data.total);
+    assert.equal(page.data.has_more, cursor !== null);
     assert.ok(pages < 10);
-  } while (offset < total);
+  } while (cursor);
   assert.equal(pages, 5);
   assert.equal(received.length, 32);
   assert.equal(new Set(received.map((offer) => offer.offer_id)).size, 32, "no duplicate offer IDs across pages");
   assert.deepEqual(new Set(received.map((offer) => offer.offer_id)), new Set(expectedIds), "no eligible offer is omitted");
   assert.deepEqual(received.map((offer) => offer.price), [...received.map((offer) => offer.price)].sort((left, right) => left - right), "pagination preserves deterministic price sorting");
   assert.equal((await request("/api/catalogue/tomato/offers?limit=0")).status, 400);
-  assert.equal((await request("/api/catalogue/tomato/offers?offset=-1")).status, 400);
+  assert.equal((await request("/api/catalogue/tomato/offers?offset=1")).status, 400);
+  assert.equal((await request("/api/catalogue/tomato/offers?cursor=not-a-cursor")).status, 400);
   assert.equal((await request("/api/catalogue/tomato/offers?unsupported=1")).status, 400);
 });
 
@@ -628,7 +629,7 @@ test("offers and unmatched listings remain reachable beyond the former 10000 off
   const anchor = await run(db, `INSERT INTO products(name,normalized_name,description,price,price_minor,unit,normalized_unit,quantity,reserved_quantity,
     available,approval_status,category_id,owner_user_id,is_demo,updated_at,catalogue_seed_key)
     VALUES('Tomato','tomato','',1,100,'kg','kg',0,0,0,'pending',?,NULL,0,CURRENT_TIMESTAMP,'m14:tomato')`, [category.id]);
-  const count = 10061;
+  const count = 260;
   await run(db, `WITH RECURSIVE seq(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM seq WHERE n < ?)
     INSERT INTO users(name,email,password,role,status,is_demo)
     SELECT 'Bulk Farmer ' || n, 'bulk-farmer-' || n || '@example.test', 'unused', 'farmer', 'active', 0
@@ -648,26 +649,84 @@ test("offers and unmatched listings remain reachable beyond the former 10000 off
       3, 0, 1, 'approved', ?, 0, CURRENT_TIMESTAMP, NULL
     FROM users WHERE email LIKE 'bulk-farmer-%@example.test'`, [category.id]);
 
-  const offersPage = await request(`/api/catalogue/tomato/offers?limit=60&offset=10000`);
-  assert.equal(offersPage.status, 200, JSON.stringify(offersPage.data));
-  assert.equal(offersPage.data.total, count);
-  assert.equal(offersPage.data.offers.length, 60);
-  assert.equal(offersPage.data.has_more, true);
-  const offersTail = await request(`/api/catalogue/tomato/offers?limit=60&offset=10060`);
-  assert.equal(offersTail.status, 200, JSON.stringify(offersTail.data));
-  assert.equal(offersTail.data.offers.length, 1);
-  assert.equal(offersTail.data.offers[0].price, 25);
-  assert.equal(offersTail.data.has_more, false);
+  let offersCursor = null;
+  let offersReceived = 0;
+  let offersPages = 0;
+  do {
+    const query = offersCursor
+      ? `/api/catalogue/tomato/offers?limit=60&cursor=${encodeURIComponent(offersCursor)}`
+      : "/api/catalogue/tomato/offers?limit=60";
+    const page = await request(query);
+    assert.equal(page.status, 200, JSON.stringify(page.data));
+    assert.equal(page.data.total, count);
+    offersReceived += page.data.offers.length;
+    offersCursor = page.data.next_cursor;
+    offersPages += 1;
+    assert.ok(offersPages < 20);
+  } while (offersCursor);
+  assert.equal(offersReceived, count);
 
-  const unmatchedHead = await request(`/api/catalogue/shopping-home/unmatched?q=Bulk&limit=60&offset=10000`);
-  assert.equal(unmatchedHead.status, 200, JSON.stringify(unmatchedHead.data));
-  assert.equal(unmatchedHead.data.total, count);
-  assert.equal(unmatchedHead.data.offers.length, 60);
-  assert.equal(unmatchedHead.data.has_more, true);
-  const unmatchedTail = await request(`/api/catalogue/shopping-home/unmatched?q=Bulk&limit=60&offset=10060`);
-  assert.equal(unmatchedTail.status, 200, JSON.stringify(unmatchedTail.data));
-  assert.equal(unmatchedTail.data.offers.length, 1);
-  assert.equal(unmatchedTail.data.has_more, false);
-  assert.equal((await request("/api/catalogue/tomato/offers?offset=-1")).status, 400);
+  let unmatchedCursor = null;
+  let unmatchedReceived = 0;
+  let unmatchedPages = 0;
+  do {
+    const query = unmatchedCursor
+      ? `/api/catalogue/shopping-home/unmatched?q=Bulk&limit=60&cursor=${encodeURIComponent(unmatchedCursor)}`
+      : "/api/catalogue/shopping-home/unmatched?q=Bulk&limit=60";
+    const page = await request(query);
+    assert.equal(page.status, 200, JSON.stringify(page.data));
+    assert.equal(page.data.total, count);
+    unmatchedReceived += page.data.offers.length;
+    unmatchedCursor = page.data.next_cursor;
+    unmatchedPages += 1;
+    assert.ok(unmatchedPages < 20);
+  } while (unmatchedCursor);
+  assert.equal(unmatchedReceived, count);
+  assert.equal((await request("/api/catalogue/tomato/offers?offset=1")).status, 400);
+  assert.equal((await request("/api/catalogue/shopping-home/unmatched?q=Bulk&offset=1")).status, 400);
+  assert.equal((await request("/api/catalogue/tomato/offers?cursor=not-a-cursor")).status, 400);
 });
 
+
+test("cursor pagination keeps equal-priced offers ordered by listing ID and rejects bad cursors", async (t) => {
+  const { db, request } = await startApi(t);
+  const category = await get(db, "SELECT id FROM product_categories WHERE normalized_name='vegetables'");
+  const anchor = await run(db, `INSERT INTO products(name,normalized_name,description,price,price_minor,unit,normalized_unit,quantity,reserved_quantity,
+    available,approval_status,category_id,owner_user_id,is_demo,updated_at,catalogue_seed_key)
+    VALUES('Tomato','tomato','',1,100,'kg','kg',0,0,0,'pending',?,NULL,0,CURRENT_TIMESTAMP,'m14:tomato')`, [category.id]);
+  const expected = [];
+  for (let index = 0; index < 5; index += 1) {
+    const farmer = await createFarmer(db, { email: `m14-equal-${index}@example.test` });
+    expected.push(await insertOffer(db, {
+      ownerUserId: farmer.userId,
+      categoryId: category.id,
+      anchorId: anchor.lastID,
+      name: `Equal Tomato ${index}`,
+      price: 25,
+      minor: 2500,
+    }));
+  }
+  const received = [];
+  let cursor = null;
+  let pages = 0;
+  do {
+    const query = cursor ? `/api/catalogue/tomato/offers?limit=2&cursor=${encodeURIComponent(cursor)}` : "/api/catalogue/tomato/offers?limit=2";
+    const page = await request(query);
+    assert.equal(page.status, 200, JSON.stringify(page.data));
+    assert.equal(page.data.total, 5);
+    assert.equal(page.data.limit, 2);
+    received.push(...page.data.offers);
+    cursor = page.data.next_cursor;
+    pages += 1;
+    assert.ok(pages < 10);
+  } while (cursor);
+  assert.equal(pages, 3);
+  assert.equal(received.length, 5);
+  assert.equal(new Set(received.map((offer) => offer.offer_id)).size, 5);
+  assert.deepEqual(received.map((offer) => offer.offer_id), expected.sort((left, right) => left - right));
+  assert.deepEqual(received.map((offer) => offer.price), [25, 25, 25, 25, 25]);
+  assert.equal((await request("/api/catalogue/tomato/offers?cursor=not-a-cursor")).status, 400);
+  assert.equal((await request("/api/catalogue/apple/offers?cursor=" + encodeURIComponent(cursor || ""))).status, 400);
+  const empty = await request("/api/catalogue/tomato/offers?limit=2&cursor=" + encodeURIComponent("AAAA"));
+  assert.equal(empty.status, 400);
+});

@@ -166,7 +166,12 @@ async function createHarness(t, { user = { id: 1, role: "customer", name: "Asha"
       const q = (parsedUrl.searchParams.get("q") || "").trim().toLowerCase();
       const category = parsedUrl.searchParams.get("category") || "";
       const limit = Math.min(60, Math.max(1, Number(parsedUrl.searchParams.get("limit")) || 12));
-      const offset = Math.max(0, Number(parsedUrl.searchParams.get("offset")) || 0);
+      const cursor = parsedUrl.searchParams.get("cursor") || "";
+      const cursorMatch = /^opaque-unmatched-(\d+)$/.exec(cursor);
+      if (cursor && !cursorMatch) {
+        return json({ error: "Invalid or mismatched pagination cursor" }, 400);
+      }
+      const offset = cursorMatch ? Number(cursorMatch[1]) : 0;
       const allUnmatched = Array.isArray(unmatched.offers) ? unmatched.offers : [];
       const filtered = allUnmatched.filter((offer) => {
         if (category && offer.category_slug && offer.category_slug !== category) return false;
@@ -174,7 +179,9 @@ async function createHarness(t, { user = { id: 1, role: "customer", name: "Asha"
         return [offer.name, offer.farmer_name, offer.category_name].filter(Boolean).join(" ").toLowerCase().includes(q);
       });
       const page = filtered.slice(offset, offset + limit);
-      return json({ offers: page, total: filtered.length, limit, offset, has_more: offset + page.length < filtered.length });
+      const hasMore = offset + page.length < filtered.length;
+      const nextCursor = hasMore ? `opaque-unmatched-${offset + page.length}` : null;
+      return json({ offers: page, total: filtered.length, limit, has_more: hasMore, next_cursor: nextCursor });
     }
     if (pathname.endsWith("/catalogue/shopping-home")) {
       const q = (parsedUrl.searchParams.get("q") || "").trim().toLowerCase();
@@ -752,4 +759,160 @@ test("shopping home invalidates an in-flight Load more when category and search 
   const slugs = [...document.querySelectorAll(".shopping-card")].map((card) => card.dataset.slug);
   assert.equal(new Set(slugs).size, 30, "new pages preserve deduplication");
   assert.ok(slugs.every((slug) => slug.startsWith("veg-")));
+});
+
+test("shopping home does not load more unmatched listings when the cursor is missing", async (t) => {
+  const unmatchedOffers = Array.from({ length: 13 }, (_, index) => ({
+    offer_id: 300 + index,
+    product_id: 300 + index,
+    name: `Cursorless Unmatched ${index + 1}`,
+    price: 10 + index,
+    unit: "kg",
+    quantity: 4,
+    available: true,
+    farmer_name: `Cursorless Farm ${index + 1}`,
+    farmer_public_id: null,
+    farmer_location: "Test Village",
+    category_name: "Vegetables",
+    category_slug: "vegetables",
+  }));
+  const env = await createHarness(t, { unmatched: { offers: unmatchedOffers, total: 13 } });
+  const { dom, waitFor } = env;
+  const originalFetch = globalThis.fetch;
+  let unmatchedRequests = 0;
+  globalThis.fetch = async (url, options = {}) => {
+    const parsed = new URL(String(url), "http://localhost");
+    if (parsed.pathname.endsWith("/catalogue/shopping-home/unmatched")) {
+      unmatchedRequests += 1;
+      return json({ offers: unmatchedOffers.slice(0, 12), total: 13, limit: 12, has_more: true, next_cursor: null });
+    }
+    return originalFetch(url, options);
+  };
+  try {
+    await env.mount();
+    await waitFor(() => dom.window.document.querySelectorAll(".unmatched-offer").length === 12, "first unmatched page");
+    const button = [...dom.window.document.querySelectorAll("button")].find((entry) => /Load more farmer listings/.test(entry.textContent));
+    assert.ok(button, "Load more is available");
+    const before = unmatchedRequests;
+    await click(dom, button);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    assert.equal(unmatchedRequests, before, "no unmatched request is made without a cursor");
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("shopping home discards a stale unmatched Load more response after search changes", async (t) => {
+  const vegetables = Array.from({ length: 14 }, (_, index) => ({
+    offer_id: 400 + index,
+    product_id: 400 + index,
+    name: `Stale Veg Unmatched ${index + 1}`,
+    price: 10 + index,
+    unit: "kg",
+    quantity: 4,
+    available: true,
+    farmer_name: `Stale Veg Farm ${index + 1}`,
+    farmer_public_id: null,
+    farmer_location: "Test Village",
+    category_name: "Vegetables",
+    category_slug: "vegetables",
+  }));
+  const fruits = Array.from({ length: 14 }, (_, index) => ({
+    offer_id: 500 + index,
+    product_id: 500 + index,
+    name: `Stale Fruit Unmatched ${index + 1}`,
+    price: 20 + index,
+    unit: "kg",
+    quantity: 4,
+    available: true,
+    farmer_name: `Stale Fruit Farm ${index + 1}`,
+    farmer_public_id: null,
+    farmer_location: "Test Village",
+    category_name: "Fruits",
+    category_slug: "fruits",
+  }));
+  const allUnmatched = [...vegetables, ...fruits];
+  const shopping = shoppingData();
+  const env = await createHarness(t, { shopping, unmatched: { offers: allUnmatched, total: allUnmatched.length } });
+  const { dom, waitFor } = env;
+  await env.mount();
+  await waitFor(() => dom.window.document.querySelectorAll(".unmatched-offer").length === 12, "first unmatched page");
+
+  const originalFetch = globalThis.fetch;
+  let releaseStale;
+  let staleStarted = false;
+  globalThis.fetch = async (url, options = {}) => {
+    const parsed = new URL(String(url), "http://localhost");
+    if (parsed.pathname.endsWith("/catalogue/shopping-home/unmatched")
+      && parsed.searchParams.get("cursor") === "opaque-unmatched-12"
+      && !(parsed.searchParams.get("q") || "").trim()) {
+      staleStarted = true;
+      await new Promise((resolve) => { releaseStale = resolve; });
+      return json({ offers: [vegetables[0]], total: allUnmatched.length, limit: 12, has_more: true, next_cursor: "opaque-unmatched-13" });
+    }
+    return originalFetch(url, options);
+  };
+
+  try {
+    const loadMoreButton = [...dom.window.document.querySelectorAll("button")].find((entry) => /Load more farmer listings/.test(entry.textContent));
+    assert.ok(loadMoreButton, "Load more is available");
+    await click(dom, loadMoreButton);
+    await waitFor(() => staleStarted, "stale unmatched request starts");
+
+    const searchInput = dom.window.document.querySelector("#market-search");
+    await setInput(dom, searchInput, "Fruit");
+    await waitFor(() => dom.window.document.querySelectorAll(".unmatched-offer").length === 12
+      && /Stale Fruit Unmatched 1/.test(dom.window.document.querySelector(".shopping-unmatched")?.textContent || ""), "filtered unmatched first page");
+
+    await act(async () => {
+      releaseStale();
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    });
+    const names = [...dom.window.document.querySelectorAll(".unmatched-offer h3")].map((node) => node.textContent);
+    assert.ok(names.every((name) => name.startsWith("Stale Fruit Unmatched")), "stale previous-filter response is discarded");
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("shopping home deduplicates repeated unmatched listing IDs across pages", async (t) => {
+  const baseOffers = Array.from({ length: 13 }, (_, index) => ({
+    offer_id: 600 + index,
+    product_id: 600 + index,
+    name: `Dedup Unmatched ${index + 1}`,
+    price: 10 + index,
+    unit: "kg",
+    quantity: 4,
+    available: true,
+    farmer_name: `Dedup Farm ${index + 1}`,
+    farmer_public_id: null,
+    farmer_location: "Test Village",
+    category_name: "Vegetables",
+    category_slug: "vegetables",
+  }));
+  const extraNew = {
+    offer_id: 700,
+    product_id: 700,
+    name: "Dedup Unmatched Extra",
+    price: 99,
+    unit: "kg",
+    quantity: 4,
+    available: true,
+    farmer_name: "Dedup Extra Farm",
+    farmer_public_id: null,
+    farmer_location: "Test Village",
+    category_name: "Vegetables",
+    category_slug: "vegetables",
+  };
+  const allOffers = [...baseOffers, { ...baseOffers[0], name: "Duplicate Unmatched" }, extraNew];
+  const env = await createHarness(t, { unmatched: { offers: allOffers, total: allOffers.length } });
+  const { dom, waitFor } = env;
+  await env.mount();
+  await waitFor(() => dom.window.document.querySelectorAll(".unmatched-offer").length === 12, "first unmatched page");
+  const loadMoreButton = [...dom.window.document.querySelectorAll("button")].find((entry) => /Load more farmer listings/.test(entry.textContent));
+  assert.ok(loadMoreButton, "Load more is available");
+  await click(dom, loadMoreButton);
+  await waitFor(() => dom.window.document.querySelectorAll(".unmatched-offer").length === 14, "deduplicated second page");
+  const ids = [...dom.window.document.querySelectorAll(".unmatched-offer")].map((node) => node.getAttribute("data-product-id"));
+  assert.equal(new Set(ids).size, ids.length, "appended page has no duplicate listing IDs");
 });
