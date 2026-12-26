@@ -104,7 +104,7 @@ export default function Checkout({ cart, setCart }) {
       active = false;
       if (deliveryCheckRef.current === seq) deliveryCheckRef.current += 1;
     };
-  }, [cartKey, selectedAddressId, addressDirty]);
+  }, [cartKey, selectedAddressId, addressDirty, cart.length, items]);
   function handleChange(event) {
     setAddress((current) => ({ ...current, [event.target.name]: event.target.value }));
     setAddressDirty(true);

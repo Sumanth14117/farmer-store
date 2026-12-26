@@ -19,6 +19,10 @@ export default function DeliveryCoveragePanel({ cart, user, unverified = false }
   const [error, setError] = useState("");
   const [reloadKey, setReloadKey] = useState(0);
   const requestRef = useRef(0);
+  const cartRef = useRef(cart);
+  useEffect(() => {
+    cartRef.current = cart;
+  }, [cart]);
 
   useEffect(() => {
     if (!eligibleCustomer) return undefined;
@@ -39,7 +43,8 @@ export default function DeliveryCoveragePanel({ cart, user, unverified = false }
   }, [eligibleCustomer]);
 
   useEffect(() => {
-    if (!eligibleCustomer || !selectedId || !cart || cart.length === 0) {
+    const currentCart = cartRef.current || [];
+    if (!eligibleCustomer || !selectedId || currentCart.length === 0) {
       setGroups(null);
       setLoading(false);
       return undefined;
@@ -50,7 +55,7 @@ export default function DeliveryCoveragePanel({ cart, user, unverified = false }
     setGroups(null);
     setError("");
     setLoading(true);
-    const items = cart.map((item) => ({ productId: Number(item.productId ?? item.id), quantity: Number(item.qty) }));
+    const items = currentCart.map((item) => ({ productId: Number(item.productId ?? item.id), quantity: Number(item.qty) }));
     getDeliveryOptions({ items, addressId: Number(selectedId) }).then((result) => {
       if (!active || requestRef.current !== seq) return;
       setGroups(Array.isArray(result.groups) ? result.groups : []);
