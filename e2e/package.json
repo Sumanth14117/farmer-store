@@ -5,7 +5,8 @@
   "type": "module",
   "description": "Browser-level M4 workflow tests driven by the locally installed Chrome/Edge browser.",
   "scripts": {
-    "test": "node run.mjs"
+    "test": "node run.mjs",
+    "test:shopping-home": "node shopping-home-farmer.mjs"
   },
   "engines": {
     "node": ">=22"

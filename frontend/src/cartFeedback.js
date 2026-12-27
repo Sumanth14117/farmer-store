@@ -17,7 +17,13 @@ export async function validateOfferForCart(product, cart = []) {
   const result = await getProduct(id);
   const fresh = result?.product;
   if (!fresh || fresh.approved === false) throw new Error("This offer is no longer available.");
-  if (fresh.is_demo || fresh.farmer_is_demo) throw new Error("This offer is no longer available.");
+  // Demo and genuine products cannot be mixed in one cart.
+  const newItemIsDemo = Boolean(fresh.is_demo || fresh.farmer_is_demo);
+  const cartHasDemo = (Array.isArray(cart) ? cart : []).some((item) => item?.is_demo || item?.farmer_is_demo);
+  const cartHasGenuine = (Array.isArray(cart) ? cart : []).some((item) => !(item?.is_demo || item?.farmer_is_demo));
+  if (cart.length > 0 && ((newItemIsDemo && cartHasGenuine) || (!newItemIsDemo && cartHasDemo))) {
+    throw new Error("Demo and genuine products cannot be mixed in the same cart.");
+  }
   if (!fresh.farmer_name && !fresh.farmer_public_id) throw new Error("This is a catalogue product, not a farmer offer.");
   if (validOfferPrice(fresh.price) === null) throw new Error(`${fresh.name || "This product"} has no valid price right now.`);
   const stock = offerStock(fresh.quantity);

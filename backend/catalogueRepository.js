@@ -13,7 +13,24 @@ const REQUIRED_COUNT = 120;
 const ALLOWED_LICENSES = new Set(["by", "by-sa", "cc0", "pdm"]);
 const ALLOWED_UNITS = new Set(["kg", "piece", "dozen", "bunch", "gram"]);
 
+const M13_CATEGORY_SLUGS = {
+  "Tropical Fruits": "tropical-fruits",
+  "Seasonal Fruits": "seasonal-fruits",
+  "Citrus Fruits": "citrus-fruits",
+  "Root Vegetables": "root-vegetables",
+  "Leafy Vegetables": "leafy-vegetables",
+  "Gourds": "gourds",
+  "Rice": "rice",
+  "Millets": "millets",
+  "Wheat": "wheat",
+  "Dairy Products": "dairy-products",
+  "Eggs & Poultry": "eggs-poultry",
+  "Nuts & Dry Fruits": "nuts-dry-fruits",
+  "Honey & Natural Products": "honey-natural-products",
+  "Seeds & Seedlings": "seeds-seedlings",
+};
 const CATEGORY_SLUGS = Object.freeze({
+  ...M13_CATEGORY_SLUGS,
   "Fruits": "fruits",
   "Vegetables": "vegetables",
   "Grains & Cereals": "grains-cereals",
@@ -128,8 +145,8 @@ function createCatalogueRepository(options = {}) {
   const productsPath = options.productsPath || DEFAULT_PRODUCTS_PATH;
   const manifestPath = options.manifestPath || DEFAULT_MANIFEST_PATH;
   const imagesDir = path.resolve(options.imagesDir || DEFAULT_IMAGES_DIR);
-  const products = readJsonFile(productsPath);
-  const manifest = readJsonFile(manifestPath, { items: [] });
+  const products = Array.isArray(options.products) ? options.products : readJsonFile(productsPath);
+  const manifest = Array.isArray(options.items) ? { items: options.items } : readJsonFile(manifestPath, { items: [] });
   if (!Array.isArray(products)) throw new Error("Catalogue master must be a JSON array");
   const items = Array.isArray(manifest.items) ? manifest.items : [];
   const imageByKey = new Map(items.map((item) => [item.productKey, item]));
@@ -339,6 +356,48 @@ async function validateCatalogueDataset(options = {}) {
   };
 }
 
+function createCombinedCatalogueRepository(options = {}) {
+  const m13ProductsRaw = JSON.parse(require("node:fs").readFileSync(path.join(__dirname, "catalogue", "m13-products.json"), "utf8"));
+  const m13ManifestRaw = JSON.parse(require("node:fs").readFileSync(path.join(__dirname, "catalogue", "m13-image-manifest.json"), "utf8"));
+  const m14ProductsRaw = JSON.parse(require("node:fs").readFileSync(path.join(__dirname, "catalogue", "m14-products.json"), "utf8"));
+  const m14ManifestRaw = JSON.parse(require("node:fs").readFileSync(path.join(__dirname, "catalogue", "m14-image-manifest.json"), "utf8"));
+
+  const m13Products = m13ProductsRaw.map((product) => ({
+    catalogue_id: `m13-${product.productKey}`,
+    slug: `m13-${product.productKey}`,
+    name: product.name,
+    category: product.categoryName,
+    subcategory: product.categoryName,
+    description: product.description,
+    varieties: [],
+    quality_grading: "",
+    storage_handling: "",
+    uses: "",
+    keywords: Array.isArray(product.imageSearchTerms) ? product.imageSearchTerms : [],
+    unit: product.unit,
+    attributes: product.attributes || {},
+    image_search_terms: Array.isArray(product.imageSearchTerms) ? product.imageSearchTerms.join(", ") : "",
+    preferred_visual_description: product.preferredVisualDescription || "",
+  }));
+  const m14Products = m14ProductsRaw.map((product) => product);
+  const products = [...m13Products, ...m14Products];
+
+  const m13Items = (m13ManifestRaw.items || []).map((item) => ({
+    ...item,
+    productKey: `m13-${item.productKey}`,
+    localFileName: `m13-${item.localFileName}`,
+  }));
+  const m14Items = m14ManifestRaw.items || [];
+  const items = [...m13Items, ...m14Items];
+
+  return createCatalogueRepository({
+    products,
+    items,
+    imagesDir: path.join(__dirname, "catalogue", "m14", "images"),
+    ...options,
+  });
+}
+
 module.exports = {
   ALLOWED_LICENSES,
   ALLOWED_UNITS,
@@ -347,6 +406,7 @@ module.exports = {
   REQUIRED_COUNT,
   categorySlug,
   createCatalogueRepository,
+  createCombinedCatalogueRepository,
   getDefaultCatalogueRepository,
   normalizeSearch,
   validateCatalogueDataset,

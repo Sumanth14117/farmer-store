@@ -56,6 +56,7 @@ export default function Checkout({ cart, setCart }) {
   const zeroCoordinates = address.latitude !== "" && address.longitude !== ""
     && Number(address.latitude) === 0 && Number(address.longitude) === 0;
   const choicesReady = deliveryGroups?.every(group => group.productIds.every(productId => deliveryChoices[productId])) || false;
+  const isDemoCart = cart.some((item) => item?.is_demo || item?.farmer_is_demo);
   useEffect(() => {
     let active = true;
     getCustomerAddresses().then(result => {
@@ -90,7 +91,7 @@ export default function Checkout({ cart, setCart }) {
     setDeliveryChoices({});
     setError("");
     setDeliveryBusy(true);
-    getDeliveryOptions({ items, addressId: Number(selectedAddressId) }).then((result) => {
+    getDeliveryOptions({ items, addressId: Number(selectedAddressId), demo: isDemoCart }).then((result) => {
       if (!active || deliveryCheckRef.current !== seq) return;
       applyDeliveryGroups(result.groups || []);
     }).catch((err) => {
@@ -184,6 +185,7 @@ export default function Checkout({ cart, setCart }) {
       const result = await getDeliveryOptions({
         items,
         ...(selectedAddressId && !addressDirty ? { addressId: Number(selectedAddressId) } : { address: addressData }),
+        demo: isDemoCart,
       });
       if (deliveryCheckRef.current !== seq) return;
       applyDeliveryGroups(result.groups || []);
@@ -234,7 +236,7 @@ export default function Checkout({ cart, setCart }) {
         ...(selectedAddressId && !addressDirty ? { addressId: Number(selectedAddressId) } : { address: addressPayload() }),
         deliveryChoices,
         ...(couponQuote ? { couponCode: couponQuote.code } : {}),
-      }, idempotencyKey);
+      }, idempotencyKey, isDemoCart);
       clearCheckoutAttempt();
       setCart([]);
       try { localStorage.removeItem("cart"); } catch { /* A confirmed order must still reach its success page. */ }

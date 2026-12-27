@@ -106,7 +106,7 @@ async function seedDemoMarketplace({ database, uploads, apply = false, env = pro
   })();
   if (canonical.length !== 80) {
     await db.closeAsync();
-    throw new Error(`Expected 80 imported M13 catalogue products, found ${canonical.length}. Import the catalogue first.`);
+    throw new Error(`Expected exactly 80 imported canonical catalogue products, found ${canonical.length}. Import the catalogue first.`);
   }
   const assignments = offerAssignments(canonical);
   if (!apply) {

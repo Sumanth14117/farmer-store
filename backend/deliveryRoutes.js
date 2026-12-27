@@ -331,7 +331,7 @@ function createDeliveryOptionsRouter({ db, auth }) {
     next();
   });
   router.post("/", quoteLimit, requireCsrf(db), async (req, res) => {
-    if (!onlyKeys(req.body, ["items", "address", "addressId", "deliveryChoices"])
+    if (!onlyKeys(req.body, ["items", "address", "addressId", "deliveryChoices", "demo", "demoCheckout", "demoMode", "isDemo"])
       || (req.body.addressId !== undefined && (!Number.isSafeInteger(req.body.addressId) || req.body.addressId < 1))
       || (req.body.addressId !== undefined && req.body.address !== undefined)
       || (req.body.address !== undefined && (!onlyKeys(req.body.address, ["name", "phone", "street", "city", "pincode", "latitude", "longitude"]) || !addressTextIsValid(req.body.address)))
@@ -355,7 +355,8 @@ function createDeliveryOptionsRouter({ db, auth }) {
         destination = decodeAddress(row);
       }
       if (!destination) return res.status(400).json({ error: "Provide a delivery address" });
-      const products = await loadCartProducts(db, items);
+      const demoMode = Boolean(req.body?.demo || req.body?.demoCheckout || req.body?.demoMode || req.body?.isDemo);
+      const products = await loadCartProducts(db, items, demoMode);
       for (const item of items) {
         const product = products.get(item.productId);
         if (product.owner_user_id !== null && Number(product.owner_user_id) === Number(req.user.id)) return res.status(403).json({ error: "You cannot order a product that you own" });

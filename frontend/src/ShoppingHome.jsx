@@ -99,6 +99,7 @@ function ShoppingOfferRow({ offer, offerKey, onAdd }) {
           ? <Link to={`/farmers/${offer.farmer_public_id}`}>{offer.farmer_name || "Farmer"}</Link>
           : <span className="shopping-farmer-name">{offer.farmer_name || "Farmer"}</span>}
         {offer.farmer_location ? <span className="shopping-farmer-location"> · {offer.farmer_location}</span> : null}
+        {offer.farmer_is_demo && <span className="demo-farm-badge">Demo</span>}
       </p>
     </div>
     <button

@@ -46,6 +46,7 @@ const { createAdminImageSourceRouter } = require("./adminImageSourceRoutes");
 const { createAdminCouponRouter } = require("./couponRoutes");
 const { createMarketplaceRouter } = require("./marketplaceRoutes");
 const { createCatalogueRouter, createCatalogueImageRouter } = require("./catalogueRoutes");
+const { createCombinedCatalogueRepository, getDefaultCatalogueRepository } = require("./catalogueRepository");
 const { createWriteLimiter } = require("./writeLimits");
 const { createCustomerExperienceRouter } = require("./customerExperienceRoutes");
 const {
@@ -374,8 +375,10 @@ function createApp(options = {}) {
   app.use("/api/marketplace", marketplaceReadLimit, createMarketplaceRouter({ db }));
   // Read-only M14 agricultural product catalogue. This route serves the catalogue master
   // and verified licensed images only; it never exposes catalogue placeholders as offers.
-  app.use("/api/catalogue", marketplaceReadLimit, createCatalogueRouter({ db }));
-  app.use("/api/catalogue-images", createCatalogueImageRouter());
+  const demoMarketplaceEnabled = process.env.DEMO_MARKETPLACE_ENABLED === "true" || process.env.DEMO_MARKETPLACE === "true";
+  const catalogueRepository = demoMarketplaceEnabled ? createCombinedCatalogueRepository() : getDefaultCatalogueRepository();
+  app.use("/api/catalogue", marketplaceReadLimit, createCatalogueRouter({ db: sharedDatabase, catalogue: catalogueRepository }));
+  app.use("/api/catalogue-images", createCatalogueImageRouter({ catalogue: catalogueRepository }));
   app.use("/api/products/:productId/reviews", createReviewRouter({
     db,
     auth

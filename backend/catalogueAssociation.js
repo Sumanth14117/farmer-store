@@ -4,6 +4,7 @@ const { all, get, run, transaction } = require("./sqlite");
 const { normalizeProductSearchText } = require("./productSearch");
 
 const M14_SEED_PREFIX = "m14:";
+const M13_SEED_PREFIX = "m13:";
 
 function normalizedUnit(value) {
   return normalizeProductSearchText(value || "kg");
@@ -11,7 +12,9 @@ function normalizedUnit(value) {
 
 function seedKeySlug(seedKey) {
   const value = String(seedKey || "");
-  return value.startsWith(M14_SEED_PREFIX) ? value.slice(M14_SEED_PREFIX.length) : null;
+  if (value.startsWith(M14_SEED_PREFIX)) return value.slice(M14_SEED_PREFIX.length);
+  if (value.startsWith(M13_SEED_PREFIX)) return value.slice(M13_SEED_PREFIX.length);
+  return null;
 }
 
 function normalizeAnchor(row) {
@@ -26,7 +29,7 @@ async function loadAssignableAnchors(db) {
   const rows = await all(db, `SELECT id,catalogue_seed_key,name,normalized_name,unit,normalized_unit,category_id
     FROM products
     WHERE owner_user_id IS NULL
-      AND catalogue_seed_key LIKE 'm14:%'
+      AND (catalogue_seed_key LIKE 'm14:%' OR catalogue_seed_key LIKE 'm13:%')
       AND archived_at IS NULL
     ORDER BY id`);
   return rows.map(normalizeAnchor);
@@ -65,7 +68,7 @@ function matchAnchor(anchors, product = {}) {
 async function isAssignableCatalogueAnchor(db, id) {
   const row = await get(db, `SELECT id FROM products
     WHERE id=? AND owner_user_id IS NULL
-      AND catalogue_seed_key LIKE 'm14:%'
+      AND (catalogue_seed_key LIKE 'm14:%' OR catalogue_seed_key LIKE 'm13:%')
       AND archived_at IS NULL`, [id]);
   return Boolean(row);
 }

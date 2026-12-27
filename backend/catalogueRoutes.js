@@ -1,8 +1,28 @@
 "use strict";
 
 const express = require("express");
-const { all } = require("./sqlite");
+const { all: sqliteAll } = require("./sqlite");
+async function dbAll(db, text, params) {
+  if (typeof db.query === "function") {
+    const result = await db.query(text, params);
+    return result.rows || [];
+  }
+  return sqliteAll(db, text, params);
+}
 const { publicProductPredicate } = require("./productVisibility");
+function demoMarketplaceEnabled() {
+  return process.env.DEMO_MARKETPLACE_ENABLED === "true" || process.env.DEMO_MARKETPLACE === "true";
+}
+function demoMarketplacePredicate(db) {
+  if (!demoMarketplaceEnabled()) return publicProductPredicate(db);
+  const { activeCategoryAncestryPredicateFor } = require("./productVisibility");
+  return `p.approval_status='approved'
+    AND p.available=TRUE
+    AND p.quantity>0
+    AND p.archived_at IS NULL
+    AND u.status='active' AND u.role='farmer' AND a.status='approved'
+    AND ${activeCategoryAncestryPredicateFor(db, "p.category_id")}`;
+}
 const { getDefaultCatalogueRepository } = require("./catalogueRepository");
 const { loadAssignableAnchors, matchAnchor, seedKeySlug } = require("./catalogueAssociation");
 const { normalizeProductSearchText } = require("./productSearch");
@@ -76,6 +96,8 @@ function makeEligibleOffer(row) {
     farmer_name: row.farmer_name || "Farmer",
     farmer_public_id: row.farmer_public_id || null,
     farmer_location: [row.farmer_city, row.farmer_district, row.farmer_state].filter(Boolean).join(", "),
+    farmer_is_demo: Boolean(row.farmer_is_demo),
+    demo: Boolean(row.farmer_is_demo || row.offer_is_demo),
   };
 }
 
@@ -91,11 +113,12 @@ async function eligibleOffersForSlugs(db, slugs, offerLimit = MAX_OFFERS_PER_PRO
 
   const anchors = await loadAssignableAnchors(db);
 
-  const seedKeys = uniqueSlugs.map((slug) => `m14:${slug}`);
-  const predicate = publicProductPredicate(db);
-  const linkedRows = await all(db, `SELECT anchor.catalogue_seed_key,p.id,p.name,p.price_minor,p.price,p.unit,p.quantity,p.available,
+  const seedKeys = uniqueSlugs.map((slug) => `${String(slug).startsWith("m13-") ? "m13" : "m14"}:${slug}`);
+  const predicate = demoMarketplacePredicate(db);
+  const linkedRows = await dbAll(db, `SELECT anchor.catalogue_seed_key,p.id,p.name,p.price_minor,p.price,p.unit,p.quantity,p.available,
       COALESCE(NULLIF(a.farm_name,''),u.name) AS farmer_name,
       a.public_id AS farmer_public_id,a.city_village AS farmer_city,a.district AS farmer_district,a.state AS farmer_state,
+      u.is_demo AS farmer_is_demo,p.is_demo AS offer_is_demo,
       p.owner_user_id
     FROM products p
     JOIN products anchor ON anchor.id=p.catalogue_product_id
@@ -129,7 +152,7 @@ async function eligibleOffersForSlugs(db, slugs, offerLimit = MAX_OFFERS_PER_PRO
   }
   if (candidateNames.size) {
     const names = [...candidateNames];
-    const legacyRows = await all(db, `SELECT p.id,p.name,p.normalized_name,p.unit,p.normalized_unit,p.category_id,p.owner_user_id,
+    const legacyRows = await dbAll(db, `SELECT p.id,p.name,p.normalized_name,p.unit,p.normalized_unit,p.category_id,p.owner_user_id,
         p.price_minor,p.price,p.quantity,p.available,
         COALESCE(NULLIF(a.farm_name,''),u.name) AS farmer_name,
         a.public_id AS farmer_public_id,a.city_village AS farmer_city,a.district AS farmer_district,a.state AS farmer_state
@@ -198,8 +221,8 @@ async function eligibleOfferCounts(db, slugs) {
 // without guessing an association.
 async function unmatchedEligibleOffers(db, { q = "", categoryName = "", categorySlug = "", limit = 12, cursorPayload = null } = {}) {
   const anchors = await loadAssignableAnchors(db);
-  const predicate = publicProductPredicate(db);
-  const rows = await all(db, `SELECT p.id,p.name,p.normalized_name,p.description,p.unit,p.normalized_unit,p.category_id,p.owner_user_id,
+  const predicate = demoMarketplacePredicate(db);
+  const rows = await dbAll(db, `SELECT p.id,p.name,p.normalized_name,p.description,p.unit,p.normalized_unit,p.category_id,p.owner_user_id,
       p.price_minor,p.price,p.quantity,p.available,
       COALESCE(NULLIF(a.farm_name,''),u.name) AS farmer_name,
       a.public_id AS farmer_public_id,a.city_village AS farmer_city,a.district AS farmer_district,a.state AS farmer_state,
@@ -210,11 +233,11 @@ async function unmatchedEligibleOffers(db, { q = "", categoryName = "", category
     LEFT JOIN product_categories c ON c.id=p.category_id
     WHERE p.owner_user_id IS NOT NULL
       AND p.catalogue_product_id IS NULL
-      AND COALESCE(p.is_demo,FALSE)=FALSE
+      ${demoMarketplaceEnabled() ? "" : "AND COALESCE(p.is_demo,FALSE)=FALSE"}
       AND ${VALID_OFFER_PRICE_SQL}
       AND ${predicate}
     ORDER BY p.id ASC`);
-  const categories = await all(db, "SELECT id,name,parent_id FROM product_categories");
+  const categories = await dbAll(db, "SELECT id,name,parent_id FROM product_categories");
   const categoryById = new Map(categories.map((row) => [Number(row.id), row]));
   function rootCategoryName(categoryId) {
     let current = categoryById.get(Number(categoryId));
@@ -286,7 +309,7 @@ function createCatalogueRouter({ db, catalogue = getDefaultCatalogueRepository()
   router.get("/anchors", async (req, res) => {
     if (Object.keys(req.query || {}).length) return res.status(400).json({ error: "Unsupported catalogue parameter" });
     try {
-      const rows = await all(db, `SELECT p.id,p.name,p.unit,p.catalogue_seed_key,COALESCE(c.name,'') AS category_name
+      const rows = await dbAll(db, `SELECT p.id,p.name,p.unit,p.catalogue_seed_key,COALESCE(c.name,'') AS category_name
         FROM products p
         LEFT JOIN product_categories c ON c.id=p.category_id
         WHERE p.owner_user_id IS NULL
@@ -462,4 +485,5 @@ module.exports = {
   createCatalogueRouter,
   eligibleOffersForCatalogue,
   parseListQuery,
+  demoMarketplaceEnabled,
 };

@@ -71,6 +71,16 @@ function activeCategoryAncestryPredicateFor(db, categoryIdExpression = "p.catego
     : activeCategoryAncestryPredicate(categoryIdExpression);
 }
 
+function demoProductPredicate(db) {
+  return `p.approval_status='approved'
+    AND p.available=TRUE
+    AND p.quantity>0
+    AND p.archived_at IS NULL
+    AND p.is_demo=TRUE
+    AND (p.owner_user_id IS NULL OR (u.status='active' AND u.role='farmer' AND a.status='approved' AND COALESCE(u.is_demo,FALSE)=TRUE))
+    AND ${activeCategoryAncestryPredicateFor(db, "p.category_id")}`;
+}
+
 function publicProductPredicate(db) {
   return db && db.client === "postgres" ? PG_PUBLIC_PRODUCT_PREDICATE : PUBLIC_PRODUCT_PREDICATE;
 }
@@ -83,5 +93,6 @@ module.exports = {
   activeCategoryAncestryPredicate,
   pgActiveCategoryAncestryPredicate,
   activeCategoryAncestryPredicateFor,
-  publicProductPredicate
+  publicProductPredicate,
+  demoProductPredicate
 };

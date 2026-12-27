@@ -2,7 +2,7 @@ const express = require("express");
 const { all, get, run, transaction } = require("./sqlite");
 const config = require("./config");
 const { createWriteLimiter } = require("./writeLimits");
-const { PUBLIC_PRODUCT_PREDICATE } = require("./productVisibility");
+const { PUBLIC_PRODUCT_PREDICATE, publicProductPredicate, activeCategoryAncestryPredicateFor, demoProductPredicate } = require("./productVisibility");
 const { loadCartProducts, normalizeCouponCode, quoteCoupon } = require("./couponService");
 const { recordOrderEvent } = require("./orderTrackingService");
 const { buildDeliveryOptions, encryptPickupPayload, quoteModelInputs } = require("./deliveryService");
@@ -18,6 +18,8 @@ const {
 } = require("./orderLifecycle");
 
 function parseJson(value, fallback) {
+  if (value === null || value === undefined) return fallback;
+  if (typeof value === "object") return value;
   try { return value ? JSON.parse(value) : fallback; } catch { return fallback; }
 }
 function decodeOrder(row) {
@@ -157,6 +159,12 @@ async function chunkedRows(db, column, ids, sql) {
   return rows;
 }
 
+function isDemoCheckoutRequest(request) {
+  const body = request?.body || {};
+  return Boolean(body.demo || body.demoCheckout || body.demoMode || body.isDemo
+    || request?.query?.demo === "true" || request?.query?.demo === "1");
+}
+
 function createOrderRouter({ db, auth, reservationTtlMs, now = () => new Date() }) {
   const router = express.Router();
   // Sensitive order/payment data must never be cached by intermediaries or browsers.
@@ -197,13 +205,15 @@ function createOrderRouter({ db, auth, reservationTtlMs, now = () => new Date() 
     }
   });
 
-  router.post("/", auth, checkoutWriteLimit, async (req, res) => {
+  async function placeOrder(req, res, demoMode = false) {
+    demoMode = Boolean(demoMode);
+
     const addressId = req.body?.addressId;
     const inlineAddress = req.body?.address === undefined ? null : validateAddress(req.body.address);
     if ((addressId !== undefined && (!Number.isSafeInteger(addressId) || addressId < 1))
       || (addressId !== undefined && req.body.address !== undefined)
       || (addressId === undefined && !inlineAddress)) return res.status(400).json({ error: "A valid saved or one-off delivery address is required" });
-    const allowedCheckoutKeys = ["address", "addressId", "items", "couponCode", "idempotencyKey", "deliveryChoices"];
+    const allowedCheckoutKeys = ["address", "addressId", "items", "couponCode", "idempotencyKey", "deliveryChoices", "demo", "demoCheckout", "demoMode", "isDemo"];
     if (Object.keys(req.body || {}).some((key) => !allowedCheckoutKeys.includes(key))) return res.status(400).json({ error: "Checkout contains unsupported fields" });
     if (hasClientDiscount(req.body)) return res.status(400).json({ error: "Discounts are calculated by the server" });
     const items = parseCheckoutItems(req.body?.items);
@@ -294,11 +304,12 @@ function createOrderRouter({ db, auth, reservationTtlMs, now = () => new Date() 
             if (!sameItems || !sameAddress || !sameCoupon || !sameSavedAddress || !sameChoices || !sameCoordinates) {
               throw Object.assign(new Error("idempotency_conflict"), { status: 409, publicMessage: "This checkout key belongs to a different order attempt. Start a new checkout attempt." });
             }
-            return { order: saved, replayed: true };
+            return { order: saved, replayed: true, demo: demoMode };
           }
         }
         const marks = items.map(() => "?").join(",");
-        const rows = await all(db, `SELECT p.id,p.name,p.price,p.price_minor,p.owner_user_id,p.category_id,p.quantity,p.reserved_quantity,p.available,p.auto_sold_out,p.approval_status,p.archived_at,u.role AS owner_role,u.status AS owner_status,a.status AS farmer_status FROM products p LEFT JOIN users u ON u.id=p.owner_user_id LEFT JOIN farmer_applications a ON a.user_id=u.id WHERE p.id IN (${marks}) AND ${PUBLIC_PRODUCT_PREDICATE} AND p.is_demo = FALSE`, items.map((item) => item.productId));
+        const visibilityPredicate = demoMode ? demoProductPredicate(db) : publicProductPredicate(db);
+        const rows = await all(db, `SELECT p.id,p.name,p.price,p.price_minor,p.owner_user_id,p.category_id,p.quantity,p.reserved_quantity,p.available,p.auto_sold_out,p.approval_status,p.archived_at,u.role AS owner_role,u.status AS owner_status,a.status AS farmer_status,p.is_demo FROM products p LEFT JOIN users u ON u.id=p.owner_user_id LEFT JOIN farmer_applications a ON a.user_id=u.id WHERE p.id IN (${marks}) AND ${visibilityPredicate} AND p.is_demo = ?`, [...items.map((item) => item.productId), demoMode]);
         const byId = new Map(rows.map((row) => [Number(row.id), row]));
         if (byId.size !== items.length) throw Object.assign(new Error("unavailable"), { status: 400, publicMessage: "One or more products are unavailable" });
         for (const { productId, quantity } of items) {
@@ -401,7 +412,7 @@ function createOrderRouter({ db, auth, reservationTtlMs, now = () => new Date() 
           order_address_ciphertext,order_address_nonce,order_address_authentication_tag,order_address_format_version,order_address_key_version,idempotency_key,
           reservation_expires_at,inventory_reserved,legacy,subtotal_minor,discount_minor,payable_minor,coupon_id,coupon_code_snapshot,coupon_snapshot_json,
           delivery_address_id,delivery_request_fingerprint)
-          VALUES(?,?,?,?,?,'INR','{}',NULL,NULL,NULL,NULL,NULL,?,?,TRUE,FALSE,?,?,?,?,?,?,?,?)`,
+          VALUES(?,?,?,?,?,'INR','{}',NULL,NULL,NULL,NULL,NULL,?,?,TRUE,FALSE,?,?,?,?,?,?,?,?) RETURNING id`,
         [req.user.id, JSON.stringify(orderItems), total, ORDER_STATUS.PENDING_PAYMENT, PAYMENT_STATUS.PENDING,
           idempotencyKey, expiresAt, totalPaise, discountPaise, payablePaise,
           couponQuote?.coupon.id ?? null, couponQuote?.coupon.code ?? null, couponSnapshot ? JSON.stringify(couponSnapshot) : null,
@@ -456,13 +467,20 @@ function createOrderRouter({ db, auth, reservationTtlMs, now = () => new Date() 
         const row = await get(db, "SELECT * FROM orders WHERE id = ? AND user_id = ?", [inserted.lastID, req.user.id]);
         return { order: decodeOrder(row), replayed: false };
       });
+      if (demoMode) result.demo = true;
+      if (demoMode) result.paymentFlow = "demo";
+      if (demoMode) result.paymentCapture = "disabled";
       return res.status(result.replayed ? 200 : 201).json(result);
     } catch (error) {
       if (error.status) return res.status(error.status).json({ error: error.publicMessage });
       if (error.code === "ORDER_ADDRESS_KEY_UNAVAILABLE") return res.status(503).json({ error: "Order address is temporarily unavailable" });
       return res.status(500).json({ error: "Unable to place order" });
     }
-  });
+  }
+
+  router.post("/", auth, checkoutWriteLimit, async (req, res) => placeOrder(req, res, isDemoCheckoutRequest(req)));
+  router.post("/demo", auth, checkoutWriteLimit, async (req, res) => placeOrder(req, res, true));
+  router.post("/demo-checkout", auth, checkoutWriteLimit, async (req, res) => placeOrder(req, res, true));
 
   router.get("/", auth, async (req, res) => {
     const pick = (key) => req.query[key] === undefined || req.query[key] === "" ? "all" : req.query[key];
@@ -621,4 +639,4 @@ function createOrderRouter({ db, auth, reservationTtlMs, now = () => new Date() 
   });
   return router;
 }
-module.exports = { createOrderRouter, decodeOrder, validateAddress };
+module.exports = { createOrderRouter, decodeOrder, validateAddress, isDemoCheckoutRequest };

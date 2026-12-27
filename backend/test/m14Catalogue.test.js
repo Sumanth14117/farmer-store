@@ -129,8 +129,8 @@ test("M14 catalogue dataset is complete, unique and has verified licensed images
   const report = await validateCatalogueDataset();
   assert.equal(report.ok, true, report.errors.join("; "));
   assert.equal(report.count, 120);
-  assert.equal(report.imageCount, 119);
-  assert.deepEqual(report.missingImages, ["safflower"]);
+  assert.equal(report.imageCount, 120);
+  assert.deepEqual(report.missingImages, []);
   assert.deepEqual(report.categories, EXPECTED_CATEGORIES);
   assert.equal(new Set(products.map((product) => product.slug)).size, 120);
   assert.equal(new Set(products.map((product) => product.catalogue_id)).size, 120);
@@ -153,9 +153,8 @@ test("M14 catalogue dataset is complete, unique and has verified licensed images
 });
 
 test("M14 images have attribution, valid files and do not reuse demo or duplicate assets", async () => {
-  assert.equal(manifest.items.length, 119);
-  assert.deepEqual(manifest.missingImages.map((record) => record.productKey), ["safflower"]);
-  assert.ok(manifest.missingImages[0].reason.length >= 20);
+  assert.equal(manifest.items.length, 120);
+  assert.deepEqual(manifest.missingImages.map((record) => record.productKey), []);
   const m13AssetIds = new Set((m13Manifest.items || []).map((item) => `${item.provider}:${item.providerAssetId}`));
   const m13Hashes = new Set((m13Manifest.items || []).map((item) => item.sha256).filter(Boolean));
   const assets = new Set();
@@ -215,10 +214,6 @@ test("catalogue repository searches, filters, paginates and exposes no offer pla
     for (const field of ["price", "price_minor", "quantity", "stock", "available", "seller", "farmer_name", "rating", "reviews", "is_demo", "offers"]) {
       assert.equal(Object.hasOwn(product, field), false, `${product.slug} exposes offer field ${field}`);
     }
-    if (product.slug === "safflower") {
-      assert.equal(product.image, null, "missing image must not be presented as present");
-      continue;
-    }
     assert.ok(product.image && product.image.url.startsWith("/api/catalogue-images/"), `${product.slug} image`);
     assert.ok(product.image.creator && product.image.license_name && product.image.source_url, `${product.slug} attribution`);
   }
@@ -227,7 +222,7 @@ test("catalogue repository searches, filters, paginates and exposes no offer pla
   assert.equal(detail.name, "Tomato");
   assert.equal(detail.category, "Vegetables");
   assert.ok(detail.description.length >= 120);
-  assert.equal(repository.getProduct("safflower").image, null);
+  assert.ok(repository.getProduct("safflower").image && repository.getProduct("safflower").image.url.startsWith("/api/catalogue-images/"));
   assert.equal(repository.getProduct("not-a-product"), null);
 });
 
@@ -271,7 +266,7 @@ test("catalogue API list, category, detail and image routes are public, read-onl
 
   const missingImage = await request("/api/catalogue/safflower");
   assert.equal(missingImage.status, 200);
-  assert.equal(missingImage.data.catalogue_product.image, null);
+  assert.ok(missingImage.data.catalogue_product.image && missingImage.data.catalogue_product.image.url.startsWith("/api/catalogue-images/"));
   assert.deepEqual(missingImage.data.catalogue_product.offers, []);
 
   const image = await request("/api/catalogue-images/tomato.webp");
@@ -406,7 +401,7 @@ test("shopping home paginates all catalogue products and returns only grid field
   assert.deepEqual(onion.offers, []);
   assert.equal(safflower.available_offer_count, 0);
   assert.deepEqual(safflower.offers, []);
-  assert.equal(safflower.image, null);
+  assert.ok(safflower.image && safflower.image.url.startsWith("/api/catalogue-images/"));
 
   const one = await request("/api/catalogue/shopping-home?limit=1");
   assert.equal(one.status, 200);

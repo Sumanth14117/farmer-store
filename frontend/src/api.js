@@ -476,7 +476,7 @@ export const getNotifications = () => apiRequest("/notifications");
 export const markNotificationRead = id => apiRequest(`/notifications/${encodeURIComponent(id)}/read`, { method: "PATCH", body: "{}" });
 export const markAllNotificationsRead = () => apiRequest("/notifications/read-all", { method: "PATCH", body: "{}" });
 export const updateNotificationPreferences = body => apiRequest("/notifications/preferences", { method: "PUT", body: json(body) });
-export const placeOrder = (body, idempotencyKey) => apiRequest("/orders", {
+export const placeOrder = (body, idempotencyKey, demoMode = false) => apiRequest(demoMode ? "/orders/demo" : "/orders", {
   method: "POST",
   headers: {
     "Idempotency-Key": idempotencyKey
