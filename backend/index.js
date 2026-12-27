@@ -376,7 +376,9 @@ function createApp(options = {}) {
   // Read-only M14 agricultural product catalogue. This route serves the catalogue master
   // and verified licensed images only; it never exposes catalogue placeholders as offers.
   const demoMarketplaceEnabled = process.env.DEMO_MARKETPLACE_ENABLED === "true" || process.env.DEMO_MARKETPLACE === "true";
-  const catalogueRepository = demoMarketplaceEnabled ? createCombinedCatalogueRepository() : getDefaultCatalogueRepository();
+  // The production catalogue always contains all 200 products (80 M13 + 120 M14).
+  // Demo marketplace flags control demo offer visibility only.
+  const catalogueRepository = createCombinedCatalogueRepository();
   app.use("/api/catalogue", marketplaceReadLimit, createCatalogueRouter({ db: sharedDatabase, catalogue: catalogueRepository }));
   app.use("/api/catalogue-images", createCatalogueImageRouter({ catalogue: catalogueRepository }));
   app.use("/api/products/:productId/reviews", createReviewRouter({

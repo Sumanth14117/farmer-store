@@ -15914,6 +15914,44 @@
       "sha256": "38bd65171b2881c5c5dcbb41ebfc0f782c5bfa1d881c4434e38c4770d190b18d",
       "perceptualHash": "bed925967da3315a",
       "importedAt": "2026-12-07T13:08:57.603Z"
+    },
+    {
+      "productKey": "safflower",
+      "provider": "wikimedia-commons",
+      "providerAssetId": "93786077",
+      "sourceUrl": "https://commons.wikimedia.org/wiki/File:Safflower_(Carthamus_tinctorius))_(29083687088).jpg",
+      "originalImageUrl": "https://upload.wikimedia.org/wikipedia/commons/f/f3/Safflower_%28Carthamus_tinctorius%29%29_%2829083687088%29.jpg",
+      "title": "Safflower (Carthamus tinctorius)",
+      "creator": "Esin Üstün",
+      "creatorUrl": "https://commons.wikimedia.org/wiki/User:Esin_%C3%9Cst%C3%BCn",
+      "license": "by",
+      "licenseVersion": "2.0",
+      "licenseUrl": "https://creativecommons.org/licenses/by/2.0/",
+      "attributionText": "Esin Üstün — Safflower (Carthamus tinctorius) (CC BY 2.0)",
+      "verifiedSourceLicenseUrl": "https://creativecommons.org/licenses/by/2.0/",
+      "originalMetadata": {
+        "commons": {
+          "pageId": "93786077",
+          "title": "File:Safflower (Carthamus tinctorius)) (29083687088).jpg",
+          "sha1": "eac10e339b0d307078006d62aa6a9fc272c0c7ff",
+          "mime": "image/jpeg",
+          "width": 5184,
+          "height": 3888
+        },
+        "flickr": {
+          "id": "29083687088",
+          "creator": "Esin Üstün"
+        }
+      },
+      "downloadStatus": "downloaded-and-verified",
+      "localFileName": "safflower-51c7ccec331e8ac5.webp",
+      "localStorageKey": null,
+      "fileSize": 1889206,
+      "width": 5184,
+      "height": 3888,
+      "sha256": "51c7ccec331e8ac5dee02dc51b00194ffdb3c4c9c07ea6fef481485a6e1ceeea",
+      "perceptualHash": "4524864669253573",
+      "importedAt": "2026-12-27T08:38:24.386Z"
     }
   ],
   "rejectedItems": [
@@ -23840,10 +23878,5 @@
       "importedAt": "2026-12-23T09:12:35.847Z"
     }
   ],
-  "missingImages": [
-    {
-      "productKey": "safflower",
-      "reason": "No Wikimedia Commons file with a verified acceptable licence and creator shows safflower seed. Available files show flowers, maps, bird feeders or unverifiable metadata."
-    }
-  ]
+  "missingImages": []
 }

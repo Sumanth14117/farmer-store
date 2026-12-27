@@ -313,7 +313,7 @@ function createCatalogueRouter({ db, catalogue = getDefaultCatalogueRepository()
         FROM products p
         LEFT JOIN product_categories c ON c.id=p.category_id
         WHERE p.owner_user_id IS NULL
-          AND p.catalogue_seed_key LIKE 'm14:%'
+          AND (p.catalogue_seed_key LIKE 'm14:%' OR p.catalogue_seed_key LIKE 'm13:%')
           AND p.archived_at IS NULL
         ORDER BY p.name COLLATE NOCASE ASC,p.id ASC`);
       return res.json({

@@ -23,8 +23,10 @@ FROM node:22.22.2-bookworm-slim@sha256:9f6d5975c7dca860947d3915877f85607946403fc
 
 WORKDIR /source
 
-COPY --chown=node:node catalogue/m14-products.json catalogue/m14-image-manifest.json ./
-COPY --chown=node:node catalogue/m14/images/ ./images/
+COPY --chown=node:node catalogue/m13-products.json catalogue/m13-image-manifest.json ./m13/
+COPY --chown=node:node catalogue/m13/images/ ./m13/images/
+COPY --chown=node:node catalogue/m14-products.json catalogue/m14-image-manifest.json ./m14/
+COPY --chown=node:node catalogue/m14/images/ ./m14/images/
 
 RUN mkdir -p /assets/catalogue/m14/images && node - <<'NODE'
 'use strict';
@@ -32,10 +34,10 @@ const fs = require('fs');
 const crypto = require('crypto');
 const path = require('path');
 
-const sourceDir = path.resolve('/source/images');
+const sourceDir = path.resolve('/source/m14/images');
 const outputDir = path.resolve('/assets/catalogue/m14/images');
-const productsPath = '/source/m14-products.json';
-const manifestPath = '/source/m14-image-manifest.json';
+const productsPath = '/source/m14/m14-products.json';
+const manifestPath = '/source/m14/m14-image-manifest.json';
 
 let products;
 try {
@@ -65,14 +67,14 @@ if (manifest.schemaVersion !== 1) {
 if (!Array.isArray(manifest.items)) {
   throw new Error('M14 image manifest items must be an array');
 }
-if (manifest.items.length !== 119) {
-  throw new Error('M14 image manifest must contain exactly 119 referenced images');
+if (manifest.items.length !== 120) {
+  throw new Error('M14 image manifest must contain exactly 120 referenced images');
 }
 if (!Array.isArray(manifest.missingImages)) {
   throw new Error('M14 image manifest missingImages must be an array');
 }
-if (manifest.missingImages.length !== 1) {
-  throw new Error('M14 image manifest must contain exactly one missing-image record');
+if (manifest.missingImages.length !== 0) {
+  throw new Error('M14 image manifest must contain zero missing-image records');
 }
 
 const seen = new Set();
@@ -124,6 +126,40 @@ for (const item of manifest.items) {
 
 fs.copyFileSync(productsPath, '/assets/catalogue/m14-products.json');
 fs.copyFileSync(manifestPath, '/assets/catalogue/m14-image-manifest.json');
+NODE
+
+RUN mkdir -p /assets/catalogue/m13/images && node - <<'NODE'
+'use strict';
+const fs = require('fs');
+const crypto = require('crypto');
+const path = require('path');
+const sourceDir = path.resolve('/source/m13/images');
+const outputDir = path.resolve('/assets/catalogue/m13/images');
+const productsPath = '/source/m13/m13-products.json';
+const manifestPath = '/source/m13/m13-image-manifest.json';
+const products = JSON.parse(fs.readFileSync(productsPath, 'utf8'));
+if (!Array.isArray(products) || products.length !== 80) throw new Error('M13 catalogue must contain exactly 80 products');
+const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+if (!manifest || !Array.isArray(manifest.items) || manifest.items.length !== 80) throw new Error('M13 image manifest must contain exactly 80 referenced images');
+if (!Array.isArray(manifest.missingImages) || manifest.missingImages.length !== 0) throw new Error('M13 image manifest must contain zero missing-image records');
+const seen = new Set();
+for (const item of manifest.items) {
+  const fileName = item.localFileName;
+  if (typeof fileName !== 'string' || !/^[a-z0-9]+(?:-[a-z0-9]+)*\.webp$/.test(fileName)) throw new Error('Invalid M13 image filename: ' + String(fileName));
+  const resolved = path.resolve(sourceDir, fileName);
+  if (path.dirname(resolved) !== sourceDir) throw new Error('Unsafe M13 image path: ' + fileName);
+  if (seen.has(fileName)) throw new Error('Duplicate M13 image reference: ' + fileName);
+  seen.add(fileName);
+  const stat = fs.statSync(resolved);
+  if (!stat.isFile()) throw new Error('Missing M13 image: ' + fileName);
+  if (item.sha256) {
+    const actual = crypto.createHash('sha256').update(fs.readFileSync(resolved)).digest('hex');
+    if (actual.toLowerCase() !== String(item.sha256).toLowerCase()) throw new Error('M13 image hash mismatch: ' + fileName);
+  }
+  fs.copyFileSync(resolved, path.join(outputDir, fileName));
+}
+fs.copyFileSync(productsPath, '/assets/catalogue/m13-products.json');
+fs.copyFileSync(manifestPath, '/assets/catalogue/m13-image-manifest.json');
 NODE
 
 FROM node:22.22.2-bookworm-slim@sha256:9f6d5975c7dca860947d3915877f85607946403fc55349f39b4bc3688448bb6e AS runtime
@@ -178,6 +214,11 @@ RUN chmod 0644 /app/*.js /app/repositories/*.js /app/package.json
 # validates the manifest and copies only the 119 referenced WebP images, so the
 # 23 unreferenced source images are not part of any final runtime layer.
 COPY --from=catalogue-assets --chown=node:node /assets/catalogue ./catalogue
+
+# Maintenance entry point and its shared helper module.
+COPY --chown=node:node demo ./demo
+RUN mkdir -p /app/scripts
+COPY --chown=node:node scripts/import-demo-marketplace-postgres.cjs ./scripts/import-demo-marketplace-postgres.cjs
 
 USER node
 

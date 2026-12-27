@@ -362,6 +362,9 @@ function createCombinedCatalogueRepository(options = {}) {
   const m14ProductsRaw = JSON.parse(require("node:fs").readFileSync(path.join(__dirname, "catalogue", "m14-products.json"), "utf8"));
   const m14ManifestRaw = JSON.parse(require("node:fs").readFileSync(path.join(__dirname, "catalogue", "m14-image-manifest.json"), "utf8"));
 
+  const m13ImagesDir = path.join(__dirname, "catalogue", "m13", "images");
+  const m14ImagesDir = path.join(__dirname, "catalogue", "m14", "images");
+
   const m13Products = m13ProductsRaw.map((product) => ({
     catalogue_id: `m13-${product.productKey}`,
     slug: `m13-${product.productKey}`,
@@ -369,19 +372,20 @@ function createCombinedCatalogueRepository(options = {}) {
     category: product.categoryName,
     subcategory: product.categoryName,
     description: product.description,
-    varieties: [],
-    quality_grading: "",
-    storage_handling: "",
-    uses: "",
+    varieties: Array.isArray(product.varieties) ? product.varieties : [],
+    quality_grading: product.quality_grading || "",
+    storage_handling: product.storage_handling || "",
+    uses: product.uses || "",
     keywords: Array.isArray(product.imageSearchTerms) ? product.imageSearchTerms : [],
     unit: product.unit,
     attributes: product.attributes || {},
     image_search_terms: Array.isArray(product.imageSearchTerms) ? product.imageSearchTerms.join(", ") : "",
     preferred_visual_description: product.preferredVisualDescription || "",
   }));
-  const m14Products = m14ProductsRaw.map((product) => product);
+  const m14Products = m14ProductsRaw.map((product) => ({ ...product }));
   const products = [...m13Products, ...m14Products];
 
+  // Prefix M13 image filenames so their storage keys cannot collide with M14.
   const m13Items = (m13ManifestRaw.items || []).map((item) => ({
     ...item,
     productKey: `m13-${item.productKey}`,
@@ -390,12 +394,45 @@ function createCombinedCatalogueRepository(options = {}) {
   const m14Items = m14ManifestRaw.items || [];
   const items = [...m13Items, ...m14Items];
 
-  return createCatalogueRepository({
+  // Map each image storage key to its owning directory and verified manifest item.
+  const imageFileMap = new Map();
+  for (const item of m13ManifestRaw.items || []) {
+    imageFileMap.set(`m13-${item.localFileName}`, { dir: m13ImagesDir, file: item.localFileName, item: { ...item, localFileName: `m13-${item.localFileName}` } });
+  }
+  for (const item of m14ManifestRaw.items || []) {
+    imageFileMap.set(item.localFileName, { dir: m14ImagesDir, file: item.localFileName, item });
+  }
+
+  const repo = createCatalogueRepository({
     products,
     items,
-    imagesDir: path.join(__dirname, "catalogue", "m14", "images"),
+    imagesDir: m14ImagesDir,
     ...options,
   });
+
+  // Override image loading so M13 and M14 assets are read from their own directories.
+  const originalGetImage = repo.getImage;
+  repo.getImage = async function getImage(key) {
+    const entry = imageFileMap.get(String(key || ""));
+    if (!entry) return null;
+    const item = entry.item;
+    if (!item || item.downloadStatus !== "downloaded-and-verified") return null;
+    const resolvedDir = path.resolve(entry.dir);
+    const resolved = path.resolve(resolvedDir, entry.file);
+    if (path.dirname(resolved) !== resolvedDir) return null;
+    try {
+      const buffer = await fsp.readFile(resolved);
+      if (crypto.createHash("sha256").update(buffer).digest("hex") !== item.sha256) return null;
+      return { buffer, mimeType: "image/webp", fileName: String(key) };
+    } catch (error) {
+      if (error.code === "ENOENT") return null;
+      throw error;
+    }
+  };
+  // Keep original available for tests that may call it.
+  repo.getOriginalImage = originalGetImage;
+  repo.imageFileMap = imageFileMap;
+  return repo;
 }
 
 module.exports = {

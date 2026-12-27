@@ -32,15 +32,19 @@ const FARMERS = [
 ];
 
 function parseArgs(argv) {
-  const args = { dryRun: false, apply: false, verify: false };
+  const args = { dryRun: false, apply: false, verify: false, confirmProductionImport: false };
   for (const arg of argv) {
     if (arg === '--dry-run') args.dryRun = true;
     else if (arg === '--apply') args.apply = true;
     else if (arg === '--verify') args.verify = true;
+    else if (arg === '--confirm-production-import') args.confirmProductionImport = true;
     else throw new Error(`Unsupported argument: ${arg}`);
   }
   if ((args.dryRun ? 1 : 0) + (args.apply ? 1 : 0) + (args.verify ? 1 : 0) !== 1) {
     throw new Error('Use exactly one of --dry-run, --apply, or --verify.');
+  }
+  if (args.apply && !args.confirmProductionImport) {
+    throw new Error('Production import requires --confirm-production-import in addition to --apply.');
   }
   return args;
 }
@@ -64,13 +68,11 @@ function buildEntries() {
 
   const entries = [];
   for (const product of m13Products) {
-    const item = m13BySlug.get(product.productKey);
-    if (!item) throw new Error('Missing M13 manifest entry: ' + product.productKey);
+    const item = m13BySlug.get(product.productKey) || null;
     entries.push({ source: 'm13', product: { ...product, slug: `m13-${product.productKey}`, categoryName: product.categoryName, priceMajor: product.price, attributes: product.attributes || {} }, image: item, imageDir: M13_IMAGES });
   }
   for (const product of m14Products) {
-    const item = m14BySlug.get(product.slug);
-    if (!item) throw new Error('Missing M14 manifest entry: ' + product.slug);
+    const item = m14BySlug.get(product.slug) || null;
     entries.push({ source: 'm14', product: {
       ...product,
       slug: product.slug,
@@ -93,11 +95,13 @@ function buildEntries() {
 
   for (const entry of entries) {
     const item = entry.image;
-    const file = path.join(entry.imageDir, item.localFileName);
-    if (!fs.existsSync(file)) throw new Error(`Missing image file: ${file}`);
-    if (sha256File(file) !== item.sha256) throw new Error(`Image hash mismatch: ${entry.product.productKey}`);
-    if (!item.attributionText || !item.licenseUrl || !item.sourceUrl || !item.creator) {
-      throw new Error(`Incomplete attribution: ${entry.product.productKey}`);
+    if (item) {
+      const file = path.join(entry.imageDir, item.localFileName);
+      if (!fs.existsSync(file)) throw new Error(`Missing image file: ${file}`);
+      if (sha256File(file) !== item.sha256) throw new Error(`Image hash mismatch: ${entry.product.productKey || entry.product.slug}`);
+      if (!item.attributionText || !item.licenseUrl || !item.sourceUrl || !item.creator) {
+        throw new Error(`Incomplete attribution: ${entry.product.productKey || entry.product.slug}`);
+      }
     }
     if (!Number.isFinite(entry.product.priceMajor) || entry.product.priceMajor <= 0) throw new Error('Invalid price: ' + entry.product.slug);
   }
@@ -109,10 +113,38 @@ function offerPriceMinor(basePriceMinor, farmerIndex, productIndex) {
   return Math.max(100, Math.round(basePriceMinor * factor / 100) * 100 + 100);
 }
 
+function describeDatabase(db) {
+  if (!db || db.client !== 'postgres') return String(db && db.client);
+  const cfg = db.config;
+  let host = '(unknown)';
+  let port = '';
+  let database = '(unknown)';
+  try {
+    const url = new URL(cfg.postgres.connectionString);
+    host = url.hostname || host;
+    port = url.port ? ':' + url.port : '';
+    database = (url.pathname || '').replace(/^\//, '') || database;
+  } catch {
+    // Keep the non-secret identity generic if the URL cannot be parsed.
+  }
+  const ssl = cfg.postgres.ssl === false ? 'disabled' : 'enabled';
+  return `postgres://${host}${port}/${database} (ssl ${ssl})`;
+}
+
 async function main() {
   const args = parseArgs(process.argv.slice(2));
   const entries = buildEntries();
+  const envName = String(process.env.DEPLOYMENT_ENV || process.env.NODE_ENV || '').toLowerCase();
+  const allowedEnvs = new Set(['production', 'staging', 'test', 'development']);
+  if (!allowedEnvs.has(envName)) {
+    throw new Error(`Refusing to run: unexpected environment "${envName || '(unset)'}".`);
+  }
   const db = createSharedDatabase({ env: process.env });
+  if (db.client !== 'postgres') {
+    await db.close().catch(() => {});
+    throw new Error('Refusing to run against a non-PostgreSQL database.');
+  }
+  console.log('Target database:', describeDatabase(db));
   const passwordHash = await PS.hashPassword('DemoFarmerStore!2026');
 
   if (args.dryRun) {
@@ -162,33 +194,41 @@ async function main() {
   }
 
   await db.transaction(async (tx) => {
+    // Recheck current counts immediately before writing.
+    const preflightCanonical = await tx.queryOne('SELECT COUNT(*)::int AS c FROM products WHERE catalogue_seed_key IS NOT NULL');
+    const preflightOffers = await tx.queryOne('SELECT COUNT(*)::int AS c FROM products WHERE offer_seed_key IS NOT NULL');
+    console.log(JSON.stringify({ mode: 'apply-preflight', existingCanonicalProducts: preflightCanonical.c, existingDemoOffers: preflightOffers.c }));
     // Create demo farmers.
     const farmerIds = [];
     for (let index = 0; index < FARMERS.length; index += 1) {
       const farmer = FARMERS[index];
       const email = `farmer${index + 1}@demo.farmer-store.test`;
-      let user = await tx.queryOne('SELECT id FROM users WHERE email=$1', [email]);
+      const user = await tx.queryOne('SELECT id,is_demo,role,status FROM users WHERE email=$1', [email]);
+      let userId;
       if (!user) {
         const result = await tx.run(`
           INSERT INTO users (name,email,password,password_hash,role,status,is_demo,created_at)
           VALUES ($1,$2,$3,$4,'farmer','active',TRUE,CURRENT_TIMESTAMP)
           RETURNING id
         `, [farmer.name, email, '', passwordHash]);
-        user = { id: result.lastId };
+        userId = result.lastId;
       } else {
-        await tx.run('UPDATE users SET is_demo=TRUE, role=$2, status=$3 WHERE id=$1', [user.id, 'farmer', 'active']);
+        const verified = user.is_demo === true && user.role === 'farmer' && user.status === 'active';
+        if (!verified) {
+          throw new Error(`Conflicting demo email: ${email} exists but is not a verified importer-owned demo account.`);
+        }
+        // Never change role, password, or status for an existing account.
+        userId = user.id;
       }
-      farmerIds.push(user.id);
+      farmerIds.push(userId);
 
-      let application = await tx.queryOne('SELECT id FROM farmer_applications WHERE user_id=$1', [user.id]);
+      const application = await tx.queryOne('SELECT id FROM farmer_applications WHERE user_id=$1', [userId]);
       if (!application) {
         await tx.run(`
           INSERT INTO farmer_applications
           (user_id,revision,farm_name,full_name,contact_email,status,submitted_at,updated_at,reviewed_at)
           VALUES ($1,1,$2,$3,$4,'approved',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)
-        `, [user.id, farmer.farm, farmer.name, email]);
-      } else {
-        await tx.run("UPDATE farmer_applications SET status='approved', reviewed_at=CURRENT_TIMESTAMP WHERE id=$1", [application.id]);
+        `, [userId, farmer.farm, farmer.name, email]);
       }
     }
 
@@ -222,8 +262,8 @@ async function main() {
         canonical = { id: result.lastId, primary_image_id: null };
       }
 
-      // Attach image if missing.
-      if (!canonical.primary_image_id) {
+      // Attach image if missing and a verified manifest image exists.
+      if (entry.image && !canonical.primary_image_id) {
         const imageResult = await tx.run(`
           INSERT INTO product_images
           (product_id,storage_key,original_name,mime_type,file_size,source_type,rights_status,
