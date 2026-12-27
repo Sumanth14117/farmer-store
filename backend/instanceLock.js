@@ -12,7 +12,27 @@ function addMs(date, ms) { return new Date(date.getTime() + ms).toISOString(); }
 function createOwnerId() { return crypto.randomUUID(); }
 
 async function ensureTable(db) {
-      await run(db, `CREATE TABLE IF NOT EXISTS application_instance_leases (
+  if (db && db.client === "postgres") {
+    // PostgreSQL migrations pre-create application_instance_leases. The runtime
+    // role intentionally has no CREATE privilege on schema public, so startup must
+    // verify the table with a read-only query and never issue DDL.
+    try {
+      await get(db, "SELECT 1 FROM application_instance_leases LIMIT 0");
+    } catch (error) {
+      const missingTable = error?.code === "42P01";
+      if (missingTable) {
+        const missing = new Error(
+          "application_instance_leases table is missing. Apply the PostgreSQL migrations before starting the server; the runtime role must not create tables."
+        );
+        missing.code = "INSTANCE_LOCK_TABLE_MISSING";
+        missing.cause = error;
+        throw missing;
+      }
+      throw error;
+    }
+    return;
+  }
+  await run(db, `CREATE TABLE IF NOT EXISTS application_instance_leases (
     lease_key TEXT PRIMARY KEY,
     owner_id TEXT NOT NULL,
     pid INTEGER NOT NULL,
