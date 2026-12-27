@@ -33,7 +33,7 @@ function ShoppingProductImage({ product }) {
   />;
 }
 
-function ShoppingOfferRow({ offer, offerKey, onAdd }) {
+function ShoppingOfferRow({ offer, offerKey, onAdd, onAdded }) {
   const [addState, setAddState] = useState("idle");
   const [addError, setAddError] = useState("");
   const addingRef = useRef(false);
@@ -68,6 +68,7 @@ function ShoppingOfferRow({ offer, offerKey, onAdd }) {
         return;
       }
       setAddState("added");
+      if (typeof onAdded === "function") onAdded(offer?.name || "Item");
       addedTimerRef.current = window.setTimeout(() => {
         if (mountedRef.current) setAddState("idle");
       }, 1400);
@@ -92,6 +93,7 @@ function ShoppingOfferRow({ offer, offerKey, onAdd }) {
   return <div className={`shopping-offer${available ? "" : " is-unavailable"}`} data-offer-id={offerKey} data-product-id={offer.product_id} data-price={price}>
     <div className="shopping-offer-details">
       <p className="shopping-offer-price">{"\u20b9"}{price.toFixed(2)} <small>/ {unit}</small></p>
+      {(offer.farmer_is_demo || offer.demo || offer.is_demo) && <span className="demo-offer-label">Demo offer · indicative price</span>}
       <p className={`shopping-offer-stock${available && stock <= 5 ? " is-low" : ""}`}>{stockText}</p>
       <p className="shopping-offer-farmer">
         <span>Sold by </span>
@@ -132,6 +134,7 @@ export default function ShoppingHome({ cart, setCart }) {
   const [loadingMore, setLoadingMore] = useState(false);
   const [loadMoreError, setLoadMoreError] = useState("");
   const [error, setError] = useState("");
+  const [toast, setToast] = useState("");
   const [unmatchedOffers, setUnmatchedOffers] = useState([]);
   const [unmatchedTotal, setUnmatchedTotal] = useState(0);
   const [unmatchedHasMore, setUnmatchedHasMore] = useState(false);
@@ -455,6 +458,7 @@ export default function ShoppingHome({ cart, setCart }) {
                   offer={{ ...offer, name: offer.name || product.name }}
                   offerKey={offer.offer_id ?? `${offer.product_id}-${index}`}
                   onAdd={addToCart}
+                  onAdded={(name) => { setToast(`${name} added to cart`); window.setTimeout(() => setToast(""), 2200); }}
                 />)}
               </div>
               : <div className="shopping-unavailable">
@@ -517,6 +521,7 @@ export default function ShoppingHome({ cart, setCart }) {
           {unmatchedLoadingMore ? "Loading more farmer listings…" : `Load more farmer listings (${Math.max(0, unmatchedTotal - unmatchedOffers.length)} remaining)`}
         </button>}
       </div>}
-    </section>
+    {toast && <div className="shopping-toast" role="status" aria-live="polite">{toast}</div>}
+  </section>
   </section>;
 }

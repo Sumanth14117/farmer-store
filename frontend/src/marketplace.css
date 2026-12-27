@@ -1962,7 +1962,7 @@ label.checkbox-row {
 }
 .add-to-cart-button.is-added {
   border-color: color-mix(in srgb, #3b8a4f 55%, transparent);
-  background: linear-gradient(180deg, #2e7c46 0%, #1f6136 100%);
+  background: #236a3d;
   color: #ffffff;
   box-shadow: 0 10px 22px -12px rgba(31, 97, 54, .75), inset 0 1px 0 rgba(255, 255, 255, .22);
   animation: add-to-cart-pop .32s cubic-bezier(.2, .8, .3, 1.15);
@@ -3361,4 +3361,47 @@ label.checkbox-row {
   .shopping-card-image { transition: none; }
   .shopping-card:hover { transform: none; }
   .shopping-card:hover .shopping-card-image { transform: none; }
+}
+
+.shopping-toast {
+  position: fixed;
+  left: 50%;
+  bottom: 24px;
+  transform: translateX(-50%);
+  z-index: 50;
+  padding: 10px 16px;
+  border-radius: 12px;
+  background: #174b2b;
+  color: #ffffff;
+  font-size: .88rem;
+  font-weight: 650;
+  box-shadow: 0 12px 28px -12px rgba(6, 24, 14, .55);
+  animation: shopping-toast-in .2s ease;
+}
+@keyframes shopping-toast-in {
+  from { opacity: 0; transform: translate(-50%, 12px); }
+  to { opacity: 1; transform: translate(-50%, 0); }
+}
+
+.demo-offer-label {
+  display: inline-block;
+  margin-top: 4px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: color-mix(in srgb, #1f5f38 12%, transparent);
+  color: #1f5f38;
+  font-size: .72rem;
+  font-weight: 700;
+  letter-spacing: .02em;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .add-to-cart-button,
+  .add-to-cart-button.is-added,
+  .add-to-cart-spinner {
+    animation: none !important;
+    transition: none !important;
+    transform: none !important;
+  }
+  .shopping-toast { animation: none !important; }
 }

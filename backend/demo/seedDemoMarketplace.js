@@ -9,6 +9,7 @@ const fs = require("node:fs/promises");
 require("dotenv").config({ path: path.join(__dirname, "..", ".env") });
 const PS = require("../passwordService");
 const { normalizeProductSearchText } = require("../productSearch");
+const { getDemoPriceMinor } = require("./demoPricing");
 const { encryptDeliveryPayload, decryptDeliveryPayload } = require("../deliveryLocationCrypto");
 
 const DEMO_EMAIL_DOMAIN = "demo.farmer-store.test";
@@ -102,13 +103,25 @@ async function seedDemoMarketplace({ database, uploads, apply = false, env = pro
     return all(db, `SELECT p.id,p.name,p.description,p.price_minor,p.unit,p.category_id,p.attributes_json,p.catalogue_seed_key,
       p.primary_image_id,im.storage_key,im.original_name,im.mime_type,im.file_size,im.source_type,im.rights_status
       FROM products p LEFT JOIN product_images im ON im.id=p.primary_image_id AND im.product_id=p.id
-      WHERE p.owner_user_id IS NULL AND p.catalogue_seed_key IS NOT NULL ORDER BY p.id`);
+      WHERE p.owner_user_id IS NULL AND p.catalogue_seed_key IS NOT NULL
+        AND p.available=1 AND p.approval_status='approved' ORDER BY p.id`);
   })();
   if (canonical.length !== 80) {
     await db.closeAsync();
     throw new Error(`Expected exactly 80 imported canonical catalogue products, found ${canonical.length}. Import the catalogue first.`);
   }
-  const assignments = offerAssignments(canonical);
+  const m14Anchors = await (async () => {
+    return all(db, `SELECT p.id,p.name,p.description,p.price_minor,p.unit,p.category_id,p.attributes_json,p.catalogue_seed_key,
+      p.primary_image_id,im.storage_key,im.original_name,im.mime_type,im.file_size,im.source_type,im.rights_status
+      FROM products p LEFT JOIN product_images im ON im.id=p.primary_image_id AND im.product_id=p.id
+      WHERE p.owner_user_id IS NULL AND p.catalogue_seed_key LIKE 'm14:%' AND p.archived_at IS NULL
+        AND p.available=0 AND p.approval_status='pending' AND p.quantity=0 ORDER BY p.id`);
+  })();
+  const m14Assignments = m14Anchors.map((product, index) => ({
+    product,
+    farmerIndex: index % FARMERS.length,
+  }));
+  const assignments = [...offerAssignments(canonical), ...m14Assignments];
   if (!apply) {
     await db.closeAsync();
     return { applied: false, farmers: FARMERS.length, offers: assignments.length, database, uploads };
@@ -223,7 +236,10 @@ async function seedDemoMarketplace({ database, uploads, apply = false, env = pro
         const email = `farmer${farmerIndex + 1}@${DEMO_EMAIL_DOMAIN}`;
         const user = await get(db, "SELECT id FROM users WHERE email=? COLLATE NOCASE", [email]);
         const seedKey = `${OFFER_PREFIX}${farmerIndex + 1}:${product.catalogue_seed_key}`;
-        const priceMinor = offerPriceMinor(Number(product.price_minor), farmerIndex, index);
+        const basePriceMinor = String(product.catalogue_seed_key || '').startsWith('m14:')
+          ? getDemoPriceMinor({ catalogueSeedKey: product.catalogue_seed_key, unit: product.unit })
+          : Number(product.price_minor);
+        const priceMinor = offerPriceMinor(basePriceMinor, farmerIndex, index);
         const quantity = 8 + (index * 7 + farmerIndex * 3) % 73;
         let offer = await get(db, "SELECT id,primary_image_id FROM products WHERE offer_seed_key=?", [seedKey]);
         if (!offer) {
