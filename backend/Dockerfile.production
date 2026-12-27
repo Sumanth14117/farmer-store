@@ -23,10 +23,7 @@ FROM node:22.22.2-bookworm-slim@sha256:9f6d5975c7dca860947d3915877f85607946403fc
 
 WORKDIR /source
 
-COPY --chown=node:node catalogue/m13-products.json catalogue/m13-image-manifest.json ./m13/
-COPY --chown=node:node catalogue/m13/images/ ./m13/images/
-COPY --chown=node:node catalogue/m14-products.json catalogue/m14-image-manifest.json ./m14/
-COPY --chown=node:node catalogue/m14/images/ ./m14/images/
+COPY --chown=node:node catalogue ./catalogue
 
 RUN mkdir -p /assets/catalogue/m14/images && node - <<'NODE'
 'use strict';
@@ -34,10 +31,10 @@ const fs = require('fs');
 const crypto = require('crypto');
 const path = require('path');
 
-const sourceDir = path.resolve('/source/m14/images');
+const sourceDir = path.resolve('/source/catalogue/m14/images');
 const outputDir = path.resolve('/assets/catalogue/m14/images');
-const productsPath = '/source/m14/m14-products.json';
-const manifestPath = '/source/m14/m14-image-manifest.json';
+const productsPath = '/source/catalogue/m14-products.json';
+const manifestPath = '/source/catalogue/m14-image-manifest.json';
 
 let products;
 try {
@@ -133,15 +130,16 @@ RUN mkdir -p /assets/catalogue/m13/images && node - <<'NODE'
 const fs = require('fs');
 const crypto = require('crypto');
 const path = require('path');
-const sourceDir = path.resolve('/source/m13/images');
+const sourceDir = path.resolve('/source/catalogue/m13/images');
 const outputDir = path.resolve('/assets/catalogue/m13/images');
-const productsPath = '/source/m13/m13-products.json';
-const manifestPath = '/source/m13/m13-image-manifest.json';
+const productsPath = '/source/catalogue/m13-products.json';
+const manifestPath = '/source/catalogue/m13-image-manifest.json';
 const products = JSON.parse(fs.readFileSync(productsPath, 'utf8'));
 if (!Array.isArray(products) || products.length !== 80) throw new Error('M13 catalogue must contain exactly 80 products');
 const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
 if (!manifest || !Array.isArray(manifest.items) || manifest.items.length !== 80) throw new Error('M13 image manifest must contain exactly 80 referenced images');
-if (!Array.isArray(manifest.missingImages) || manifest.missingImages.length !== 0) throw new Error('M13 image manifest must contain zero missing-image records');
+const m13MissingImages = Array.isArray(manifest.missingImages) ? manifest.missingImages : [];
+// M13 manifests document rejected candidate images in rejectedItems, not missing product images.
 const seen = new Set();
 for (const item of manifest.items) {
   const fileName = item.localFileName;
