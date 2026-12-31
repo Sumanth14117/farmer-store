@@ -45,16 +45,37 @@ export default function Cart({ cart, setCart, notice = "", user = null, unverifi
   const [removingKeys, setRemovingKeys] = useState(() => new Set());
   const [stockBusyKeys, setStockBusyKeys] = useState(() => new Set());
   const [stockErrors, setStockErrors] = useState({});
+  const [stockChecks, setStockChecks] = useState([]);
   const stockBusyRef = useRef(new Set());
   const removalTimersRef = useRef(new Map());
   const setCartRef = useRef(setCart);
-  const cartRef = useRef(cart);
   const { itemCount, subtotal, total } = cartTotals(cart);
 
   useEffect(() => {
     setCartRef.current = setCart;
-    cartRef.current = cart;
-  }, [setCart, cart]);
+  }, [setCart]);
+
+  useEffect(() => {
+    if (!stockChecks.length) return;
+    const [check, ...rest] = stockChecks;
+    setStockChecks(rest);
+    const { key, productId, freshMax, freshPrice, name, unit } = check;
+    const liveLines = cart.filter((entry) => Number(entry.productId ?? entry.id) === productId);
+    const liveQty = liveLines.reduce((sum, entry) => sum + cartQuantity(entry.qty), 0);
+    setStockErrors((currentErrors) => {
+      const currentMessage = currentErrors[key] || "";
+      if (liveQty < freshMax) {
+        return currentMessage ? { ...currentErrors, [key]: "" } : currentErrors;
+      }
+      const message = `Only ${freshMax} ${unit} of ${name} available. Your cart already has ${liveQty}.`;
+      return currentMessage === message ? currentErrors : { ...currentErrors, [key]: message };
+    });
+    setCart((current) => {
+      const currentLines = current.filter((entry) => Number(entry.productId ?? entry.id) === productId);
+      const currentQty = currentLines.reduce((sum, entry) => sum + cartQuantity(entry.qty), 0);
+      return mergeCartProductLines(current, productId, Math.min(freshMax, currentQty + 1), { price: freshPrice, quantity: freshMax });
+    });
+  }, [stockChecks, cart, setCart]);
 
   // If the page unmounts mid-removal, commit pending removals instead of leaving
   // items that the user already confirmed as removed in the saved cart.
@@ -106,23 +127,7 @@ export default function Cart({ cart, setCart, notice = "", user = null, unverifi
       const name = fresh.name || item.name || "this item";
       const unit = fresh.unit || item.unit || "unit";
       if (freshMax <= 0) throw invalid(`${name} is out of stock.`);
-      const matchingLines = cartRef.current.filter((entry) => Number(entry.productId ?? entry.id) === productId);
-      const currentQty = matchingLines.length
-        ? matchingLines.reduce((sum, entry) => sum + cartQuantity(entry.qty), 0)
-        : Math.max(1, cartQuantity(item.qty) || 1);
-      if (currentQty >= freshMax) {
-        setCart((current) => mergeCartProductLines(current, productId, freshMax, { price: freshPrice, quantity: freshMax }));
-        setStockErrors((current) => ({
-          ...current,
-          [key]: `Only ${freshMax} ${unit} of ${name} available. Your cart already has ${currentQty}.`,
-        }));
-        return;
-      }
-      setCart((current) => {
-        const liveLines = current.filter((entry) => Number(entry.productId ?? entry.id) === productId);
-        const liveQty = liveLines.reduce((sum, entry) => sum + cartQuantity(entry.qty), 0);
-        return mergeCartProductLines(current, productId, Math.min(freshMax, liveQty + 1), { price: freshPrice, quantity: freshMax });
-      });
+      setStockChecks((current) => [...current, { key, productId, freshMax, freshPrice, name, unit }]);
     } catch (error) {
       setStockErrors((current) => ({
         ...current,

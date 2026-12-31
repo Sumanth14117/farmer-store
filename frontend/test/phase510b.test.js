@@ -118,6 +118,7 @@ async function renderCart(initialCart) {
     setCart: async (updater) => {
       await act(async () => { updateCartExternally(updater); });
     },
+    setCartDirect: (updater) => { updateCartExternally(updater); },
     async cleanup() {
       await act(async () => root.unmount());
       container.remove();
@@ -310,6 +311,94 @@ test("a stale stock response cannot overwrite a newer cart update", async () => 
     assert.equal(view.cart()[0].qty, 5, "the functional update increments the latest quantity, not the stale render");
     assert.equal(view.cart()[0].price, 3, "the fresh authoritative price is applied");
     assert.match(view.container.querySelector(".cart-row-controls strong").textContent, /₹15\.00/);
+  } finally {
+    globalThis.fetch = originalFetch;
+    productPrice = 2;
+    await view.cleanup();
+  }
+});
+
+test("a stale stock response does not overwrite a newer decrease at the stock cap", async () => {
+  productStock = 4;
+  productPrice = 2;
+  const originalFetch = globalThis.fetch;
+  let resolveFresh;
+  globalThis.fetch = async () => new Promise((resolve) => { resolveFresh = resolve; });
+  const view = await renderCart([{ productId: 9, name: "Milk", price: 2, unit: "litre", qty: 4, quantity: 5 }]);
+  try {
+    await clickAndSettle(control(view.container, "Increase quantity for Milk"));
+    await act(async () => {
+      resolveFresh({
+        ok: true,
+        status: 200,
+        json: async () => {
+          view.setCartDirect((current) => current.map((entry) => ({ ...entry, qty: 2 })));
+          return {
+            product: {
+              id: 9,
+              name: "Milk",
+              price: 3,
+              unit: "litre",
+              quantity: 4,
+              available: true,
+              approved: true,
+              is_demo: 0,
+              farmer_name: "Test Farm",
+              farmer_public_id: "test-farm",
+            },
+          };
+        },
+      });
+      await new Promise((resolve) => setTimeout(resolve, 15));
+    });
+    assert.equal(view.cart()[0].qty, 3, "the increase applies to the latest quantity instead of overwriting it with freshMax");
+    assert.equal(view.cart()[0].price, 3, "the fresh authoritative price is applied");
+    assert.equal(view.container.querySelector(".quantity-control-wrap [role=\"alert\"]"), null, "no false cap warning is shown when the latest quantity is below stock");
+  } finally {
+    globalThis.fetch = originalFetch;
+    productStock = 3;
+    productPrice = 2;
+    await view.cleanup();
+  }
+});
+
+test("a stale stock response warns with the latest quantity at the stock cap", async () => {
+  productPrice = 2;
+  const originalFetch = globalThis.fetch;
+  let resolveFresh;
+  globalThis.fetch = async () => new Promise((resolve) => { resolveFresh = resolve; });
+  const view = await renderCart([{ productId: 9, name: "Milk", price: 2, unit: "litre", qty: 6, quantity: 10 }]);
+  try {
+    await clickAndSettle(control(view.container, "Increase quantity for Milk"));
+    await act(async () => {
+      resolveFresh({
+        ok: true,
+        status: 200,
+        json: async () => {
+          view.setCartDirect((current) => current.map((entry) => ({ ...entry, qty: Math.min(entry.quantity, 5) })));
+          return {
+            product: {
+              id: 9,
+              name: "Milk",
+              price: 3,
+              unit: "litre",
+              quantity: 4,
+              available: true,
+              approved: true,
+              is_demo: 0,
+              farmer_name: "Test Farm",
+              farmer_public_id: "test-farm",
+            },
+          };
+        },
+      });
+      await new Promise((resolve) => setTimeout(resolve, 15));
+    });
+    assert.equal(view.cart()[0].qty, 4, "the fresh stock cap is still applied");
+    assert.equal(view.cart()[0].price, 3, "the fresh authoritative price is applied");
+    const alert = view.container.querySelector(".quantity-control-wrap [role=\"alert\"]");
+    assert.ok(alert, "a stock warning is shown when the latest quantity is above the cap");
+    assert.match(alert.textContent, /Only 4 litre of Milk available\. Your cart already has 5\./);
   } finally {
     globalThis.fetch = originalFetch;
     productPrice = 2;
