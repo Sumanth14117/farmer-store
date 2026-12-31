@@ -11,6 +11,7 @@ import { ratingLabel, stockLabel, unitPriceLabel } from "./comparisonModel";
 import { AuthContext } from "./authContext";
 import { useWishlist } from "./useWishlist";
 import { addCartLine, addCartQuantity, captureAddSource, flyToCart, validateOfferForCart } from "./cartFeedback";
+import { cartCount as countCartItems } from "./offlineModel.js";
 import ProductCard from "./components/ProductCard";
 
 export default function ProductDetail({ cart, setCart }) {
@@ -149,7 +150,7 @@ export default function ProductDetail({ cart, setCart }) {
   function openWishlistSignIn() {
     navigate(`/login?returnTo=${encodeURIComponent(location.pathname + location.search)}`);
   }
-  const cartCount = cart.reduce((n, item) => n + (Number(item.qty) || 0), 0);
+  const cartCount = countCartItems(cart);
 
   return <section className="content-page pdp-page">
     <Link to="/store">← Back to marketplace</Link>

@@ -4,6 +4,7 @@ import { useAuth } from "./useAuth";
 import ThemeSelector from "./ThemeSelector";
 import AppearanceOptions from "./AppearanceOptions";
 import UiIcon from "./components/UiIcon.jsx";
+import { cartCount as countCartItems, cartPrice, cartQuantity, cartTotals } from "./offlineModel.js";
 import { adminNavigationLinks, isAdminNavigationVisible } from "./adminNavigation.js";
 import { forgetReturnTo } from "./returnTo";
 import {
@@ -36,8 +37,8 @@ export default function Navbar({ cart }) {
     logout,
     unverified
   } = useAuth();
-  const cartCount = cart.reduce((sum, item) => sum + (Number(item.qty) || 0), 0);
-  const cartSubtotal = cart.reduce((sum, item) => sum + Number(item.price || 0) * Number(item.qty || 0), 0);
+  const cartCount = countCartItems(cart);
+  const { subtotal: cartSubtotal } = cartTotals(cart);
   const [menuState, menuDispatch] = useReducer(navigationMenuReducer, initialNavigationMenu);
   const closeMenu = useCallback((restoreFocus = false) => {
     menuDispatch({ type: "close" });
@@ -289,7 +290,7 @@ export default function Navbar({ cart }) {
                         {cart.slice(0, 5).map((item, idx) => (
                           <li key={`${item.productId ?? item.id ?? item.name}-${idx}`}>
                             <span className="nav-cart-popover-name">{item.name}</span>
-                            <span className="nav-cart-popover-meta">{Number(item.qty) || 0} × ₹{Number(item.price || 0).toFixed(2)}</span>
+                            <span className="nav-cart-popover-meta">{cartQuantity(item.qty)} × ₹{cartPrice(item.price).toFixed(2)}</span>
                           </li>
                         ))}
                       </ul>

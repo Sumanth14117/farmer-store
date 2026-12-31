@@ -4,6 +4,7 @@ import { API_BASE, getShoppingHome, getUnmatchedOffers } from "./api.js";
 import { useAuth } from "./useAuth";
 import { addCartLine, captureAddSource, flyToCart, validOfferPrice, validateOfferForCart } from "./cartFeedback";
 import { FALLBACK_IMAGE, catalogueImageUrl } from "./imageUrlModel.js";
+import { cartCount as countCartItems } from "./offlineModel.js";
 import UiIcon from "./components/UiIcon.jsx";
 
 const PAGE_SIZE = 24;
@@ -249,7 +250,7 @@ export default function ShoppingHome({ cart, setCart }) {
     [products],
   );
   const hasFilters = Boolean(query.trim() || category);
-  const cartCount = (Array.isArray(cart) ? cart : []).reduce((sum, item) => sum + (Number(item.qty) || 0), 0);
+  const cartCount = countCartItems(cart);
 
   function clearFilters() {
     setQuery("");

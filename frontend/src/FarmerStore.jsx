@@ -7,6 +7,7 @@ import { MarketplaceHighlights } from "./MarketplaceExperience";
 import CustomerHome from "./CustomerHome";
 import SearchAutocomplete from "./SearchAutocomplete";
 import { addCartLine, captureAddSource, flyToCart, validateOfferForCart } from "./cartFeedback";
+import { cartCount as countCartItems } from "./offlineModel.js";
 import {
   MARKETPLACE_PAGE_SIZE,
   activeMarketplaceFilterCount,
@@ -55,7 +56,7 @@ export default function FarmerStore({ cart, setCart }) {
   const resultEnd = Math.min((page - 1) * limit + currentProducts.length, total);
   const showingLoading = loading || (!error && !activeResult);
   const noticeText = parsed.notice || (noticeState?.signature === parsed.signature ? noticeState.message : "");
-  const cartCount = cart.reduce((count, item) => count + (Number(item.qty) || 0), 0);
+  const cartCount = countCartItems(cart);
 
   useEffect(() => {
     let active = true;

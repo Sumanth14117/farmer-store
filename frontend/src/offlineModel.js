@@ -28,7 +28,8 @@ export function normalizeCart(value) {
 }
 
 export function cartCount(cart) {
-  return cart.reduce((sum, item) => sum + (Number(item.qty) || 0), 0);
+  const items = Array.isArray(cart) ? cart : [];
+  return items.reduce((sum, item) => sum + cartQuantity(item?.qty), 0);
 }
 
 // Cart totals ignore invalid money and quantity values so a corrupted saved row

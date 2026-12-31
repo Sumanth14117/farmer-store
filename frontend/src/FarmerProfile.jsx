@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import { getFarmerProducts, getFarmerProfile } from "./api";
 import { addCartLine, captureAddSource, flyToCart, validateOfferForCart } from "./cartFeedback";
+import { cartCount as countCartItems } from "./offlineModel.js";
 import FarmerProductCard from "./components/FarmerProductCard";
 import {
   LISTING_AVAILABILITY, LISTING_SORTS, emptyListingMessage, farmSizeLabel, farmingTypeLabel, listingCountLabel,
@@ -114,7 +115,7 @@ export default function FarmerProfile({ cart = [], setCart, user = null }) {
   const state = profileViewState(profile);
   const farmer = profile.farmer;
   const totalPages = Math.max(1, Math.ceil(listings.total / PAGE_SIZE));
-  const cartCount = cart.reduce((count, item) => count + (Number(item.qty) || 0), 0);
+  const cartCount = countCartItems(cart);
   const canAddToCart = Boolean(user && setCart);
 
   if (state === "not-found") return <section className="store-page farmer-profile">
