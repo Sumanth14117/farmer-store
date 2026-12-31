@@ -56,6 +56,9 @@ export default function Cart({ cart, setCart, notice = "", user = null, unverifi
   const [stockChecks, setStockChecks] = useState([]);
   const stockBusyRef = useRef(new Set());
   const removalTimersRef = useRef(new Map());
+  const pendingFocusRef = useRef(new Map());
+  const cartPageRef = useRef(null);
+  const cartHeadingRef = useRef(null);
   const setCartRef = useRef(setCart);
   const { itemCount, subtotal, total } = cartTotals(cart);
 
@@ -103,6 +106,31 @@ export default function Cart({ cart, setCart, notice = "", user = null, unverifi
       return changed ? next : currentErrors;
     });
   }, [cart]);
+
+  useEffect(() => {
+    const pending = pendingFocusRef.current;
+    if (!pending.size) return;
+    const completedTargets = [];
+    for (const [key, target] of [...pending]) {
+      if (cart.some((item) => rowKey(item) === key)) continue;
+      pending.delete(key);
+      completedTargets.push(target);
+    }
+    if (!completedTargets.length) return;
+    const page = cartPageRef.current;
+    let focusTarget = null;
+    for (let index = completedTargets.length - 1; index >= 0; index -= 1) {
+      const target = completedTargets[index];
+      const validTarget = target && target.isConnected && !target.disabled
+        && !target.closest?.(".cart-row")?.classList.contains("is-removing")
+        && page?.contains(target);
+      if (validTarget) {
+        focusTarget = target;
+        break;
+      }
+    }
+    (focusTarget || cartHeadingRef.current)?.focus();
+  }, [cart, removingKeys]);
 
   // If the page unmounts mid-removal, commit pending removals instead of leaving
   // items that the user already confirmed as removed in the saved cart.
@@ -172,8 +200,18 @@ export default function Cart({ cart, setCart, notice = "", user = null, unverifi
     }
   }
 
-  function remove(key) {
+  function remove(key, button) {
     if (removalTimersRef.current.has(key)) return;
+    const page = cartPageRef.current;
+    const removeButtons = page
+      ? [...page.querySelectorAll(".cart-remove")].filter((candidate) => (
+        !candidate.closest(".cart-row")?.classList.contains("is-removing")
+      ))
+      : [];
+    const index = removeButtons.indexOf(button);
+    const focusTarget = index === -1
+      ? null
+      : removeButtons[index + 1] || removeButtons[index - 1] || null;
     setRemovingKeys((current) => {
       const next = new Set(current);
       next.add(key);
@@ -181,6 +219,8 @@ export default function Cart({ cart, setCart, notice = "", user = null, unverifi
     });
     const timer = window.setTimeout(() => {
       removalTimersRef.current.delete(key);
+      pendingFocusRef.current.delete(key);
+      pendingFocusRef.current.set(key, focusTarget);
       setCart((current) => current.filter((item) => rowKey(item) !== key));
       setRemovingKeys((current) => {
         const next = new Set(current);
@@ -192,8 +232,8 @@ export default function Cart({ cart, setCart, notice = "", user = null, unverifi
   }
 
   const groups = groupItems(cart);
-  return <section className="content-page cart-page">
-    <div className="store-heading"><div><p className="eyebrow">Your basket</p><h1>Your cart</h1><p>Review quantities, then continue to checkout.</p></div></div>
+  return <section ref={cartPageRef} className="content-page cart-page">
+    <div className="store-heading"><div><p className="eyebrow">Your basket</p><h1 ref={cartHeadingRef} tabIndex={-1}>Your cart</h1><p>Review quantities, then continue to checkout.</p></div></div>
     {notice && <p className="state-warning" role="status">{notice}</p>}
     {cart.length === 0 ? <div className="empty-state empty-state--centered"><p>Your cart is empty. Browse products to start your order.</p><Link className="button-link" to="/store">Browse products</Link></div> : <>
       <div className="cart-layout">
@@ -231,7 +271,7 @@ export default function Cart({ cart, setCart, notice = "", user = null, unverifi
                     {stockError && <span className="form-error" role="alert">{stockError}</span>}
                   </div>
                   <strong>₹{cartLineTotal(item).toFixed(2)}</strong>
-                  <button type="button" className="cart-remove" aria-label={`Remove ${item.name} from cart`} onClick={() => remove(key)}>Remove</button>
+                  <button type="button" className="cart-remove" aria-label={`Remove ${item.name} from cart`} onClick={(event) => remove(key, event.currentTarget)}>Remove</button>
                 </div>
               </article>;
             })}

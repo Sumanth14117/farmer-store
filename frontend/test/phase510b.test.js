@@ -132,6 +132,64 @@ function control(container, label) {
   return match;
 }
 
+function removeButton(container, label) {
+  const match = [...container.querySelectorAll(".cart-remove")].find(button => button.getAttribute("aria-label") === label);
+  assert.ok(match, `expected remove button labelled "${label}"`);
+  return match;
+}
+
+async function completeRemoval() {
+  await act(async () => {
+    await new Promise((resolve) => dom.window.setTimeout(resolve, 220));
+  });
+}
+
+async function clickNow(target) {
+  await act(async () => {
+    click(target);
+  });
+}
+
+function deferWindowTimers() {
+  const originalSetTimeout = dom.window.setTimeout;
+  const originalClearTimeout = dom.window.clearTimeout;
+  const callbacks = new Map();
+  let nextId = 1;
+  dom.window.setTimeout = (callback) => {
+    const id = nextId++;
+    callbacks.set(id, callback);
+    return id;
+  };
+  dom.window.clearTimeout = (id) => {
+    callbacks.delete(id);
+  };
+  return {
+    runAll() {
+      const pending = [...callbacks.values()];
+      callbacks.clear();
+      pending.forEach((callback) => callback());
+    },
+    restore() {
+      dom.window.setTimeout = originalSetTimeout;
+      dom.window.clearTimeout = originalClearTimeout;
+    }
+  };
+}
+
+function trackFocus(container) {
+  const events = [];
+  container.addEventListener("focus", (event) => events.push(event.target), true);
+  return events;
+}
+
+async function assertUnrelatedCartUpdateKeepsFocus(view, focusEvents, heading) {
+  heading.focus();
+  focusEvents.length = 0;
+  await view.setCart((current) => current.map((entry) => ({ ...entry })));
+  assert.ok(dom.window.document.activeElement === heading, "an unrelated cart update does not move focus");
+  assert.equal(focusEvents.length, 0, "completed removals do not cause a delayed focus change");
+}
+
 test("cart quantity control enforces a minimum of one and disables decrease at one", async () => {
   const view = await renderCart([{ productId: 9, name: "Milk", price: 2, qty: 1, quantity: 5 }]);
   try {
@@ -517,6 +575,154 @@ test("cart increase merges duplicate rows and caps them when their total already
     productStock = 3;
     productPrice = 2;
     await view.cleanup();
+  }
+});
+
+test("removing a cart item restores focus to the next remove button", async () => {
+  productStock = 3;
+  productPrice = 2;
+  const view = await renderCart([
+    { productId: 8, name: "Apple", price: 2, qty: 1, quantity: 5 },
+    { productId: 9, name: "Milk", price: 2, qty: 1, quantity: 5 },
+  ]);
+  try {
+    const appleRemove = removeButton(view.container, "Remove Apple from cart");
+    const milkRemove = removeButton(view.container, "Remove Milk from cart");
+    appleRemove.focus();
+    assert.ok(dom.window.document.activeElement === appleRemove, "the remove button starts with focus");
+    await clickAndSettle(appleRemove);
+    assert.equal(view.cart().length, 2, "the row remains during the removal delay");
+    await completeRemoval();
+    assert.equal(view.cart().length, 1);
+    assert.equal(Boolean(view.container.querySelector('button[aria-label="Remove Apple from cart"]')), false);
+    assert.ok(dom.window.document.activeElement === milkRemove, "focus moves to the next remove button");
+  } finally {
+    await view.cleanup();
+  }
+});
+
+test("removing the final cart item restores focus to the cart heading", async () => {
+  productStock = 3;
+  productPrice = 2;
+  const view = await renderCart([{ productId: 9, name: "Milk", price: 2, qty: 1, quantity: 5 }]);
+  try {
+    const milkRemove = removeButton(view.container, "Remove Milk from cart");
+    milkRemove.focus();
+    await clickAndSettle(milkRemove);
+    await completeRemoval();
+    assert.equal(view.cart().length, 0);
+    const heading = view.container.querySelector("h1");
+    assert.equal(heading.textContent, "Your cart");
+    assert.ok(dom.window.document.activeElement === heading, "focus moves to the cart heading");
+    assert.equal(heading.getAttribute("tabindex"), "-1", "the cart heading accepts programmatic focus");
+  } finally {
+    await view.cleanup();
+  }
+});
+
+test("removing the last row without a next item restores focus to the previous remove button", async () => {
+  productStock = 3;
+  productPrice = 2;
+  const view = await renderCart([
+    { productId: 8, name: "Apple", price: 2, qty: 1, quantity: 5 },
+    { productId: 9, name: "Milk", price: 2, qty: 1, quantity: 5 },
+  ]);
+  try {
+    const appleRemove = removeButton(view.container, "Remove Apple from cart");
+    const milkRemove = removeButton(view.container, "Remove Milk from cart");
+    await clickAndSettle(milkRemove);
+    await completeRemoval();
+    assert.equal(view.cart().length, 1);
+    assert.ok(dom.window.document.activeElement === appleRemove, "focus moves to the previous remove button");
+  } finally {
+    await view.cleanup();
+  }
+});
+
+test("rapid removals choose the latest valid focus target and drain completed entries", async () => {
+  productStock = 3;
+  productPrice = 2;
+  const timers = deferWindowTimers();
+  const view = await renderCart([
+    { productId: 8, name: "Apple", price: 2, qty: 1, quantity: 5 },
+    { productId: 9, name: "Milk", price: 2, qty: 1, quantity: 5 },
+    { productId: 10, name: "Bread", price: 2, qty: 1, quantity: 5 },
+    { productId: 11, name: "Eggs", price: 2, qty: 1, quantity: 5 },
+  ]);
+  try {
+    const appleRemove = removeButton(view.container, "Remove Apple from cart");
+    const breadRemove = removeButton(view.container, "Remove Bread from cart");
+    const eggsRemove = removeButton(view.container, "Remove Eggs from cart");
+    await clickNow(appleRemove);
+    await clickNow(breadRemove);
+    assert.equal(view.cart().length, 4, "both rows remain during the removal delay");
+    const focusEvents = trackFocus(view.container);
+    await act(async () => { timers.runAll(); });
+    assert.deepEqual(view.cart().map((item) => item.name), ["Milk", "Eggs"]);
+    assert.ok(dom.window.document.activeElement === eggsRemove, "focus moves to the target of the most recently completed removal");
+    assert.equal(focusEvents.length, 1, "only one focus operation runs for the completed batch");
+    assert.ok(focusEvents[0] === eggsRemove);
+    const heading = view.container.querySelector("h1");
+    await assertUnrelatedCartUpdateKeepsFocus(view, focusEvents, heading);
+  } finally {
+    await view.cleanup();
+    timers.restore();
+  }
+});
+
+test("a captured focus target removed before focus falls back to another valid target", async () => {
+  productStock = 3;
+  productPrice = 2;
+  const timers = deferWindowTimers();
+  const view = await renderCart([
+    { productId: 8, name: "Apple", price: 2, qty: 1, quantity: 5 },
+    { productId: 9, name: "Milk", price: 2, qty: 1, quantity: 5 },
+    { productId: 10, name: "Bread", price: 2, qty: 1, quantity: 5 },
+  ]);
+  try {
+    const appleRemove = removeButton(view.container, "Remove Apple from cart");
+    const milkRemove = removeButton(view.container, "Remove Milk from cart");
+    const breadRemove = removeButton(view.container, "Remove Bread from cart");
+    await clickNow(appleRemove);
+    await clickNow(milkRemove);
+    const focusEvents = trackFocus(view.container);
+    await act(async () => { timers.runAll(); });
+    assert.deepEqual(view.cart().map((item) => item.name), ["Bread"]);
+    assert.ok(dom.window.document.activeElement === breadRemove, "focus uses another valid captured target");
+    assert.ok(dom.window.document.activeElement !== milkRemove, "the removed captured target is not focused");
+    assert.equal(focusEvents.length, 1);
+    assert.ok(focusEvents[0] === breadRemove);
+  } finally {
+    await view.cleanup();
+    timers.restore();
+  }
+});
+
+test("completed removal entries cannot steal focus on a later unrelated cart update", async () => {
+  productStock = 3;
+  productPrice = 2;
+  const timers = deferWindowTimers();
+  const view = await renderCart([
+    { productId: 8, name: "Apple", price: 2, qty: 1, quantity: 5 },
+    { productId: 9, name: "Milk", price: 2, qty: 1, quantity: 5 },
+    { productId: 10, name: "Bread", price: 2, qty: 1, quantity: 5 },
+  ]);
+  try {
+    const appleRemove = removeButton(view.container, "Remove Apple from cart");
+    const breadRemove = removeButton(view.container, "Remove Bread from cart");
+    const milkRemove = removeButton(view.container, "Remove Milk from cart");
+    await clickNow(appleRemove);
+    await clickNow(breadRemove);
+    const focusEvents = trackFocus(view.container);
+    await act(async () => { timers.runAll(); });
+    assert.deepEqual(view.cart().map((item) => item.name), ["Milk"]);
+    assert.ok(dom.window.document.activeElement === milkRemove, "focus lands on the remaining remove button once");
+    assert.equal(focusEvents.length, 1);
+    const heading = view.container.querySelector("h1");
+    await assertUnrelatedCartUpdateKeepsFocus(view, focusEvents, heading);
+  } finally {
+    await view.cleanup();
+    timers.restore();
   }
 });
 
