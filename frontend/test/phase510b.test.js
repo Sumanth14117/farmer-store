@@ -406,6 +406,53 @@ test("a stale stock response warns with the latest quantity at the stock cap", a
   }
 });
 
+test("cart decrease clears a stock warning once combined quantity falls below the fresh cap", async () => {
+  productStock = 4;
+  productPrice = 2;
+  const view = await renderCart([{ productId: 9, name: "Milk", price: 2, unit: "litre", qty: 5, quantity: 10 }]);
+  try {
+    await clickAndSettle(control(view.container, "Increase quantity for Milk"));
+    assert.equal(view.cart()[0].qty, 4);
+    const alert = view.container.querySelector(".quantity-control-wrap [role=\"alert\"]");
+    assert.ok(alert, "a stock warning is shown after the stock check");
+    assert.match(alert.textContent, /Only 4 litre of Milk available\. Your cart already has 5\./);
+    await clickAndSettle(control(view.container, "Decrease quantity for Milk"));
+    assert.equal(view.cart()[0].qty, 3);
+    assert.equal(Boolean(view.container.querySelector(".quantity-control-wrap [role=\"alert\"]")), false, "the warning clears once quantity is below the fresh cap");
+  } finally {
+    productStock = 3;
+    productPrice = 2;
+    await view.cleanup();
+  }
+});
+
+test("cart decrease keeps a stock warning while duplicate rows still meet the fresh cap", async () => {
+  productStock = 4;
+  productPrice = 2;
+  const view = await renderCart([{ productId: 9, name: "Milk", price: 2, unit: "litre", qty: 5, quantity: 10 }]);
+  try {
+    await clickAndSettle(control(view.container, "Increase quantity for Milk"));
+    const capAlert = view.container.querySelector(".quantity-control-wrap [role=\"alert\"]");
+    assert.ok(capAlert, "a stock warning is shown after the stock check");
+    assert.match(capAlert.textContent, /Your cart already has 5\./);
+    await view.setCart((current) => [
+      { ...current[0], qty: 3 },
+      { ...current[0], qty: 2 },
+    ]);
+    assert.equal(view.cart().length, 2);
+    await clickAndSettle(control(view.container, "Decrease quantity for Milk"));
+    assert.equal(view.cart().length, 1);
+    assert.equal(view.cart()[0].qty, 4);
+    const alert = view.container.querySelector(".quantity-control-wrap [role=\"alert\"]");
+    assert.ok(alert, "the warning remains because combined quantity 4 is still at the fresh cap");
+    assert.match(alert.textContent, /Only 4 litre of Milk available\. Your cart already has 5\./);
+  } finally {
+    productStock = 3;
+    productPrice = 2;
+    await view.cleanup();
+  }
+});
+
 test("cart quantity control decreases predictably and keeps totals in sync", async () => {
   const view = await renderCart([{ productId: 9, name: "Milk", price: 2, qty: 2, quantity: 5 }]);
   try {

@@ -29,6 +29,14 @@ function stockLimit(item) {
   const value = Number(raw);
   return Number.isFinite(value) && value >= 0 ? Math.floor(value) : null;
 }
+function combinedCartQuantity(cart, productId) {
+  return (Array.isArray(cart) ? cart : [])
+    .filter((entry) => Number(entry.productId ?? entry.id) === productId)
+    .reduce((sum, entry) => sum + cartQuantity(entry.qty), 0);
+}
+function stockErrorMessage(entry) {
+  return typeof entry === "string" ? entry : entry?.message || "";
+}
 
 function groupItems(cart) {
   const groups = new Map();
@@ -60,22 +68,41 @@ export default function Cart({ cart, setCart, notice = "", user = null, unverifi
     const [check, ...rest] = stockChecks;
     setStockChecks(rest);
     const { key, productId, freshMax, freshPrice, name, unit } = check;
-    const liveLines = cart.filter((entry) => Number(entry.productId ?? entry.id) === productId);
-    const liveQty = liveLines.reduce((sum, entry) => sum + cartQuantity(entry.qty), 0);
+    const liveQty = combinedCartQuantity(cart, productId);
     setStockErrors((currentErrors) => {
-      const currentMessage = currentErrors[key] || "";
+      const currentEntry = currentErrors[key];
+      const currentMessage = stockErrorMessage(currentEntry);
       if (liveQty < freshMax) {
         return currentMessage ? { ...currentErrors, [key]: "" } : currentErrors;
       }
       const message = `Only ${freshMax} ${unit} of ${name} available. Your cart already has ${liveQty}.`;
-      return currentMessage === message ? currentErrors : { ...currentErrors, [key]: message };
+      if (currentEntry && typeof currentEntry === "object"
+        && currentEntry.message === message
+        && currentEntry.productId === productId
+        && currentEntry.freshMax === freshMax) return currentErrors;
+      return { ...currentErrors, [key]: { message, productId, freshMax } };
     });
     setCart((current) => {
-      const currentLines = current.filter((entry) => Number(entry.productId ?? entry.id) === productId);
-      const currentQty = currentLines.reduce((sum, entry) => sum + cartQuantity(entry.qty), 0);
+      const currentQty = combinedCartQuantity(current, productId);
       return mergeCartProductLines(current, productId, Math.min(freshMax, currentQty + 1), { price: freshPrice, quantity: freshMax });
     });
   }, [stockChecks, cart, setCart]);
+
+  useEffect(() => {
+    setStockErrors((currentErrors) => {
+      let changed = false;
+      const next = {};
+      for (const [key, entry] of Object.entries(currentErrors)) {
+        if (entry && typeof entry === "object"
+          && combinedCartQuantity(cart, entry.productId) < entry.freshMax) {
+          changed = true;
+          continue;
+        }
+        next[key] = entry;
+      }
+      return changed ? next : currentErrors;
+    });
+  }, [cart]);
 
   // If the page unmounts mid-removal, commit pending removals instead of leaving
   // items that the user already confirmed as removed in the saved cart.
@@ -183,7 +210,7 @@ export default function Cart({ cart, setCart, notice = "", user = null, unverifi
               const quantity = cartQuantity(item.qty);
               const atMax = max !== null && quantity >= max;
               const stockBusy = stockBusyKeys.has(key);
-              const stockError = stockErrors[key] || "";
+              const stockError = stockErrorMessage(stockErrors[key]);
               const decreaseDisabled = invalid || quantity <= 1 || stockBusy;
               const increaseDisabled = invalid || atMax || stockBusy;
               return <article className={`cart-row${removingKeys.has(key) ? " is-removing" : ""}`} key={key} data-product-id={productId ?? ""}>
