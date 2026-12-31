@@ -59,6 +59,28 @@ export function cartTotals(cart) {
   return { itemCount, subtotal, total: subtotal };
 }
 
+// Collapse every row for one product id into a single line. The first row keeps
+// its position and metadata, then receives the explicit quantity and patch.
+export function mergeCartProductLines(cart, productId, qty, patch = {}) {
+  const items = Array.isArray(cart) ? cart : [];
+  const id = Number(productId);
+  const nextQty = cartQuantity(qty);
+  if (!Number.isSafeInteger(id) || id < 1 || nextQty < 1) return items;
+  let merged = false;
+  const next = [];
+  for (const item of items) {
+    if (Number(item?.productId ?? item?.id) !== id) {
+      next.push(item);
+      continue;
+    }
+    if (!merged) {
+      merged = true;
+      next.push({ ...item, ...patch, productId: id, qty: nextQty });
+    }
+  }
+  return merged ? next : items;
+}
+
 // Each account gets its own cart key. Guests keep a separate cart so switching
 // accounts on a shared device never shows another user's items.
 export function cartStorageKey(userId) {

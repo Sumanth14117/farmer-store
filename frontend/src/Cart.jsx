@@ -6,7 +6,7 @@ import { validOfferPrice } from "./cartFeedback.js";
 import { FALLBACK_IMAGE, cartItemImage } from "./imageUrlModel.js";
 import { cartUnitLabel } from "./marketplaceModel";
 import { farmerProfilePath } from "./farmerProfileModel";
-import { cartLineTotal, cartQuantity, cartTotals } from "./offlineModel.js";
+import { cartLineTotal, cartQuantity, cartTotals, mergeCartProductLines } from "./offlineModel.js";
 import DeliveryCoveragePanel from "./DeliveryCoveragePanel";
 
 const origin = typeof window !== "undefined" ? window.location.origin : undefined;
@@ -71,12 +71,14 @@ export default function Cart({ cart, setCart, notice = "", user = null, unverifi
   async function change(productId, item, key, delta) {
     if (productId === null) return;
     if (delta < 0) {
-      setCart((current) => current.map((entry) => {
-        if (Number(entry.productId ?? entry.id) !== productId) return entry;
-        const currentQty = Math.max(1, Number(entry.qty) || 1);
+      setCart((current) => {
+        const matching = current.filter((entry) => Number(entry.productId ?? entry.id) === productId);
+        if (!matching.length) return current;
+        const currentQty = matching.reduce((sum, entry) => sum + cartQuantity(entry.qty), 0);
         const nextQty = Math.max(1, currentQty + delta);
-        return nextQty === Number(entry.qty) ? entry : { ...entry, qty: nextQty };
-      }));
+        if (matching.length === 1 && nextQty === Number(matching[0].qty)) return current;
+        return mergeCartProductLines(current, productId, nextQty);
+      });
       return;
     }
     if (stockBusyRef.current.has(key)) return;
@@ -104,24 +106,23 @@ export default function Cart({ cart, setCart, notice = "", user = null, unverifi
       const name = fresh.name || item.name || "this item";
       const unit = fresh.unit || item.unit || "unit";
       if (freshMax <= 0) throw invalid(`${name} is out of stock.`);
-      const currentLine = cartRef.current.find((entry) => Number(entry.productId ?? entry.id) === productId);
-      const currentQty = Math.max(1, Number(currentLine?.qty ?? item.qty) || 1);
+      const matchingLines = cartRef.current.filter((entry) => Number(entry.productId ?? entry.id) === productId);
+      const currentQty = matchingLines.length
+        ? matchingLines.reduce((sum, entry) => sum + cartQuantity(entry.qty), 0)
+        : Math.max(1, cartQuantity(item.qty) || 1);
       if (currentQty >= freshMax) {
-        setCart((current) => current.map((entry) => Number(entry.productId ?? entry.id) === productId
-          ? { ...entry, price: freshPrice, quantity: freshMax }
-          : entry));
+        setCart((current) => mergeCartProductLines(current, productId, freshMax, { price: freshPrice, quantity: freshMax }));
         setStockErrors((current) => ({
           ...current,
           [key]: `Only ${freshMax} ${unit} of ${name} available. Your cart already has ${currentQty}.`,
         }));
         return;
       }
-      setCart((current) => current.map((entry) => {
-        if (Number(entry.productId ?? entry.id) !== productId) return entry;
-        const liveQty = Math.max(1, Number(entry.qty) || 1);
-        if (liveQty >= freshMax) return { ...entry, price: freshPrice, quantity: freshMax };
-        return { ...entry, price: freshPrice, quantity: freshMax, qty: Math.min(freshMax, liveQty + 1) };
-      }));
+      setCart((current) => {
+        const liveLines = current.filter((entry) => Number(entry.productId ?? entry.id) === productId);
+        const liveQty = liveLines.reduce((sum, entry) => sum + cartQuantity(entry.qty), 0);
+        return mergeCartProductLines(current, productId, Math.min(freshMax, liveQty + 1), { price: freshPrice, quantity: freshMax });
+      });
     } catch (error) {
       setStockErrors((current) => ({
         ...current,

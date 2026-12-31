@@ -1,4 +1,5 @@
 import { getProduct } from "./api.js";
+import { cartQuantity, mergeCartProductLines } from "./offlineModel.js";
 import { localProductImage } from "./productImages.js";
 
 export function validOfferPrice(value) {
@@ -50,14 +51,12 @@ export function addCartQuantity(current, offer, amount = 1) {
   const id = Number(offer.productId ?? offer.id);
   const ceiling = offerStock(offer.quantity);
   const requested = Math.max(1, Math.floor(Number(amount) || 1));
-  const found = current.find((item) => Number(item.productId ?? item.id) === id);
-  if (found) {
-    const currentQty = Math.max(0, Number(found.qty) || 0);
+  const matching = current.filter((item) => Number(item.productId ?? item.id) === id);
+  if (matching.length) {
+    const currentQty = matching.reduce((sum, item) => sum + cartQuantity(item?.qty), 0);
     const nextQty = ceiling === null ? currentQty + requested : Math.min(currentQty + requested, ceiling);
-    if (nextQty <= currentQty) return current;
-    return current.map((item) => Number(item.productId ?? item.id) === id
-      ? { ...item, ...offer, productId: id, qty: nextQty }
-      : item);
+    if (matching.length === 1 && nextQty <= currentQty) return current;
+    return mergeCartProductLines(current, id, nextQty, offer);
   }
   if (ceiling !== null && ceiling < 1) return current;
   return [...current, { ...offer, productId: id, qty: ceiling === null ? requested : Math.min(requested, ceiling) }];

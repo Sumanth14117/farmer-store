@@ -52,6 +52,29 @@ test("cart total calculation uses positive offer prices", () => {
   assert.equal(total, 130);
 });
 
+test("addCartQuantity merges duplicate lines and keeps other products separate", () => {
+  const current = [
+    { productId: 10, qty: 2, price: 35, name: "Tomato" },
+    { productId: 99, qty: 1, price: 10, name: "Onion" },
+    { id: 10, qty: 1, price: 30, name: "Older Tomato" },
+  ];
+  const next = addCartQuantity(current, offer({ quantity: 5 }), 1);
+  const tomatoLines = next.filter((item) => Number(item.productId ?? item.id) === 10);
+  assert.equal(tomatoLines.length, 1);
+  assert.equal(tomatoLines[0].qty, 4);
+  assert.equal(next.filter((item) => Number(item.productId ?? item.id) === 99).length, 1);
+});
+
+test("addCartQuantity caps merged duplicate lines at the offer stock", () => {
+  const current = [
+    { productId: 10, qty: 4, price: 35, name: "Tomato" },
+    { productId: 10, qty: 2, price: 35, name: "Tomato" },
+  ];
+  const next = addCartQuantity(current, offer({ quantity: 5 }), 1);
+  assert.equal(next.length, 1);
+  assert.equal(next[0].qty, 5);
+});
+
 test("validOfferPrice rejects non-positive prices", () => {
   assert.equal(validOfferPrice(0), null);
   assert.equal(validOfferPrice(-5), null);

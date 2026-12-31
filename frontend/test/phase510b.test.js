@@ -331,6 +331,59 @@ test("cart quantity control decreases predictably and keeps totals in sync", asy
   }
 });
 
+test("cart decrease merges duplicate rows and reduces the combined quantity once", async () => {
+  const view = await renderCart([
+    { productId: 9, name: "Milk", price: 2, qty: 2, quantity: 5 },
+    { productId: 9, name: "Milk", price: 2, qty: 1, quantity: 5 },
+  ]);
+  try {
+    await act(async () => click(control(view.container, "Decrease quantity for Milk")));
+    assert.equal(view.cart().length, 1);
+    assert.equal(view.cart()[0].qty, 2);
+    assert.match(view.container.querySelector(".cart-summary").textContent, /₹4\.00/);
+  } finally {
+    await view.cleanup();
+  }
+});
+
+test("cart increase merges duplicate rows without exceeding fresh stock", async () => {
+  productStock = 4;
+  productPrice = 2;
+  const view = await renderCart([
+    { productId: 9, name: "Milk", price: 2, unit: "litre", qty: 2, quantity: 4 },
+    { productId: 9, name: "Milk", price: 2, unit: "litre", qty: 1, quantity: 4 },
+  ]);
+  try {
+    await clickAndSettle(control(view.container, "Increase quantity for Milk"));
+    assert.equal(view.cart().length, 1);
+    assert.equal(view.cart()[0].qty, 4);
+    assert.match(view.container.querySelector(".quantity-limit").textContent, /Max 4 available/);
+  } finally {
+    productStock = 3;
+    productPrice = 2;
+    await view.cleanup();
+  }
+});
+
+test("cart increase merges duplicate rows and caps them when their total already exceeds stock", async () => {
+  productStock = 5;
+  productPrice = 2;
+  const view = await renderCart([
+    { productId: 9, name: "Milk", price: 2, unit: "litre", qty: 4, quantity: 5 },
+    { productId: 9, name: "Milk", price: 2, unit: "litre", qty: 2, quantity: 5 },
+  ]);
+  try {
+    await clickAndSettle(control(view.container, "Increase quantity for Milk"));
+    assert.equal(view.cart().length, 1);
+    assert.equal(view.cart()[0].qty, 5);
+    assert.match(view.container.querySelector(".quantity-control-wrap [role=\"alert\"]").textContent, /Your cart already has 6/);
+  } finally {
+    productStock = 3;
+    productPrice = 2;
+    await view.cleanup();
+  }
+});
+
 test("guest add-to-cart redirect result never shows a false added state", async () => {
   const container = dom.window.document.createElement("div");
   dom.window.document.body.appendChild(container);
