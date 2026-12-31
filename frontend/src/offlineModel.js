@@ -11,7 +11,9 @@ export function normalizeCartItem(item) {
   const qty = Number(item.qty ?? item.quantity);
   if (!Number.isSafeInteger(productId) || productId < 1) return null;
   if (!Number.isSafeInteger(qty) || qty < 1) return null;
-  return { ...item, productId, qty };
+  // Legacy rows may have missing or malformed prices. Keep the row, but store a
+  // safe numeric price so totals stay numeric until reconciliation refreshes it.
+  return { ...item, productId, qty, price: cartPrice(item.price) };
 }
 
 export function normalizeCart(value) {

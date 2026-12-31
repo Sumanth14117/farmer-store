@@ -82,6 +82,42 @@ test("cart persists, merges duplicates and removes invalid rows", () => {
   assert.equal(cart[0].qty, 5);
 });
 
+test("cart normalization sanitizes malformed legacy prices while preserving valid rows", () => {
+  const cart = normalizeCart([
+    { productId: 1, qty: 2, price: "not-a-number", name: "Bad price" },
+    { productId: 2, qty: 1, price: -5, name: "Negative price" },
+    { productId: 3, qty: 1, name: "Missing price" },
+    { productId: 4, qty: 1, price: 12.5, name: "Valid price" },
+    { productId: "bad", qty: 1, price: 10, name: "Bad product" },
+  ]);
+  assert.equal(cart.length, 4);
+  assert.deepEqual(cart.map((item) => item.price), [0, 0, 0, 12.5]);
+  assert.equal(cart[3].productId, 4);
+});
+
+test("cart normalization converts non-finite legacy prices to zero", () => {
+  const cart = normalizeCart([
+    { productId: 5, qty: 3, price: Number.NaN, name: "NaN price" },
+    { productId: 6, qty: 2, price: Number.POSITIVE_INFINITY, name: "Infinite price" },
+    { productId: 7, qty: 4, price: 9.5, name: "Valid price" },
+  ]);
+  assert.equal(cart.length, 3);
+  assert.deepEqual(cart.map((item) => [item.productId, item.qty, item.price]), [
+    [5, 3, 0],
+    [6, 2, 0],
+    [7, 4, 9.5],
+  ]);
+});
+
+test("cart reconciliation reports a fresh price over a sanitized legacy price", () => {
+  const cart = normalizeCart([{ productId: 1, qty: 2, price: "not-a-number", name: "Tomato" }]);
+  const result = reconcileCart(cart, {
+    1: { id: 1, price: 40, quantity: 5, available: true, approved: true },
+  });
+  assert.equal(result.cart[0].price, 40);
+  assert.ok(result.changed.some((entry) => entry.productId === 1));
+});
+
 test("cart reconciliation removes unavailable offers and updates prices", () => {
   const cart = [
     { productId: 1, qty: 2, price: 10, name: "Tomato" },
