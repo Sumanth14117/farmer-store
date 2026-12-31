@@ -31,6 +31,33 @@ export function cartCount(cart) {
   return cart.reduce((sum, item) => sum + (Number(item.qty) || 0), 0);
 }
 
+// Cart totals ignore invalid money and quantity values so a corrupted saved row
+// cannot reduce a total below zero or turn it into NaN.
+export function cartPrice(value) {
+  const price = Number(value);
+  return Number.isFinite(price) && price > 0 ? price : 0;
+}
+
+export function cartQuantity(value) {
+  const qty = Number(value);
+  return Number.isSafeInteger(qty) && qty > 0 ? qty : 0;
+}
+
+export function cartLineTotal(item) {
+  return cartPrice(item?.price) * cartQuantity(item?.qty);
+}
+
+export function cartTotals(cart) {
+  const items = Array.isArray(cart) ? cart : [];
+  let itemCount = 0;
+  let subtotal = 0;
+  for (const item of items) {
+    itemCount += cartQuantity(item?.qty);
+    subtotal += cartLineTotal(item);
+  }
+  return { itemCount, subtotal, total: subtotal };
+}
+
 // Each account gets its own cart key. Guests keep a separate cart so switching
 // accounts on a shared device never shows another user's items.
 export function cartStorageKey(userId) {

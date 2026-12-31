@@ -6,6 +6,7 @@ import { validOfferPrice } from "./cartFeedback.js";
 import { FALLBACK_IMAGE, cartItemImage } from "./imageUrlModel.js";
 import { cartUnitLabel } from "./marketplaceModel";
 import { farmerProfilePath } from "./farmerProfileModel";
+import { cartLineTotal, cartQuantity, cartTotals } from "./offlineModel.js";
 import DeliveryCoveragePanel from "./DeliveryCoveragePanel";
 
 const origin = typeof window !== "undefined" ? window.location.origin : undefined;
@@ -48,7 +49,7 @@ export default function Cart({ cart, setCart, notice = "", user = null, unverifi
   const removalTimersRef = useRef(new Map());
   const setCartRef = useRef(setCart);
   const cartRef = useRef(cart);
-  const total = cart.reduce((sum, item) => sum + Number(item.price || 0) * Number(item.qty || 0), 0);
+  const { itemCount, subtotal, total } = cartTotals(cart);
 
   useEffect(() => {
     setCartRef.current = setCart;
@@ -165,7 +166,7 @@ export default function Cart({ cart, setCart, notice = "", user = null, unverifi
       <div className="cart-layout">
         <div className="cart-list">
           {groups.map((group) => <section className="cart-group" key={group.name}>
-            <div className="cart-group-heading"><strong>{group.name}</strong><span>{pluralize(group.items.reduce((count, item) => count + (Number(item.qty) || 0), 0), "item")}</span></div>
+            <div className="cart-group-heading"><strong>{group.name}</strong><span>{pluralize(cartTotals(group.items).itemCount, "item")}</span></div>
             {group.items.map((item) => {
               const productId = productIdOf(item);
               const key = rowKey(item);
@@ -173,7 +174,7 @@ export default function Cart({ cart, setCart, notice = "", user = null, unverifi
               const unitPrice = cartUnitLabel(item);
               const profileHref = item.farmer_public_id ? farmerProfilePath(item.farmer_public_id) : "";
               const max = stockLimit(item);
-              const quantity = Number(item.qty) || 0;
+              const quantity = cartQuantity(item.qty);
               const atMax = max !== null && quantity >= max;
               const stockBusy = stockBusyKeys.has(key);
               const stockError = stockErrors[key] || "";
@@ -196,7 +197,7 @@ export default function Cart({ cart, setCart, notice = "", user = null, unverifi
                     {max !== null && atMax && <span className="quantity-limit" role="status">{max === 0 ? "Out of stock" : `Max ${max} available`}</span>}
                     {stockError && <span className="form-error" role="alert">{stockError}</span>}
                   </div>
-                  <strong>₹{(Number(item.price || 0) * Number(item.qty || 0)).toFixed(2)}</strong>
+                  <strong>₹{cartLineTotal(item).toFixed(2)}</strong>
                   <button type="button" className="cart-remove" aria-label={`Remove ${item.name} from cart`} onClick={() => remove(key)}>Remove</button>
                 </div>
               </article>;
@@ -205,8 +206,8 @@ export default function Cart({ cart, setCart, notice = "", user = null, unverifi
         </div>
         <aside className="cart-summary">
           <h2>Order summary</h2>
-          <div className="summary-line"><span>Items</span><span>{cart.reduce((count, item) => count + (Number(item.qty) || 0), 0)}</span></div>
-          <div className="summary-line"><span>Subtotal</span><span>₹{total.toFixed(2)}</span></div>
+          <div className="summary-line"><span>Items</span><span>{itemCount}</span></div>
+          <div className="summary-line"><span>Subtotal</span><span>₹{subtotal.toFixed(2)}</span></div>
           <div className="summary-line summary-total"><span>Estimated total</span><strong>₹{total.toFixed(2)}</strong></div>
           <p className="cart-summary-note">Final prices and delivery costs are confirmed at checkout.</p>
           <button className="primary-button" onClick={() => navigate("/checkout")}>Continue to checkout</button>
